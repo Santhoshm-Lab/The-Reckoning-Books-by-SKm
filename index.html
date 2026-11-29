@@ -12125,6 +12125,11 @@ function canAccessCompany(c){
   if(isDemoUser) return c.id===SK_DEMO_COMPANY_ID; // a demo session can only ever open SKm Group of Companies
   return companies.some(x=>x.id===c.id);
 }
+// The companies that are this person's own work: everything visibleCompanies() returns except the shared demo
+// company (sample data every account can open). Used for totals, attention lists and group reports. Access is
+// unaffected — visibleCompanies() / canAccessCompany() still decide what can be opened. A "Try Demo" session has
+// only the demo, so it keeps it.
+function ownCompanies(){ const all = visibleCompanies(); return isDemoUser ? all : all.filter(c=>!isSharedDemoId(c.id)); }
 function visibleCompanies(){
   if(isDemoUser) return companies.filter(c=>c.id===SK_DEMO_COMPANY_ID); // only SKm Group of Companies shows in the company list — see canAccessCompany() for the matching entry guard
   return companies;
@@ -15169,7 +15174,7 @@ function gatewayRecentActivityItems(myCompanies, limit){
 // group, or Company Team Access member), each carrying the handful of "needs attention" signals
 // above plus a combined attentionScore used as the dashboard's default sort.
 function accountantClientRows(){
-  return visibleCompanies().map(c=>{
+  return ownCompanies().map(c=>{
     const overdue = companyOverdueInvoices(c);
     const overdueAmount = r2(overdue.reduce((s,r)=>s+r.invoice.remaining,0));
     const unreconciled = companyUnreconciledBankCount(c);
@@ -29716,7 +29721,7 @@ function comparisonMetricRow(label, chosen, valueFn, opts={}){
   </tr>`;
 }
 function companyComparisonModal(){
-  const allMyCompanies = visibleCompanies();
+  const allMyCompanies = ownCompanies();
   const chosen = allMyCompanies.filter(c=>comparisonSelectedIds.includes(c.id));
   const finData = chosen.length ? consolidatedFinancials(chosen.map(c=>c.id), '', '') : null;
   const finFor = (id) => finData.perCompany.find(r=>r.company.id===id);
@@ -29769,7 +29774,7 @@ function companyComparisonModal(){
   `;
 }
 function consolidationModal(){
-  const allMyCompanies = visibleCompanies();
+  const allMyCompanies = ownCompanies();
   if(!consolidationSelectedIds) consolidationSelectedIds = new Set(allMyCompanies.map(c=>c.id));
   const data = consolidatedFinancials(Array.from(consolidationSelectedIds), consolidationDateFrom, consolidationDateTo);
   const money = n => `₹${fmt(Math.abs(n))}`;
@@ -29903,7 +29908,7 @@ function gxAttentionItems(cos){
   return items.sort((a,b)=>b.w-a.w);
 }
 function gxHeroHtml(){
-  const myCompanies = visibleCompanies();
+  const myCompanies = ownCompanies();
   const totalLedgers = myCompanies.reduce((s,c)=>s+(c.ledgers||[]).length,0);
   const totalVouchers = myCompanies.reduce((s,c)=>s+(c.vouchers||[]).length,0);
   const hour = new Date().getHours();
@@ -29945,7 +29950,7 @@ function gxAsideHtml(){
   // The shared demo company (SKm Group of Companies) is sample data every account can open — keep it out of
   // this person's own Needs attention, Quick actions and Recent activity. A "Try Demo" session has only the
   // demo, so there it stays.
-  const own = isDemoUser ? all : all.filter(c=>!isSharedDemoId(c.id));
+  const own = ownCompanies();
   const att = gxAttentionItems(own);
   const feed = own.length ? gatewayRecentActivityItems(own, 6) : [];
   const qa = (id, icon, label, sub) => `<button type="button" class="gx-qa" id="${id}"><span class="gx-qa-ic" aria-hidden="true">${icon}</span><span><b>${label}</b><em>${sub}</em></span></button>`;
@@ -30816,7 +30821,7 @@ function renderGateway(){
   document.getElementById('openComparisonBtn')?.addEventListener('click', ()=>{
     // Re-default to the first 2 visible companies each time it's opened -- unlike Consolidation's
     // "default to everyone", Comparison is meant to start small and deliberate (see comparisonSelectedIds).
-    comparisonSelectedIds = visibleCompanies().slice(0,2).map(c=>c.id);
+    comparisonSelectedIds = ownCompanies().slice(0,2).map(c=>c.id);
     modal = 'comparison';
     renderGateway();
   });
