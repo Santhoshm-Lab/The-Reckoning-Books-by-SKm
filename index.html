@@ -11945,6 +11945,25 @@ function gpwGoogleEmail(u){
   if(u.email) return String(u.email);
   try{ const g = (u.providerData||[]).find(p=>p && p.email && p.providerId==='google.com') || (u.providerData||[]).find(p=>p && p.email); return g ? String(g.email) : ''; }catch(e){ return ''; }
 }
+// The Google sign-in result itself also carries the address: in additionalUserInfo.profile and inside Google's
+// signed ID token. Read those when Firebase's user record has none.
+function gpwJwtEmail(t){
+  try{ let b = String(t||'').split('.')[1]; if(!b) return ''; b = b.replace(/-/g,'+').replace(/_/g,'/'); while(b.length % 4) b += '=';
+    const p = JSON.parse(atob(b)); return p && p.email && p.email_verified!==false ? String(p.email) : ''; }catch(e){ return ''; }
+}
+function gpwEmailFromCred(cred){
+  if(!cred) return '';
+  return gpwGoogleEmail(cred.user) || String((cred.additionalUserInfo && cred.additionalUserInfo.profile && cred.additionalUserInfo.profile.email) || '') || gpwJwtEmail(cred.credential && cred.credential.idToken);
+}
+// Last resort: ask the token, then (on this button click) confirm with Google once asking for the email permission.
+async function gpwResolveEmail(user){
+  let e = gpwGoogleEmail(user); if(e || !user) return e;
+  try{ const r = await user.getIdTokenResult(); if(r && r.claims && r.claims.email) return String(r.claims.email); }catch(err){}
+  const p = new firebase.auth.GoogleAuthProvider();
+  try{ p.addScope('email'); p.addScope('profile'); }catch(err){}
+  const c = await user.reauthenticateWithPopup(p);
+  return gpwEmailFromCred(c) || gpwGoogleEmail(user);
+}
 function gpwAuthUser(){ try{ return fbAuth.currentUser || null; }catch(e){ return null; } }
 function gpwProviders(u){ try{ return ((u || gpwAuthUser() || {}).providerData || []).map(p=>p && p.providerId); }catch(e){ return []; } }
 // A signed-in Google account that cannot yet log in with a username and password.
@@ -11967,6 +11986,8 @@ function gpwLinkErrorText(e){
   if(/weak-password/.test(c)) return 'That password is too weak — try a longer one.';
   if(/network/.test(c)) return 'No internet connection — please try again.';
   if(/popup-closed|cancelled-popup/.test(c)) return 'Google confirmation was closed — please try again.';
+  if(/user-mismatch/.test(c)) return 'Please choose the same Google account you signed in with.';
+  if(/popup-blocked/.test(c)) return 'Your browser blocked the Google window — allow pop-ups for this site and try again.';
   return 'Could not save the password — ' + ((e && e.message) || 'please try again.');
 }
 // Links an email+password credential to the signed-in Google account. Re-confirms with Google once if Firebase asks.
@@ -12041,11 +12062,12 @@ async function gpwSave(){
   const p1 = document.getElementById('gpwPass1').value, p2 = document.getElementById('gpwPass2').value;
   const err = gpwCheckPasswords(p1, p2, { username: currentUser.username, name: currentUser.name, email: currentUser.email });
   if(err){ gpwUi.msg = err; gpwRender(); document.getElementById('gpwPass1')?.focus(); return; }
-  const user = gpwAuthUser(), email = gpwGoogleEmail(user) || currentUser.email || '';
+  const user = gpwAuthUser();
   if(!user){ gpwUi.msg = 'Please sign out and continue with Google again, then retry.'; gpwRender(); return; }
-  if(!email){ gpwUi.msg = 'Your Google account did not share an email address, so a password can’t be added. Please contact support.'; gpwRender(); return; }
   gpwUi.busy = true; gpwUi.msg = ''; gpwRender();
   try{
+    const email = gpwGoogleEmail(user) || currentUser.email || await gpwResolveEmail(user);
+    if(!email){ gpwUi.busy = false; gpwUi.msg = 'Google did not share your email address, so a password can’t be added. Please contact support.'; gpwRender(); return; }
     // Username login looks up usernames/{name} → email; it must point at this same address or the password won't be found.
     const un = await db.collection('usernames').doc(String(currentUser.username||'').toLowerCase()).get();
     const unEmail = un.exists ? String((un.data()||{}).email||'') : '';
@@ -29936,6 +29958,7 @@ function renderLogin(){
     renderLogin();
     try{
       const provider = new firebase.auth.GoogleAuthProvider();
+      try{ provider.addScope('email'); provider.addScope('profile'); }catch(e){}   // make sure Google shares the email address
       const cred = await fbAuth.signInWithPopup(provider);
       const profDoc = await db.collection('users').doc(cred.user.uid).get();
       if(profDoc.exists){
@@ -29969,7 +29992,7 @@ function renderLogin(){
         // First time signing in with this Google account — still need a Username and Mobile Number
         // before a users/{uid} profile (this app's own data model) can be created.
         googleAuthUser = cred.user;
-        googleDraft = { name: cred.user.displayName || '', username:'', mobile:'', email: gpwGoogleEmail(cred.user) };
+        googleDraft = { name: cred.user.displayName || '', username:'', mobile:'', email: gpwEmailFromCred(cred) };
         googleSignInBusy = false;
         renderLogin();
       }
@@ -29992,7 +30015,7 @@ function renderLogin(){
     const name = (document.getElementById('googleName')?.value || '').trim();
     const username = (document.getElementById('googleUsername')?.value || '').trim();
     const mobile = (document.getElementById('googleMobile')?.value || '').trim();
-    const email = googleDraft.email || gpwGoogleEmail(googleAuthUser);
+    let email = googleDraft.email || gpwGoogleEmail(googleAuthUser);
     const p1 = document.getElementById('googlePassword')?.value || '', p2 = document.getElementById('googlePassword2')?.value || '';
     gpwPwDraft = { p1, p2 };
     googleDraft = { name, username, mobile, email };
@@ -30001,7 +30024,12 @@ function renderLogin(){
     if(!isValidUsername(username)){ googleSignInError = 'Username can only contain letters, numbers, dots, dashes and underscores.'; renderLogin(); return; }
     if(!isValidMobile(mobile)){ googleSignInError = 'Mobile number must be exactly 10 digits.'; renderLogin(); return; }
     { const pe = gpwCheckPasswords(p1, p2, { username, name, email }); if(pe){ googleSignInError = pe; renderLogin(); return; } }
-    if(!email){ googleSignInError = 'Your Google account did not share an email address — please sign out and choose a Google account with an email, or create an account with email instead.'; renderLogin(); return; }
+    if(!email){
+      googleSignInBusy = true; renderLogin();
+      try{ email = await gpwResolveEmail(googleAuthUser); }catch(e){ googleSignInBusy = false; googleSignInError = gpwLinkErrorText(e); renderLogin(); return; }
+      googleSignInBusy = false; googleDraft.email = email || '';
+      if(!email){ googleSignInError = 'Google did not share your email address. Please click “Not you? Sign out”, continue with Google again and allow access to your email — or create an account with email instead.'; renderLogin(); return; }
+    }
     googleSignInBusy = true;
     renderLogin();
     try{
