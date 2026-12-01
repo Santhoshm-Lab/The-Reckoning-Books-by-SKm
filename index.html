@@ -5563,6 +5563,27 @@ body.sub-open{overflow:hidden;}
   .sub-plans{grid-template-columns:1fr;}
 }
 .sub-admin-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px;}
+/* Manual approval mode (Nov 2026) */
+.sub-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;counter-reset:substep;}
+.sub-steps>li{counter-increment:substep;display:grid;grid-template-columns:26px 1fr;gap:10px;align-items:start;}
+.sub-steps>li::before{content:counter(substep);width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;font-weight:800;background:var(--credit-bg);color:var(--credit);}
+.sub-steps>li>div{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12.5px;line-height:1.45;color:var(--ink-soft);}
+.sub-steps>li>div>b{font-size:13.5px;color:var(--ink);}
+.sub-steps code{font-size:11.5px;}
+.sub-steps a.sub-pay{display:flex;align-items:center;text-decoration:none;margin-top:2px;}
+.sub-pid{display:flex;gap:8px;flex-wrap:wrap;margin-top:2px;}
+.sub-pid input{flex:1 1 200px;min-width:0;min-height:42px;padding:8px 12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--ink);font:600 14px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.02em;}
+.sub-pid input:focus-visible{outline:2px solid var(--accent1);outline-offset:1px;}
+.sub-pid .btn{min-height:42px;}
+.sub-req-ic{font-size:30px;line-height:1;}
+.sub-help{font-size:12px;margin:0 0 10px;}
+.sub-req-act{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+.sub-req-act .sub-note{flex:1 1 160px;min-width:0;min-height:32px;padding:5px 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--ink);font-size:12px;}
+.sub-dup{margin-top:3px;font-size:11px;font-weight:700;color:var(--debit);}
+.sub-stat-hot .val{color:var(--gold-ink);}
+.sub-mode,.sub-link-f{grid-column:1/-1;}
+.sub-mode select{width:100%;}
+@media (max-width:560px){ .sub-pid .btn{flex:1 1 100%;} }
 .sub-admin-stats .stat{margin:0;}
 </style>
 </head>
@@ -11466,7 +11487,7 @@ async function loadFeatureFlags(){
    Plans and prices are set by the Administrator in Admin Panel → Subscriptions (settings/subscription). */
 const SUB_REGION = 'us-central1';
 const SUB_DEFAULT_PLANS = { monthly:{ amount:499, days:30, label:'Monthly', enabled:true }, yearly:{ amount:4999, days:365, label:'Yearly', enabled:true } };
-let subSettings = { enabled:false, plans: JSON.parse(JSON.stringify(SUB_DEFAULT_PLANS)), supportSeats:5, graceDays:7 };
+let subSettings = { enabled:false, mode:'manual', payLinks:{ monthly:'', yearly:'' }, plans: JSON.parse(JSON.stringify(SUB_DEFAULT_PLANS)), supportSeats:5, graceDays:7 };
 let subUi = null;                 // null = closed; { step, plan, msg, why, orderId, paymentId, busy }
 let subProfileLoadedFor = '';     // uid whose subscription fields have been read this session
 let adminSubPayments = null;      // Admin Panel → Subscriptions: loaded payments (null = not loaded)
@@ -11475,7 +11496,10 @@ function subClampInt(v, lo, hi, def){ const n = Math.round(Number(v)); return Nu
 function subReadConfig(d){
   d = d && typeof d==='object' ? d : {}; const p = d.plans && typeof d.plans==='object' ? d.plans : {}; const plans = {};
   for(const k of ['monthly','yearly']){ const x = p[k] && typeof p[k]==='object' ? p[k] : {}; plans[k] = { amount: subClampInt(x.amount,1,500000,SUB_DEFAULT_PLANS[k].amount), days: subClampInt(x.days,1,1830,SUB_DEFAULT_PLANS[k].days), label: SUB_DEFAULT_PLANS[k].label, enabled: x.enabled!==false }; }
-  return { enabled: d.enabled===true, plans, supportSeats: subClampInt(d.supportSeats,1,200,5), graceDays: subClampInt(d.graceDays,0,30,7) };
+  const link = v => { v = String(v||'').trim(); return /^https:\/\/[^\s"'<>`]{4,290}$/i.test(v) ? v : ''; };
+  const pl = d.payLinks && typeof d.payLinks==='object' ? d.payLinks : {};
+  // mode: 'manual' (Payment Pages + Administrator approval — no Cloud Functions) unless the Administrator chose 'auto'
+  return { enabled: d.enabled===true, mode: d.mode==='auto' ? 'auto' : 'manual', payLinks:{ monthly: link(pl.monthly), yearly: link(pl.yearly) }, plans, supportSeats: subClampInt(d.supportSeats,1,200,5), graceDays: subClampInt(d.graceDays,0,30,7) };
 }
 async function loadSubscriptionSettings(){
   try{ const d = await db.collection('settings').doc('subscription').get(); subSettings = subReadConfig(d.exists ? d.data() : null); }catch(e){}
@@ -11537,6 +11561,7 @@ function openSubscribe(why){
   if(!currentUser) return;
   subUi = { step:'plans', plan: (subSettings.plans.yearly.enabled ? 'yearly' : 'monthly'), msg:'', why: why||'', busy:false };
   subEnsureProfile(true); subRender();
+  if(subIsManual()) subLoadMyRequests();
   setTimeout(()=>document.querySelector('#subRoot [data-sub-plan].is-on, #subRoot .sub-x')?.focus(), 0);
 }
 function closeSubscribe(){ subUi = null; subRender(); subRerenderScreen(); }
@@ -11579,6 +11604,8 @@ function subRender(){
     body = `<div class="sub-msg"><b>Subscriptions are not open yet</b><span>Please ask the administrator to upgrade your account.</span></div>`;
   } else if(currentUser.role==='admin' || (currentUser.role==='support' && !subInfo().mine) || currentUser.plan==='lifetime'){
     body = `<div class="sub-msg is-ok"><b>Your account already has full access</b><span>Every feature is unlocked — nothing to pay.</span></div>`;
+  } else if(subIsManual() && (u.step==='plans' || u.step==='error')){
+    body = subManualHtml();
   } else if(u.step==='plans' || u.step==='error'){
     body = `${u.why ? `<div class="sub-why">🔒 <b>${escapeHtml(u.why)}</b> is part of Pro.</div>` : ''}
       ${subStatusHtml()}
@@ -11615,6 +11642,9 @@ function subWire(){
   document.getElementById('subPayBtn')?.addEventListener('click', subPay);
   document.getElementById('subDoneBtn')?.addEventListener('click', closeSubscribe);
   document.getElementById('subCheckBtn')?.addEventListener('click', ()=>subWaitForUpgrade(subUi.orderId, 3));
+  document.getElementById('subSendBtn')?.addEventListener('click', subSendRequest);
+  document.getElementById('subPayId')?.addEventListener('input', e=>{ if(subUi) subUi.pid = e.target.value; });
+  document.getElementById('subPayId')?.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); subSendRequest(); } });
 }
 async function subPay(){
   if(!subUi || subUi.busy) return;
@@ -11658,6 +11688,89 @@ async function subWaitForUpgrade(orderId, tries){
   return false;
 }
 
+/* ---------- Manual approval mode (no Cloud Functions needed) ----------
+   The user pays on the Administrator's own Razorpay Payment Page, then sends the Razorpay Payment ID as a
+   support ticket (type 'subscription_payment' — the existing "create your own ticket" rule covers it). The
+   Administrator checks the payment in the Razorpay Dashboard and clicks Approve in Admin Panel → Subscriptions,
+   which writes the same fields the billing server would (an Administrator may already edit any account under the
+   unchanged rules). Nothing the browser of a non-admin does can change its own role or plan. */
+function subIsManual(){ return subSettings.mode!=='auto'; }
+function subMyRequests(){ return (Array.isArray(myTickets) ? myTickets : []).filter(t=>t && t.type==='subscription_payment').sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))); }
+function subMyOpenRequest(){ return subMyRequests().find(t=>t.status==='open') || null; }
+async function subLoadMyRequests(){
+  if(!currentUser || isDemoUser) return;
+  try{ await refreshMyTickets(); }catch(e){}
+  if(subUi) subRender();
+}
+function subManualHtml(){
+  const u = subUi, p = subSettings.plans[u.plan] || subSettings.plans.monthly, link = subSettings.payLinks[u.plan] || '';
+  const why = u.why ? `<div class="sub-why">🔒 <b>${escapeHtml(u.why)}</b> is part of Pro.</div>` : '';
+  const open = subMyOpenRequest();
+  if(open){
+    const op = subSettings.plans[open.plan] || p;
+    return `${why}${subStatusHtml()}
+      <div class="sub-wait sub-req" role="status"><span class="sub-req-ic" aria-hidden="true">⏳</span><b>Waiting for approval</b>
+        <span>We received your ${escapeHtml(op.label)} payment details on ${escapeHtml(subDate(String(open.createdAt||'').slice(0,10)))}. Your account switches to Pro as soon as the administrator confirms the payment — usually within a day. You'll see a notice here and under Help → My tickets.</span>
+        <em>Payment ID ${escapeHtml(open.paymentId||'')}</em></div>`;
+  }
+  const last = subMyRequests()[0];
+  const rejected = last && last.status==='closed' && last.rejected ? `<div class="sub-alert" role="alert">Your last request (${escapeHtml(last.paymentId||'')}) was not approved${last.adminNote?`: ${escapeHtml(last.adminNote)}`:'.'}</div>` : '';
+  return `${why}${subStatusHtml()}${subFeaturesHtml()}${subPlansHtml()}${rejected}
+    <ol class="sub-steps">
+      <li><div><b>Pay ${subMoney(p.amount)} on Razorpay</b><span>Opens Razorpay's secure payment page in a new tab — UPI, cards, net banking or wallets. Use the same email or mobile number as this account.</span>
+        ${link ? `<a class="btn sub-pay" id="subPayLink" href="${escapeAttr(link)}" target="_blank" rel="noopener noreferrer">Pay ${subMoney(p.amount)} on Razorpay ↗</a>`
+          : `<p class="sub-alert" role="alert">The ${escapeHtml(p.label)} payment page isn't set up yet — please contact support.</p>`}</div></li>
+      <li><div><b>Send us your Payment ID</b><span>After paying, Razorpay shows a Payment ID that starts with <code>pay_</code>. It's also in the receipt Razorpay emails you.</span>
+        <div class="sub-pid"><label class="sr-only" for="subPayId">Razorpay Payment ID</label><input id="subPayId" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="pay_XXXXXXXXXXXXXX" value="${escapeAttr(u.pid||'')}">
+        <button type="button" class="btn" id="subSendBtn" ${u.busy?'disabled':''}>${u.busy?'Sending…':'Send for approval'}</button></div></div></li>
+    </ol>
+    ${u.msg ? `<div class="sub-alert" role="alert">${escapeHtml(u.msg)}</div>` : ''}
+    <p class="sub-fine">Payment is handled by Razorpay — your card or UPI details never reach Reckoning Books. ${subInfo().mine?'Renewing adds to your current end date.':'Once the administrator confirms your payment, your account becomes a Support administrator with every feature unlocked for the plan period.'}</p>`;
+}
+async function subSendRequest(){
+  if(!subUi || subUi.busy) return;
+  const pid = String((document.getElementById('subPayId')||{}).value||'').trim();
+  subUi.pid = pid; subUi.msg = '';
+  if(!/^pay_[A-Za-z0-9]{6,30}$/.test(pid)){ subUi.msg = 'Enter the Razorpay Payment ID exactly as shown — it starts with pay_ (for example pay_Nx3k9QwErT12Ab).'; subRender(); document.getElementById('subPayId')?.focus(); return; }
+  if(subMyRequests().some(t=>t.paymentId===pid && !t.rejected)){ subUi.msg = 'You have already sent this Payment ID.'; subRender(); return; }
+  const key = subUi.plan, p = subSettings.plans[key];
+  subUi.busy = true; subRender();
+  try{
+    await submitSupportTicket(`Pro subscription — ${p.label} payment`,
+      `${currentUser.name||''} (@${currentUser.username||''}) paid ${subMoney(p.amount)} for Pro ${p.label} (${p.days} days). Razorpay Payment ID: ${pid}. Check it in Razorpay → Transactions → Payments, then approve it in Admin Panel → Subscriptions.`,
+      { type:'subscription_payment', plan:key, amount:p.amount, days:p.days, paymentId:pid, email:currentUser.email||'', mobile:currentUser.mobile||'' });
+    await refreshMyTickets();
+    if(!subMyOpenRequest()) myTickets = [{ type:'subscription_payment', status:'open', plan:key, amount:p.amount, paymentId:pid, createdAt:new Date().toISOString() }, ...(myTickets||[])];
+    subUi.busy = false; subUi.pid = ''; subRender();
+    toast('Sent — you will be upgraded as soon as the payment is confirmed', {type:'success'});
+  }catch(e){ subUi.busy = false; subUi.msg = 'Could not send — ' + ((e && (e.code || e.message)) || 'please try again.'); subRender(); }
+}
+function subAddDays(iso, n){ const d = new Date(String(iso).slice(0,10)+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
+// Same fields the billing server's computeUpgrade() writes, so both modes look identical everywhere else.
+function subComputeUpgrade(user, planKey, days, pay, nowIso, seats){
+  const today = subToday(), sub = user.subscription && typeof user.subscription==='object' ? user.subscription : {};
+  const lifetime = user.plan==='lifetime';
+  const base = (user.plan==='paid' && user.planExpiry && String(user.planExpiry).slice(0,10) >= today) ? String(user.planExpiry).slice(0,10) : today;
+  const planExpiry = lifetime ? null : subAddDays(base, days);
+  const becameSupport = user.role==='user';
+  const out = { plan: lifetime ? 'lifetime' : 'paid', planExpiry, groupUserLimit: Math.max(Number(user.groupUserLimit)||0, seats),
+    subscription: { source:'razorpay', method:'manual', plan:planKey, status:'active', since: sub.since || nowIso, renewedAt: nowIso,
+      lastPaymentId: pay.paymentId, lastOrderId: pay.orderId, amount: pay.amount, expiresOn: planExpiry, approvedBy: pay.approvedBy||'',
+      upgradedRole: becameSupport || sub.upgradedRole===true } };
+  if(user.role!=='admin') out.role = 'support';
+  if(becameSupport){ out.groupName = user.groupName || `${String(user.name||'My').trim().split(/\s+/)[0]}'s team`; out.previousGroupOwnerId = user.groupOwnerId || null; out.groupOwnerId = null; }
+  return out;
+}
+// Same as the server's computeExpiry(): only subscriptions, never manually granted Support/Admin or lifetime.
+function subComputeExpiry(user, nowIso, graceDays){
+  const sub = user.subscription || {};
+  if(sub.source!=='razorpay' || sub.status!=='active' || user.plan!=='paid' || !user.planExpiry) return null;
+  if(subToday() <= subAddDays(user.planExpiry, graceDays)) return null;
+  const out = { plan:'free', planExpiry:null, subscription:{ ...sub, status:'expired', expiredAt: nowIso } };
+  if(sub.upgradedRole && user.role==='support') out.role = 'user';
+  return out;
+}
+
 /* ---------- entry points ---------- */
 function subLockedHtml(label){
   return `<p class="muted" style="font-size:12.5px;max-width:420px;margin:0 auto 14px;">${escapeHtml(label)} and every other feature are part of <b>Pro</b>. Upgrade once and your account becomes a Support administrator with full access.</p>
@@ -11688,61 +11801,144 @@ document.addEventListener('click', (e)=>{
 }, true);
 
 /* ---------- Admin Panel → Subscriptions ---------- */
+function subRequestsAll(){ return (Array.isArray(supportTickets) ? supportTickets : []).filter(t=>t && t.type==='subscription_payment'); }
+function subPendingRequests(){ return subRequestsAll().filter(t=>t.status==='open').sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||''))); }
+function subOverdueUsers(){ return (typeof users!=='undefined' && Array.isArray(users) ? users : []).filter(u=>subComputeExpiry(u, new Date().toISOString(), subSettings.graceDays)); }
 function adminBillingTab(){
-  const s = subSettings, list = (typeof users!=='undefined' && Array.isArray(users) ? users : []).filter(u=>u.subscription && u.subscription.source==='razorpay');
+  const s = subSettings, manual = subIsManual(), list = (typeof users!=='undefined' && Array.isArray(users) ? users : []).filter(u=>u.subscription && u.subscription.source==='razorpay');
   const act = list.filter(u=>subInfo(u).active || subInfo(u).grace), exp = list.filter(u=>subInfo(u).expired);
-  const revenue = (adminSubPayments||[]).reduce((t,p)=>t+(Number(p.amountPaise)||0)/100, 0);
+  const pending = subPendingRequests(), approved = subRequestsAll().filter(t=>t.status==='resolved' && t.approved).sort((a,b)=>String(b.approvedAt||'').localeCompare(String(a.approvedAt||'')));
+  const overdue = subOverdueUsers(), overdueIds = new Set(overdue.map(u=>u.id));
+  const revenue = manual ? approved.reduce((t,r)=>t+(Number(r.amount)||0), 0) : (adminSubPayments||[]).reduce((t,p)=>t+(Number(p.amountPaise)||0)/100, 0);
   const hook = `https://${SUB_REGION}-${(typeof FIREBASE_CONFIG!=='undefined' && FIREBASE_CONFIG.projectId) || '<project-id>'}.cloudfunctions.net/razorpayWebhook`;
+  const who = t => { const u = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===t.userId) || {}; return { name: t.userName || u.name || t.username || '', email: t.email || u.email || '', mobile: t.mobile || u.mobile || '', role: u.role || '' }; };
+  const dupOf = t => subRequestsAll().find(x=>x.id!==t.id && x.paymentId===t.paymentId && x.status==='resolved' && x.approved);
+  const reqRows = pending.map(t=>{ const w = who(t), d = dupOf(t), pl = s.plans[t.plan] || s.plans.monthly; return `<tr data-sub-req-row="${escapeAttr(t.id)}">
+      <td data-label="Sent">${escapeHtml(subDate(String(t.createdAt||'').slice(0,10)))}</td>
+      <td data-label="Account"><b>${escapeHtml(w.name)}</b><div class="muted" style="font-size:11.5px;">${escapeHtml([w.email, w.mobile].filter(Boolean).join(' · '))}</div></td>
+      <td data-label="Plan">${escapeHtml(pl.label)}</td>
+      <td class="num" data-label="Amount">${subMoney(t.amount)}</td>
+      <td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code>${d?`<div class="sub-dup">Already approved for ${escapeHtml(d.userName||'another account')}</div>`:''}</td>
+      <td data-label="Action"><div class="sub-req-act"><input type="text" class="sub-note" data-sub-note="${escapeAttr(t.id)}" maxlength="200" placeholder="Note to user (optional)" aria-label="Note to ${escapeAttr(w.name)}">
+        <button type="button" class="btn small" data-sub-approve="${escapeAttr(t.id)}" ${d?'disabled':''}>Approve</button><button type="button" class="btn small secondary" data-sub-reject="${escapeAttr(t.id)}">Reject</button></div></td></tr>`; }).join('');
   return `<div class="sub-admin">
     <div class="sub-admin-stats">
+      ${manual ? `<div class="stat${pending.length?' sub-stat-hot':''}"><div class="label">Waiting for approval</div><div class="val">${pending.length}</div></div>` : ''}
       <div class="stat"><div class="label">Active Pro accounts</div><div class="val">${act.length}</div></div>
       <div class="stat"><div class="label">Expired</div><div class="val">${exp.length}</div></div>
-      <div class="stat"><div class="label">Payments loaded</div><div class="val">${adminSubPayments?adminSubPayments.length:'—'}</div></div>
-      <div class="stat"><div class="label">Received (loaded)</div><div class="val">${adminSubPayments?subMoney(revenue):'—'}</div></div>
+      ${manual ? `<div class="stat"><div class="label">Received (approved)</div><div class="val">${subMoney(revenue)}</div></div>`
+        : `<div class="stat"><div class="label">Payments loaded</div><div class="val">${adminSubPayments?adminSubPayments.length:'—'}</div></div><div class="stat"><div class="label">Received (loaded)</div><div class="val">${adminSubPayments?subMoney(revenue):'—'}</div></div>`}
     </div>
+    ${manual || pending.length ? `<div class="panel" id="subRequestsPanel"><div class="panel-head"><h2>Payment requests${pending.length?` (${pending.length})`:''}</h2></div><div class="panel-body">
+      ${pending.length ? `<p class="muted sub-help">Before approving, find the Payment ID in <b>Razorpay → Transactions → Payments</b> and check that it is <b>Captured</b> for the right amount.</p>
+        <div class="table-scroll"><table class="rb-card-table sub-req-table" id="subRequestsTable"><tr><th>Sent</th><th>Account</th><th>Plan</th><th class="num">Amount</th><th>Payment ID</th><th>Action</th></tr>${reqRows}</table></div>`
+        : `<p class="muted" style="margin:0;font-size:12.5px;">No payments waiting. When someone pays and sends their Payment ID, it appears here.</p>`}
+    </div></div>` : ''}
     <div class="panel"><div class="panel-head"><h2>Plans and prices</h2><label class="sub-switch"><input type="checkbox" id="subEnabled" ${s.enabled?'checked':''}> Taking subscriptions</label></div><div class="panel-body">
       <div class="sub-admin-grid">
+        <div class="field sub-mode"><label for="subMode">How payments are confirmed</label><select id="subMode">
+          <option value="manual" ${manual?'selected':''}>Manual approval — Razorpay Payment Pages (no Cloud Functions)</option>
+          <option value="auto" ${manual?'':'selected'}>Automatic — billing Cloud Functions (Firebase Blaze plan)</option></select></div>
         <div class="field"><label for="subMonthlyAmt">Monthly price (₹)</label><input type="number" id="subMonthlyAmt" min="1" step="1" value="${s.plans.monthly.amount}"></div>
         <div class="field"><label for="subMonthlyDays">Monthly — days of access</label><input type="number" id="subMonthlyDays" min="1" value="${s.plans.monthly.days}"></div>
         <div class="field"><label for="subYearlyAmt">Yearly price (₹)</label><input type="number" id="subYearlyAmt" min="1" step="1" value="${s.plans.yearly.amount}"></div>
         <div class="field"><label for="subYearlyDays">Yearly — days of access</label><input type="number" id="subYearlyDays" min="1" value="${s.plans.yearly.days}"></div>
+        <div class="field sub-link-f"><label for="subMonthlyLink">Monthly payment page link</label><input type="text" inputmode="url" autocomplete="off" spellcheck="false" id="subMonthlyLink" placeholder="https://rzp.io/…" value="${escapeAttr(s.payLinks.monthly)}"></div>
+        <div class="field sub-link-f"><label for="subYearlyLink">Yearly payment page link</label><input type="text" inputmode="url" autocomplete="off" spellcheck="false" id="subYearlyLink" placeholder="https://rzp.io/…" value="${escapeAttr(s.payLinks.yearly)}"></div>
         <div class="field"><label for="subSeats">Team seats for a new Pro (Support) account</label><input type="number" id="subSeats" min="1" max="200" value="${s.supportSeats}"></div>
         <div class="field"><label for="subGrace">Grace days after expiry</label><input type="number" id="subGrace" min="0" max="30" value="${s.graceDays}"></div>
       </div>
-      <p class="muted" style="font-size:12px;margin:8px 0 12px;">Prices are read by the server when it creates each Razorpay order — the browser can't change them. Changing a price affects new payments only.</p>
+      <p class="muted" style="font-size:12px;margin:8px 0 12px;">${manual ? 'Each payment page in Razorpay should charge exactly the price above. Payment page links are used in Manual approval mode only.' : 'Prices are read by the server when it creates each Razorpay order — the browser can’t change them. Changing a price affects new payments only.'}</p>
       <button type="button" class="btn" id="subSaveBtn">Save plans</button>
     </div></div>
-    <div class="panel"><div class="panel-head"><h2>Pro accounts</h2></div><div class="panel-body">
-      ${list.length ? `<div class="table-scroll"><table class="rb-card-table"><tr><th>Account</th><th>Plan</th><th>Valid until</th><th>Status</th><th>Since</th></tr>
-        ${list.sort((a,b)=>String(b.planExpiry||'').localeCompare(String(a.planExpiry||''))).map(u=>{ const i = subInfo(u); return `<tr><td data-label="Account"><b>${escapeHtml(u.name||u.username||'')}</b><div class="muted" style="font-size:11.5px;">${escapeHtml(u.email||'')}</div></td><td data-label="Plan">${i.plan==='yearly'?'Yearly':'Monthly'}</td><td data-label="Valid until">${escapeHtml(subDate(i.exp)||'—')}</td><td data-label="Status"><span class="pill ${i.active?'pos':i.grace?'warn':'neg'}">${i.active?'Active':i.grace?'In grace':'Expired'}</span></td><td data-label="Since">${escapeHtml((i.since||'').slice(0,10))}</td></tr>`; }).join('')}</table></div>`
+    <div class="panel"><div class="panel-head"><h2>Pro accounts</h2>${overdue.length ? `<button type="button" class="btn small secondary" id="subEndAllBtn">End access for ${overdue.length} overdue</button>` : ''}</div><div class="panel-body">
+      ${manual && overdue.length ? `<p class="muted sub-help">${overdue.length} account${overdue.length===1?' is':'s are'} past the end date and the ${s.graceDays} grace days. In Manual mode nothing ends access automatically — use <b>End access</b>.</p>` : ''}
+      ${list.length ? `<div class="table-scroll"><table class="rb-card-table"><tr><th>Account</th><th>Plan</th><th>Valid until</th><th>Status</th><th>Since</th><th></th></tr>
+        ${list.sort((a,b)=>String(b.planExpiry||'').localeCompare(String(a.planExpiry||''))).map(u=>{ const i = subInfo(u); return `<tr><td data-label="Account"><b>${escapeHtml(u.name||u.username||'')}</b><div class="muted" style="font-size:11.5px;">${escapeHtml(u.email||'')}</div></td><td data-label="Plan">${i.plan==='yearly'?'Yearly':'Monthly'}</td><td data-label="Valid until">${escapeHtml(subDate(i.exp)||'—')}</td><td data-label="Status"><span class="pill ${i.active?'pos':i.grace?'warn':'neg'}">${i.active?'Active':i.grace?(overdueIds.has(u.id)?'Overdue':'In grace'):'Expired'}</span></td><td data-label="Since">${escapeHtml((i.since||'').slice(0,10))}</td><td data-label="">${overdueIds.has(u.id)?`<button type="button" class="btn small secondary" data-sub-end="${escapeAttr(u.id)}">End access</button>`:''}</td></tr>`; }).join('')}</table></div>`
         : `<p class="muted" style="margin:0;font-size:12.5px;">No one has subscribed yet.</p>`}
     </div></div>
-    <div class="panel"><div class="panel-head"><h2>Payments</h2><button type="button" class="btn small secondary" id="subLoadPayments">${adminSubPayments?'Refresh':'Load payments'}</button></div><div class="panel-body">
+    ${manual ? `<div class="panel"><div class="panel-head"><h2>Approved payments</h2></div><div class="panel-body">
+      ${approved.length ? `<div class="table-scroll"><table class="rb-card-table" id="subApprovedTable"><tr><th>Approved</th><th>Account</th><th>Plan</th><th class="num">Amount</th><th>Payment ID</th><th>Valid until</th></tr>
+        ${approved.map(t=>`<tr><td data-label="Approved">${escapeHtml(subDate(String(t.approvedAt||'').slice(0,10)))}</td><td data-label="Account">${escapeHtml(t.userName||'')}${t.becameSupport?' <span class="pill pos">became Support</span>':''}</td><td data-label="Plan">${t.plan==='yearly'?'Yearly':'Monthly'}</td><td class="num" data-label="Amount">${subMoney(t.amount)}</td><td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code></td><td data-label="Valid until">${escapeHtml(subDate(t.validUntil)||'—')}</td></tr>`).join('')}</table></div>`
+        : `<p class="muted" style="margin:0;font-size:12.5px;">No payments approved yet.</p>`}
+    </div></div>`
+    : `<div class="panel"><div class="panel-head"><h2>Payments</h2><button type="button" class="btn small secondary" id="subLoadPayments">${adminSubPayments?'Refresh':'Load payments'}</button></div><div class="panel-body">
       ${adminSubPaymentsErr ? `<p class="sub-alert" role="alert">${escapeHtml(adminSubPaymentsErr)}</p>` : ''}
       ${adminSubPayments ? (adminSubPayments.length ? `<div class="table-scroll"><table class="rb-card-table" id="subPaymentsTable"><tr><th>Date</th><th>Account</th><th>Plan</th><th class="num">Amount</th><th>Payment ID</th><th>Valid until</th></tr>
         ${adminSubPayments.map(p=>`<tr><td data-label="Date">${escapeHtml(String(p.at||'').slice(0,10))}</td><td data-label="Account">${escapeHtml(p.name||p.email||p.uid||'')}${p.roleBefore==='user'?' <span class="pill pos">became Support</span>':''}</td><td data-label="Plan">${p.plan==='yearly'?'Yearly':'Monthly'}</td><td class="num" data-label="Amount">${subMoney((Number(p.amountPaise)||0)/100)}</td><td data-label="Payment ID"><code>${escapeHtml(p.paymentId||p.id||'')}</code></td><td data-label="Valid until">${escapeHtml(subDate(p.expiresOn)||'—')}</td></tr>`).join('')}</table></div>` : `<p class="muted" style="margin:0;font-size:12.5px;">No payments yet.</p>`) : `<p class="muted" style="margin:0;font-size:12.5px;">Load to see every Razorpay payment received.</p>`}
-    </div></div>
-    <details class="panel sub-setup"><summary>One-time setup (Razorpay + Cloud Functions)</summary><div class="panel-body"><ol>
-      <li>Razorpay Dashboard → Account &amp; Settings → <b>Payment capture: Automatic</b>.</li>
-      <li>Deploy the <code>functions-billing</code> folder (see its README) with your Razorpay Key ID, Key Secret and a webhook secret.</li>
-      <li>Razorpay Dashboard → Webhooks → Add: URL <code>${escapeHtml(hook)}</code>, events <b>payment.captured</b> and <b>order.paid</b>, the same webhook secret.</li>
+    </div></div>`}
+    <details class="panel sub-setup"${manual && !(s.payLinks.monthly || s.payLinks.yearly) ? ' open' : ''}><summary>One-time setup — ${manual ? 'Manual approval (Razorpay Payment Pages)' : 'Automatic (Razorpay + Cloud Functions)'}</summary><div class="panel-body">${manual ? `<ol>
+      <li>Razorpay Dashboard → <b>Payment Pages</b> → <b>Create Payment Page</b>. Make one page for Monthly (fixed amount ${subMoney(s.plans.monthly.amount)}) and one for Yearly (fixed amount ${subMoney(s.plans.yearly.amount)}). Ask for the customer's email and phone.</li>
+      <li>Publish each page and copy its link (it looks like <code>https://rzp.io/…</code>). Paste the links above.</li>
+      <li>Switch on <b>Taking subscriptions</b> and click <b>Save plans</b>.</li>
+      <li>When a request arrives here, find its Payment ID in Razorpay → Transactions → Payments. If it is <b>Captured</b> for the right amount, click <b>Approve</b>; otherwise <b>Reject</b> with a note.</li>
+      <li>Check this tab now and then: accounts past the end date and grace days show <b>End access</b>.</li>
+    </ol>` : `<ol>
+      <li>Deploy the <code>functions-billing</code> folder (see its README) with your Razorpay Key ID, Key Secret and a webhook secret. Payment capture “Automatic” is optional.</li>
+      <li>Razorpay Dashboard → Webhooks → Add: URL <code>${escapeHtml(hook)}</code>, events <b>payment.authorized</b>, <b>payment.captured</b> and <b>order.paid</b>, the same webhook secret.</li>
       <li>Set prices above, switch on <b>Taking subscriptions</b>, then do one test payment in Razorpay Test Mode.</li>
-    </ol></div></details>
+    </ol>`}</div></details>
   </div>`;
+}
+async function subApproveRequest(tid, note){
+  const t = subRequestsAll().find(x=>x.id===tid); if(!t || t.status!=='open') return false;
+  if(subRequestsAll().some(x=>x.id!==tid && x.paymentId===t.paymentId && x.status==='resolved' && x.approved)){ toast('This Payment ID was already approved — reject this request instead.'); return false; }
+  let u = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===t.userId) || null;
+  try{ const d = await db.collection('users').doc(t.userId).get(); if(d.exists) u = { ...(u||{}), ...d.data(), id:t.userId }; else u = null; }catch(e){}
+  if(!u){ toast('That account no longer exists — reject this request.'); return false; }
+  const key = t.plan==='yearly' ? 'yearly' : 'monthly', days = subClampInt(t.days, 1, 1830, subSettings.plans[key].days), now = new Date().toISOString();
+  const already = u.subscription && u.subscription.lastPaymentId===t.paymentId;   // a retry after a half-finished approval
+  const upd = already ? null : subComputeUpgrade(u, key, days, { paymentId:t.paymentId, orderId:tid, amount:Number(t.amount)||subSettings.plans[key].amount, approvedBy: currentUser ? currentUser.id : '' }, now, subSettings.supportSeats);
+  const validUntil = upd ? upd.planExpiry : u.planExpiry, became = !!upd && u.role==='user';
+  const msg = (note || '').trim() || `Payment confirmed — Pro ${subSettings.plans[key].label} is active until ${subDate(validUntil)}.${became?' Your account is now a Support administrator with every feature unlocked. Sign out and back in if anything still looks locked.':''}`;
+  try{
+    if(upd){ await db.collection('users').doc(u.id).set(upd, {merge:true}); }
+    await db.collection('supportTickets').doc(tid).set({ status:'resolved', approved:true, approvedAt:now, approvedBy: currentUser ? currentUser.id : '', validUntil, becameSupport: became, adminNote: msg, updatedAt: now, seenByUser:false }, {merge:true});
+  }catch(e){ toast('Could not approve — ' + ((e && (e.code || e.message)) || 'please try again.')); return false; }
+  Object.assign(t, { status:'resolved', approved:true, approvedAt:now, validUntil, becameSupport:became, adminNote:msg, seenByUser:false });
+  const cached = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===u.id);
+  if(cached && upd) Object.assign(cached, upd);
+  try{ await logAudit('subscription_approved', `Approved Pro ${subSettings.plans[key].label} for ${u.name||u.username||u.id} — payment ${t.paymentId}, ${subMoney(t.amount)}, valid until ${validUntil||'lifetime'}${became?' — now a Support administrator':''}`, u.id, u.name||''); }catch(e){}
+  toast(`Approved — ${u.name||'the account'} is on Pro until ${subDate(validUntil)}`, {type:'success'});
+  return true;
+}
+async function subRejectRequest(tid, note){
+  const t = subRequestsAll().find(x=>x.id===tid); if(!t || t.status!=='open') return false;
+  const msg = (note || '').trim() || 'We could not find this payment in Razorpay. Please check the Payment ID (it starts with pay_) and send it again, or reply here.';
+  const now = new Date().toISOString();
+  try{ await db.collection('supportTickets').doc(tid).set({ status:'closed', rejected:true, rejectedAt:now, adminNote: msg, updatedAt: now, seenByUser:false }, {merge:true}); }
+  catch(e){ toast('Could not reject — ' + ((e && (e.code || e.message)) || 'please try again.')); return false; }
+  Object.assign(t, { status:'closed', rejected:true, rejectedAt:now, adminNote:msg, seenByUser:false });
+  try{ await logAudit('subscription_rejected', `Rejected Pro payment ${t.paymentId} from ${t.userName||t.userId}: ${msg}`, t.userId, t.userName||''); }catch(e){}
+  toast('Request rejected — the user can see your note');
+  return true;
+}
+async function subEndAccess(uid){
+  let u = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===uid) || null;
+  try{ const d = await db.collection('users').doc(uid).get(); if(d.exists) u = { ...(u||{}), ...d.data(), id:uid }; }catch(e){}
+  if(!u) return false;
+  const upd = subComputeExpiry(u, new Date().toISOString(), subSettings.graceDays);
+  if(!upd){ toast(`${u.name||'This account'} is still within the paid period or grace days`); return false; }
+  try{ await db.collection('users').doc(uid).set(upd, {merge:true}); }
+  catch(e){ toast('Could not end access — ' + ((e && (e.code || e.message)) || 'please try again.')); return false; }
+  const cached = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===uid); if(cached) Object.assign(cached, upd);
+  try{ await logAudit('subscription_expired', `Pro ended for ${u.name||uid} (ended ${u.planExpiry}, ${subSettings.graceDays} grace days)${upd.role==='user'?' — back to a normal user':''}`, uid, u.name||''); }catch(e){}
+  return true;
 }
 function wireBillingAdmin(){
   if(typeof adminTab==='undefined' || adminTab!=='billing') return;
   document.getElementById('subSaveBtn')?.addEventListener('click', async ()=>{
-    const num = id => Number((document.getElementById(id)||{}).value);
-    const doc = { enabled: !!(document.getElementById('subEnabled')||{}).checked,
+    const num = id => Number((document.getElementById(id)||{}).value), str = id => String((document.getElementById(id)||{}).value||'').trim();
+    const doc = { enabled: !!(document.getElementById('subEnabled')||{}).checked, mode: str('subMode')==='auto' ? 'auto' : 'manual',
       plans: { monthly:{ amount: num('subMonthlyAmt'), days: num('subMonthlyDays') }, yearly:{ amount: num('subYearlyAmt'), days: num('subYearlyDays') } },
-      supportSeats: num('subSeats'), graceDays: num('subGrace') };
+      payLinks: { monthly: str('subMonthlyLink'), yearly: str('subYearlyLink') }, supportSeats: num('subSeats'), graceDays: num('subGrace') };
     const clean = subReadConfig(doc);
     if(clean.plans.monthly.amount!==Math.round(doc.plans.monthly.amount) || clean.plans.yearly.amount!==Math.round(doc.plans.yearly.amount)){ toast('Enter prices between ₹1 and ₹5,00,000'); return; }
+    if((doc.payLinks.monthly && !clean.payLinks.monthly) || (doc.payLinks.yearly && !clean.payLinks.yearly)){ toast('Payment page links must start with https:// — copy them from Razorpay → Payment Pages'); return; }
     try{
-      await db.collection('settings').doc('subscription').set({ enabled: clean.enabled, plans:{ monthly:{ amount: clean.plans.monthly.amount, days: clean.plans.monthly.days }, yearly:{ amount: clean.plans.yearly.amount, days: clean.plans.yearly.days } }, supportSeats: clean.supportSeats, graceDays: clean.graceDays, updatedAt: new Date().toISOString() }, {merge:true});
+      await db.collection('settings').doc('subscription').set({ enabled: clean.enabled, mode: clean.mode, payLinks: clean.payLinks, plans:{ monthly:{ amount: clean.plans.monthly.amount, days: clean.plans.monthly.days }, yearly:{ amount: clean.plans.yearly.amount, days: clean.plans.yearly.days } }, supportSeats: clean.supportSeats, graceDays: clean.graceDays, updatedAt: new Date().toISOString() }, {merge:true});
       subSettings = clean;
-      try{ logAudit('Subscription plans updated', `${clean.enabled?'Open':'Closed'} — monthly ₹${clean.plans.monthly.amount}/${clean.plans.monthly.days}d, yearly ₹${clean.plans.yearly.amount}/${clean.plans.yearly.days}d, ${clean.supportSeats} seats, ${clean.graceDays} grace days`); }catch(e){}
+      try{ logAudit('Subscription plans updated', `${clean.enabled?'Open':'Closed'} (${clean.mode==='auto'?'automatic':'manual approval'}) — monthly ₹${clean.plans.monthly.amount}/${clean.plans.monthly.days}d, yearly ₹${clean.plans.yearly.amount}/${clean.plans.yearly.days}d, ${clean.supportSeats} seats, ${clean.graceDays} grace days`); }catch(e){}
       toast('Subscription plans saved', {type:'success'}); subRerenderScreen();
     }catch(e){ toast('Could not save — only the Administrator can change plans.'); }
   });
@@ -11751,6 +11947,16 @@ function wireBillingAdmin(){
     try{ adminSubPayments = await subCall('listSubscriptionPayments', {}); adminSubPaymentsErr = ''; }
     catch(e){ adminSubPaymentsErr = 'Could not load payments — ' + subErrText(e) + ' (are the billing functions deployed?)'; }
     subRerenderScreen();
+  });
+  const noteOf = tid => String((document.querySelector(`[data-sub-note="${CSS.escape(tid)}"]`)||{}).value||'');
+  const busy = (b, label) => { b.disabled = true; b.textContent = label; };
+  document.querySelectorAll('[data-sub-approve]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Approving…'); await subApproveRequest(b.dataset.subApprove, noteOf(b.dataset.subApprove)); subRerenderScreen(); }));
+  document.querySelectorAll('[data-sub-reject]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Rejecting…'); await subRejectRequest(b.dataset.subReject, noteOf(b.dataset.subReject)); subRerenderScreen(); }));
+  document.querySelectorAll('[data-sub-end]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Ending…'); if(await subEndAccess(b.dataset.subEnd)) toast('Access ended — back to the free plan'); subRerenderScreen(); }));
+  document.getElementById('subEndAllBtn')?.addEventListener('click', async (ev)=>{
+    const b = ev.currentTarget, list = subOverdueUsers(); busy(b, 'Ending…'); let n = 0;
+    for(const u of list){ if(await subEndAccess(u.id)) n++; }
+    toast(`Access ended for ${n} account${n===1?'':'s'}`); subRerenderScreen();
   });
 }
 
@@ -31443,7 +31649,7 @@ function renderGateway(){
         adminUserDetailId = null; selectedUserIds = {};
         if(el.dataset.adminTab!=='users') adminGroupDetailId = null;
         if(adminTab==='auditLog') await refreshAuditLog();
-        if(adminTab==='support') await refreshSupportTickets();
+        if(adminTab==='support' || adminTab==='billing') await refreshSupportTickets();
         if(adminTab==='settings') await refreshErrorLog();
         if(adminTab==='newsletter') await refreshNewsletterSignups();
         renderGateway();
@@ -33176,7 +33382,7 @@ function adminPanelModal(){
             ${adminTabBtn('analytics','Analytics')}
             ${adminTabBtn('newsletter','Newsletter'+(newsletterSignups.length?` (${newsletterSignups.length})`:''))}
             ${adminTabBtn('support','Support'+(openTicketCount?` (${openTicketCount})`:''))}
-            ${adminTabBtn('billing','Subscriptions')}
+            ${adminTabBtn('billing','Subscriptions'+(subPendingRequests().length?` (${subPendingRequests().length})`:''))}
             ${adminTabBtn('settings','Settings')}
             ${adminTabBtn('auditLog','Audit Log')}
           </nav>
