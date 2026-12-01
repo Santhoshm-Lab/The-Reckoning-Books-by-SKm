@@ -5634,6 +5634,30 @@ body.sub-open{overflow:hidden;}
 .sub-alert-body li b{color:var(--ink);}
 .sub-alert-body em{font-style:normal;font-size:11.5px;color:var(--ink-faint);}
 .sub-alert-btns{display:flex;gap:8px;margin-top:8px;}
+/* Google accounts: set a password (Dec 2026) */
+.gpw-nudge{display:flex;flex-direction:column;gap:10px;}
+.gpw-nudge>div:first-child{display:flex;flex-direction:column;gap:3px;font-size:12.5px;line-height:1.45;color:var(--gx-ink2,var(--ink-soft));}
+.gpw-nudge b{font-size:14px;color:var(--gx-ink,var(--ink));}
+.gpw-nudge strong{color:var(--gx-ink,var(--ink));}
+.gpw-nudge-act{display:flex;gap:8px;flex-wrap:wrap;}
+#gpwRoot{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:16px;box-sizing:border-box;}
+.gpw-scrim{position:absolute;inset:0;background:rgb(10 20 14 / .55);backdrop-filter:blur(2px);}
+.gpw-card{position:relative;width:min(440px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:16px;box-shadow:0 24px 60px rgb(0 0 0 / .28);}
+.gpw-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px 10px;}
+.gpw-head h2{margin:0;font-size:18px;font-weight:800;color:var(--ink);}
+.gpw-x{all:unset;cursor:pointer;width:34px;height:34px;border-radius:9px;display:grid;place-items:center;color:var(--ink-soft);}
+.gpw-x:hover,.gpw-x:focus-visible{background:var(--surface-strong);}
+.gpw-body{padding:0 18px 18px;display:flex;flex-direction:column;gap:6px;}
+.gpw-body label{margin-top:8px;}
+.gpw-lead{margin:0 0 4px;font-size:13px;line-height:1.5;color:var(--ink-soft);}
+.gpw-who{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;padding:10px 12px;border-radius:10px;background:var(--surface-strong);font-size:12.5px;}
+.gpw-who span{color:var(--ink-faint);}
+.gpw-who b{color:var(--ink);overflow-wrap:anywhere;}
+.gpw-body .btn{margin-top:10px;width:100%;min-height:44px;justify-content:center;}
+.gpw-body .auth-error{margin:6px 0 0;}
+.gpw-fine{margin:4px 0 0;font-size:11.5px;color:var(--ink-faint);line-height:1.5;}
+.google-pw-note{margin:6px 0 0;font-size:11.5px;color:var(--ink-faint);line-height:1.45;}
+@media (max-width:560px){ #gpwRoot{padding:0;place-items:end stretch;} .gpw-card{border-radius:16px 16px 0 0;} }
 @keyframes subpop{from{transform:translateY(12px);opacity:0;}to{transform:none;opacity:1;}}
 @media (prefers-reduced-motion: reduce){ .sub-alert-pop{animation:none;} }
 .rb-bg.fx-gw .fx-gw-top .menubar .sub-top-pill>span,.menubar .sub-top-pill>span{padding:0;margin:0;color:inherit;font-weight:inherit;background:none;border-radius:0;}
@@ -11905,6 +11929,131 @@ function subAdminAlert(total, fresh){
   setTimeout(()=>el.querySelector('#subAdminAlertGo')?.focus({preventScroll:true}), 30);
 }
 document.addEventListener('click', (e)=>{ if(e.target && e.target.id==='subGwLater'){ subBannerHidden = true; renderGateway(); } });
+
+/* ===================== Google accounts: add a password for username + password login (Dec 2026) =====================
+   A Google sign-up now also chooses a password; a Google account created before this can add one later from the
+   profile menu or the Gateway reminder. Either way the password is attached to the SAME Firebase account with
+   Firebase's own linkWithCredential(EmailAuthProvider.credential(email, password)) — so the existing username →
+   usernames/{lower} → email → signInWithEmailAndPassword login works unchanged, and "Continue with Google" keeps
+   working too. Nothing is stored by the app itself: Firebase Authentication holds the password. */
+let gpwPwDraft = { p1:'', p2:'' };   // Google sign-up step: typed passwords survive a re-render (memory only)
+let gpwUi = null;                     // null = closed; { busy, msg }
+function gpwAuthUser(){ try{ return fbAuth.currentUser || null; }catch(e){ return null; } }
+function gpwProviders(u){ try{ return ((u || gpwAuthUser() || {}).providerData || []).map(p=>p && p.providerId); }catch(e){ return []; } }
+// A signed-in Google account that cannot yet log in with a username and password.
+function gpwNeedsPassword(){
+  if(!currentUser || isDemoUser || !currentUser.username) return false;
+  const u = gpwAuthUser(); if(!u || u.uid!==currentUser.id) return false;
+  const p = gpwProviders(u); return p.includes('google.com') && !p.includes('password');
+}
+function gpwCheckPasswords(p1, p2, ctx){
+  if(!p1) return 'Choose a password so you can also log in with your username.';
+  const pc = passwordPolicyCheck(p1, ctx || {});
+  if(!pc.ok) return 'Password: ' + pc.problems[0];
+  if(p1!==p2) return 'The two passwords do not match.';
+  return '';
+}
+function gpwLinkErrorText(e){
+  const c = String((e && e.code) || '');
+  if(/requires-recent-login/.test(c)) return 'For your security, please confirm with Google again and retry.';
+  if(/email-already-in-use|credential-already-in-use|account-exists/.test(c)) return 'This email already has a password-based login — use “Forgot password?” on the login page to reset it.';
+  if(/weak-password/.test(c)) return 'That password is too weak — try a longer one.';
+  if(/network/.test(c)) return 'No internet connection — please try again.';
+  if(/popup-closed|cancelled-popup/.test(c)) return 'Google confirmation was closed — please try again.';
+  return 'Could not save the password — ' + ((e && e.message) || 'please try again.');
+}
+// Links an email+password credential to the signed-in Google account. Re-confirms with Google once if Firebase asks.
+async function gpwLinkPassword(user, email, password){
+  const cred = firebase.auth.EmailAuthProvider.credential(email, password);
+  try{ await user.linkWithCredential(cred); }
+  catch(e){
+    if(e && e.code==='auth/provider-already-linked') return;
+    if(e && e.code==='auth/requires-recent-login'){
+      await user.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
+      await user.linkWithCredential(firebase.auth.EmailAuthProvider.credential(email, password));
+      return;
+    }
+    throw e;
+  }
+}
+function gpwNudgeKey(){ return 'rb_gpw_nudge_' + (currentUser ? currentUser.id : ''); }
+function gpwNudgeHtml(){
+  if(!gpwNeedsPassword()) return '';
+  try{ if(localStorage.getItem(gpwNudgeKey())==='later') return ''; }catch(e){}
+  return `<section class="gx-panel gpw-nudge" aria-label="Set a password">
+    <div><b>Log in with your username too</b><span>You sign in with Google. Set a password and you can also log in as <strong>@${escapeHtml(currentUser.username)}</strong> with that password.</span></div>
+    <div class="gpw-nudge-act"><button type="button" class="btn small" data-gpw-open="1">Set a password</button><button type="button" class="btn small secondary" id="gpwNudgeLater">Not now</button></div>
+  </section>`;
+}
+function gpwMenuRowHtml(){
+  if(!currentUser || isDemoUser) return '';
+  const p = gpwProviders(); if(!p.includes('google.com')) return '';
+  const on = p.includes('password');
+  return `<div class="gw-user-dropdown-divider"></div>
+    <div class="gw-user-dropdown-rows"><div class="gw-user-dropdown-row">
+      <span class="gw-user-dropdown-label">Username &amp; password login</span>
+      <span class="gw-user-dropdown-value" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span>${on ? '✓ On' : 'Off — Google only'}</span>
+        ${on ? '' : `<button class="btn secondary small" type="button" data-gpw-open="1" style="padding:3px 10px;font-size:11px;">Set password</button>`}
+      </span></div></div>`;
+}
+function gpwOpen(){ if(!gpwNeedsPassword()){ toast('Your account can already log in with your username and password.'); return; } try{ userProfileMenuOpen = false; }catch(e){} gpwUi = { busy:false, msg:'' }; gpwRender(); setTimeout(()=>document.getElementById('gpwPass1')?.focus(), 30); }
+function gpwClose(){ gpwUi = null; gpwRender(); try{ if(screen==='gateway') renderGateway(); }catch(e){} }
+function gpwRender(){
+  let root = document.getElementById('gpwRoot');
+  if(!gpwUi){ if(root) root.remove(); return; }
+  const keep = root ? { p1: root.querySelector('#gpwPass1')?.value || '', p2: root.querySelector('#gpwPass2')?.value || '' } : { p1:'', p2:'' };
+  if(!root){ root = document.createElement('div'); root.id = 'gpwRoot'; document.body.appendChild(root); }
+  root.innerHTML = `<div class="gpw-scrim" id="gpwScrim"></div>
+    <div class="gpw-card" role="dialog" aria-modal="true" aria-labelledby="gpwTitle">
+      <div class="gpw-head"><h2 id="gpwTitle">Set a password</h2><button type="button" class="gpw-x" id="gpwCloseBtn" aria-label="Close">✕</button></div>
+      <div class="gpw-body">
+        <p class="gpw-lead">After this you can log in either way — <b>Continue with Google</b>, or your username and this password.</p>
+        <div class="gpw-who"><span>Username</span><b>@${escapeHtml(currentUser.username)}</b><span>Email</span><b>${escapeHtml(currentUser.email||'')}</b></div>
+        <label for="gpwPass1">New password</label>
+        <div class="field-wrap"><span class="field-icon">${authFieldIcon('lock')}</span><input type="password" id="gpwPass1" autocomplete="new-password" placeholder="At least 10 characters"></div>
+        <div class="pw-strength" id="gpwStrength" data-level="0"><div class="pw-strength-bar"><span></span><span></span><span></span><span></span></div><div class="pw-strength-label" id="gpwStrengthLabel"></div></div>
+        <label for="gpwPass2">Confirm password</label>
+        <div class="field-wrap"><span class="field-icon">${authFieldIcon('lock')}</span><input type="password" id="gpwPass2" autocomplete="new-password" placeholder="Re-enter password"></div>
+        ${gpwUi.msg ? `<p class="auth-error" role="alert">${escapeHtml(gpwUi.msg)}</p>` : ''}
+        <button type="button" class="btn" id="gpwSaveBtn" ${gpwUi.busy?'disabled':''}>${gpwUi.busy?'Saving…':'Save password'}</button>
+        <p class="gpw-fine">Use 10+ characters with a mix of letters, numbers and symbols. Google may ask you to confirm it's you.</p>
+      </div>
+    </div>`;
+  root.querySelector('#gpwPass1').value = keep.p1; root.querySelector('#gpwPass2').value = keep.p2;
+  wirePasswordStrengthField('gpwPass1','gpwStrength','gpwStrengthLabel');
+  root.querySelector('#gpwCloseBtn').addEventListener('click', ()=>{ if(!gpwUi.busy) gpwClose(); });
+  root.querySelector('#gpwScrim').addEventListener('click', ()=>{ if(!gpwUi.busy) gpwClose(); });
+  root.querySelector('#gpwSaveBtn').addEventListener('click', gpwSave);
+  root.querySelector('#gpwPass1').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); root.querySelector('#gpwPass2').focus(); } });
+  root.querySelector('#gpwPass2').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); gpwSave(); } });
+  root.addEventListener('keydown', e=>{ if(e.key==='Escape' && gpwUi && !gpwUi.busy){ e.stopPropagation(); gpwClose(); } });
+}
+async function gpwSave(){
+  if(!gpwUi || gpwUi.busy) return;
+  const p1 = document.getElementById('gpwPass1').value, p2 = document.getElementById('gpwPass2').value;
+  const err = gpwCheckPasswords(p1, p2, { username: currentUser.username, name: currentUser.name, email: currentUser.email });
+  if(err){ gpwUi.msg = err; gpwRender(); document.getElementById('gpwPass1')?.focus(); return; }
+  const user = gpwAuthUser();
+  if(!user || !user.email){ gpwUi.msg = 'Please sign out and continue with Google again, then retry.'; gpwRender(); return; }
+  gpwUi.busy = true; gpwUi.msg = ''; gpwRender();
+  try{
+    await gpwLinkPassword(user, user.email, p1);
+    try{ await user.reload(); }catch(e){}
+    try{ logAudit('password_added', 'Added username + password login to a Google account', currentUser.id, currentUser.name); }catch(e){}
+    try{ localStorage.removeItem(gpwNudgeKey()); }catch(e){}
+    gpwUi = null; gpwRender();
+    toast(`Password saved — next time you can log in as @${currentUser.username} with it.`, { type:'success', duration:5200 });
+    try{ if(screen==='gateway') renderGateway(); }catch(e){}
+  }catch(e){ gpwUi.busy = false; gpwUi.msg = gpwLinkErrorText(e); gpwRender(); }
+}
+document.addEventListener('click', (e)=>{
+  const t = e.target && e.target.closest && e.target.closest('[data-gpw-open], #gpwNudgeLater');
+  if(!t) return;
+  e.preventDefault(); e.stopPropagation();
+  if(t.id==='gpwNudgeLater'){ try{ localStorage.setItem(gpwNudgeKey(), 'later'); }catch(err){} renderGateway(); return; }
+  gpwOpen();
+}, true);
 
 /* ---------- entry points ---------- */
 function subLockedHtml(label){
@@ -29258,7 +29407,7 @@ function wireEnterAdvance(fieldIds, submitBtnId){
 // to risk a premature submit before every field was filled.
 function wireAuthEnterKeyChains(){
   if(document.getElementById('googleCompleteBtn')){
-    wireEnterAdvance(['googleName','googleUsername','googleMobile'], 'googleCompleteBtn');
+    wireEnterAdvance(['googleName','googleUsername','googleMobile','googlePassword','googlePassword2'], 'googleCompleteBtn');
   }
   if(document.getElementById('verifyEmailBtn')){
     wireEnterAdvance(['authName','authUsername','authMobile','authEmail'], 'verifyEmailBtn');
@@ -29372,7 +29521,7 @@ function renderLogin(){
             ${googleAuthUser ? `
             <div class="muted" style="font-size:11.5px;background:var(--surface-strong);border:1px solid var(--border);border-radius:8px;padding:10px 12px;">
               ${escapeHtml(googleDraft.email||'')} · <span style="color:var(--accent1);font-weight:600;">✓ Signed in with Google</span><br>
-              One last step — pick a username and add your mobile number to finish setting up your account.
+              One last step — pick a username, add your mobile number and set a password to finish setting up your account.
             </div>
             <label style="margin-top:12px;">Full Name</label>
             <div class="field-wrap"><span class="field-icon">${authFieldIcon('user')}</span><input type="text" id="googleName" placeholder="e.g. Santhosh Kumar" value="${escapeAttr(googleDraft.name)}" autocomplete="name"></div>
@@ -29380,6 +29529,12 @@ function renderLogin(){
             <div class="field-wrap"><span class="field-icon">${authFieldIcon('user')}</span><input type="text" id="googleUsername" placeholder="Choose a username" value="${escapeAttr(googleDraft.username)}" autocomplete="username"></div>
             <label style="margin-top:12px;">Mobile Number</label>
             <div class="field-wrap"><span class="field-icon">${authFieldIcon('phone')}</span><input type="tel" id="googleMobile" placeholder="10-digit mobile number" maxlength="10" inputmode="numeric" value="${escapeAttr(googleDraft.mobile)}" autocomplete="tel"></div>
+            <label style="margin-top:12px;">Password</label>
+            <div class="field-wrap"><span class="field-icon">${authFieldIcon('lock')}</span><input type="password" id="googlePassword" placeholder="Create a password" autocomplete="new-password"></div>
+            <div class="pw-strength" id="googlePwStrength" data-level="0"><div class="pw-strength-bar"><span></span><span></span><span></span><span></span></div><div class="pw-strength-label" id="googlePwStrengthLabel"></div></div>
+            <label style="margin-top:12px;">Confirm Password</label>
+            <div class="field-wrap"><span class="field-icon">${authFieldIcon('lock')}</span><input type="password" id="googlePassword2" placeholder="Re-enter password" autocomplete="new-password"></div>
+            <p class="google-pw-note">With a password you can also log in with your username — “Continue with Google” keeps working too.</p>
 
             ${googleSignInError ? `<p class="auth-error">${escapeHtml(googleSignInError)}</p>` : ''}
 
@@ -29826,11 +29981,14 @@ function renderLogin(){
     const username = (document.getElementById('googleUsername')?.value || '').trim();
     const mobile = (document.getElementById('googleMobile')?.value || '').trim();
     const email = googleDraft.email;
+    const p1 = document.getElementById('googlePassword')?.value || '', p2 = document.getElementById('googlePassword2')?.value || '';
+    gpwPwDraft = { p1, p2 };
     googleDraft = { name, username, mobile, email };
     googleSignInError = '';
     if(!name){ googleSignInError = 'Please enter your name.'; renderLogin(); return; }
     if(!isValidUsername(username)){ googleSignInError = 'Username can only contain letters, numbers, dots, dashes and underscores.'; renderLogin(); return; }
     if(!isValidMobile(mobile)){ googleSignInError = 'Mobile number must be exactly 10 digits.'; renderLogin(); return; }
+    { const pe = gpwCheckPasswords(p1, p2, { username, name, email }); if(pe){ googleSignInError = pe; renderLogin(); return; } }
     googleSignInBusy = true;
     renderLogin();
     try{
@@ -29842,6 +30000,10 @@ function renderLogin(){
         renderLogin();
         return;
       }
+      // Attach the chosen password to this same Google account first (Firebase Authentication keeps it), so the
+      // normal username + password login works from the next sign-in. Nothing is created if this fails.
+      try{ await gpwLinkPassword(googleAuthUser, email, p1); }
+      catch(le){ googleSignInError = gpwLinkErrorText(le); googleSignInBusy = false; renderLogin(); return; }
       const profile = { id: googleAuthUser.uid, name, username, usernameLower: usernameKey, mobile, email, role:'user', plan:'free', planExpiry:null, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() };
       await db.collection('users').doc(googleAuthUser.uid).set(profile);
       await db.collection('usernames').doc(usernameKey).set({ email, uid: googleAuthUser.uid });
@@ -29853,12 +30015,13 @@ function renderLogin(){
       await loadCompanies();
       await loadAnnouncementForUser();
       await loadFeatureFlags();
-      logAudit('account_created', `New account @${username} (via Google)`, currentUser.id, name);
+      logAudit('account_created', `New account @${username} (via Google, with password)`, currentUser.id, name);
       startForceLogoutPoll();
       startTicketUpdatePoll();
       startInterchangePoll();
       googleAuthUser = null;
       googleDraft = { name:'', username:'', mobile:'', email:'' };
+      gpwPwDraft = { p1:'', p2:'' };
       googleSignInBusy = false;
       screen = 'gateway';
       renderGateway();
@@ -29870,6 +30033,9 @@ function renderLogin(){
     }
   };
   document.getElementById('googleCompleteBtn')?.addEventListener('click', googleComplete);
+  { const a = document.getElementById('googlePassword'), b = document.getElementById('googlePassword2');
+    if(a){ a.value = gpwPwDraft.p1; a.addEventListener('input', ()=>{ gpwPwDraft.p1 = a.value; }); wirePasswordStrengthField('googlePassword','googlePwStrength','googlePwStrengthLabel'); }
+    if(b){ b.value = gpwPwDraft.p2; b.addEventListener('input', ()=>{ gpwPwDraft.p2 = b.value; }); } }
   // Enter-key advancing through Name -> Username -> Mobile -> submit is wireAuthEnterKeyChains()'s
   // job now (see below) -- it advances field-by-field instead of submitting from whichever field
   // Enter happened to be pressed in first, same fix as the signup-details block above.
@@ -29880,6 +30046,7 @@ function renderLogin(){
     try{ await fbAuth.signOut(); }catch(e){}
     googleAuthUser = null;
     googleDraft = { name:'', username:'', mobile:'', email:'' };
+    gpwPwDraft = { p1:'', p2:'' };
     googleSignInError = '';
     renderLogin();
   });
@@ -30717,6 +30884,7 @@ function gxAsideHtml(){
   return `
     <aside class="gx-side" aria-label="Workspace">
       ${uxAdminGatewayCard()}
+      ${gpwNudgeHtml()}
       ${subRenewHtml()}
       <section class="gx-panel gx-attn">
         <header><h2>Needs attention</h2>${att.length?`<span class="gx-count">${att.length}</span>`:''}</header>
@@ -33289,6 +33457,7 @@ function userProfileDropdown(){
         </span>
       </div>
     </div>` : ''}
+    ${gpwMenuRowHtml()}
     <div class="gw-user-dropdown-divider"></div>
     <div class="gw-user-dropdown-rows">
       <div class="gw-user-dropdown-row">
