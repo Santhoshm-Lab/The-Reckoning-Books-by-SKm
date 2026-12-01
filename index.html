@@ -11938,6 +11938,13 @@ document.addEventListener('click', (e)=>{ if(e.target && e.target.id==='subGwLat
    working too. Nothing is stored by the app itself: Firebase Authentication holds the password. */
 let gpwPwDraft = { p1:'', p2:'' };   // Google sign-up step: typed passwords survive a re-render (memory only)
 let gpwUi = null;                     // null = closed; { busy, msg }
+// Firebase leaves user.email empty for Google sign-ins when the project allows several accounts per email address;
+// the address is then only on the Google provider entry. Read it from either place.
+function gpwGoogleEmail(u){
+  if(!u) return '';
+  if(u.email) return String(u.email);
+  try{ const g = (u.providerData||[]).find(p=>p && p.email && p.providerId==='google.com') || (u.providerData||[]).find(p=>p && p.email); return g ? String(g.email) : ''; }catch(e){ return ''; }
+}
 function gpwAuthUser(){ try{ return fbAuth.currentUser || null; }catch(e){ return null; } }
 function gpwProviders(u){ try{ return ((u || gpwAuthUser() || {}).providerData || []).map(p=>p && p.providerId); }catch(e){ return []; } }
 // A signed-in Google account that cannot yet log in with a username and password.
@@ -12009,7 +12016,7 @@ function gpwRender(){
       <div class="gpw-head"><h2 id="gpwTitle">Set a password</h2><button type="button" class="gpw-x" id="gpwCloseBtn" aria-label="Close">✕</button></div>
       <div class="gpw-body">
         <p class="gpw-lead">After this you can log in either way — <b>Continue with Google</b>, or your username and this password.</p>
-        <div class="gpw-who"><span>Username</span><b>@${escapeHtml(currentUser.username)}</b><span>Email</span><b>${escapeHtml(currentUser.email||'')}</b></div>
+        <div class="gpw-who"><span>Username</span><b>@${escapeHtml(currentUser.username)}</b><span>Email</span><b>${escapeHtml(gpwGoogleEmail(gpwAuthUser()) || currentUser.email || '')}</b></div>
         <label for="gpwPass1">New password</label>
         <div class="field-wrap"><span class="field-icon">${authFieldIcon('lock')}</span><input type="password" id="gpwPass1" autocomplete="new-password" placeholder="At least 10 characters"></div>
         <div class="pw-strength" id="gpwStrength" data-level="0"><div class="pw-strength-bar"><span></span><span></span><span></span><span></span></div><div class="pw-strength-label" id="gpwStrengthLabel"></div></div>
@@ -12034,11 +12041,16 @@ async function gpwSave(){
   const p1 = document.getElementById('gpwPass1').value, p2 = document.getElementById('gpwPass2').value;
   const err = gpwCheckPasswords(p1, p2, { username: currentUser.username, name: currentUser.name, email: currentUser.email });
   if(err){ gpwUi.msg = err; gpwRender(); document.getElementById('gpwPass1')?.focus(); return; }
-  const user = gpwAuthUser();
-  if(!user || !user.email){ gpwUi.msg = 'Please sign out and continue with Google again, then retry.'; gpwRender(); return; }
+  const user = gpwAuthUser(), email = gpwGoogleEmail(user) || currentUser.email || '';
+  if(!user){ gpwUi.msg = 'Please sign out and continue with Google again, then retry.'; gpwRender(); return; }
+  if(!email){ gpwUi.msg = 'Your Google account did not share an email address, so a password can’t be added. Please contact support.'; gpwRender(); return; }
   gpwUi.busy = true; gpwUi.msg = ''; gpwRender();
   try{
-    await gpwLinkPassword(user, user.email, p1);
+    // Username login looks up usernames/{name} → email; it must point at this same address or the password won't be found.
+    const un = await db.collection('usernames').doc(String(currentUser.username||'').toLowerCase()).get();
+    const unEmail = un.exists ? String((un.data()||{}).email||'') : '';
+    if(unEmail.toLowerCase()!==email.toLowerCase()){ gpwUi.busy = false; gpwUi.msg = 'Your username isn’t connected to your Google email yet, so username login wouldn’t find this password. Please contact support (Help → Contact support) to fix it first.'; gpwRender(); return; }
+    await gpwLinkPassword(user, email, p1);
     try{ await user.reload(); }catch(e){}
     try{ logAudit('password_added', 'Added username + password login to a Google account', currentUser.id, currentUser.name); }catch(e){}
     try{ localStorage.removeItem(gpwNudgeKey()); }catch(e){}
@@ -29957,7 +29969,7 @@ function renderLogin(){
         // First time signing in with this Google account — still need a Username and Mobile Number
         // before a users/{uid} profile (this app's own data model) can be created.
         googleAuthUser = cred.user;
-        googleDraft = { name: cred.user.displayName || '', username:'', mobile:'', email: cred.user.email || '' };
+        googleDraft = { name: cred.user.displayName || '', username:'', mobile:'', email: gpwGoogleEmail(cred.user) };
         googleSignInBusy = false;
         renderLogin();
       }
@@ -29980,7 +29992,7 @@ function renderLogin(){
     const name = (document.getElementById('googleName')?.value || '').trim();
     const username = (document.getElementById('googleUsername')?.value || '').trim();
     const mobile = (document.getElementById('googleMobile')?.value || '').trim();
-    const email = googleDraft.email;
+    const email = googleDraft.email || gpwGoogleEmail(googleAuthUser);
     const p1 = document.getElementById('googlePassword')?.value || '', p2 = document.getElementById('googlePassword2')?.value || '';
     gpwPwDraft = { p1, p2 };
     googleDraft = { name, username, mobile, email };
@@ -29989,6 +30001,7 @@ function renderLogin(){
     if(!isValidUsername(username)){ googleSignInError = 'Username can only contain letters, numbers, dots, dashes and underscores.'; renderLogin(); return; }
     if(!isValidMobile(mobile)){ googleSignInError = 'Mobile number must be exactly 10 digits.'; renderLogin(); return; }
     { const pe = gpwCheckPasswords(p1, p2, { username, name, email }); if(pe){ googleSignInError = pe; renderLogin(); return; } }
+    if(!email){ googleSignInError = 'Your Google account did not share an email address — please sign out and choose a Google account with an email, or create an account with email instead.'; renderLogin(); return; }
     googleSignInBusy = true;
     renderLogin();
     try{
