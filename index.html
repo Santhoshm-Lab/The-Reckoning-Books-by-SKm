@@ -12344,6 +12344,53 @@ async function sdLoad(link, email, draft){
 }
 function sdDelete(){ const tok = sdToken; sdToken = ''; if(tok){ try{ db.collection('signupDrafts').doc(tok).delete().catch(()=>{}); }catch(e){} } }
 
+/* ===================== Live account sync (Dec 2026) =====================
+   A signed-in Support/User session read its role and plan only once, at sign-in, so when the Administrator set the plan
+   to Free (or Pro ended) that person kept every Support tool until they signed out. Every 20 seconds (and whenever the
+   tab comes back into view) the app now re-reads its own account and applies any change at once: role, plan, end date,
+   group, feature overrides. Losing Support closes Group Admin and locks Pro features immediately. The Administrator's
+   own session is not affected. */
+let rbSyncBusy = false, rbSyncLast = 0;
+async function rbAccountSync(force){
+  if(rbSyncBusy || !currentUser || !currentUser.id || isDemoUser || currentUser.role==='admin') return;
+  if(typeof screen==='undefined' || (screen!=='gateway' && screen!=='app')) return;
+  if(!force && Date.now()-rbSyncLast < 15000) return;
+  rbSyncBusy = true; rbSyncLast = Date.now();
+  try{
+    const d = await db.collection('users').doc(currentUser.id).get();
+    if(!d.exists) return;
+    const p = d.data() || {};
+    const was = { role: currentUser.role, plan: currentUser.plan||'free', exp: currentUser.planExpiry||null };
+    let role = p.role==='support' ? 'support' : (p.role==='admin' ? 'admin' : 'user');
+    let plan = p.plan || 'free', exp = p.planExpiry || null;
+    // Pro has run out (or the plan is already Free) → a normal user right now, even before the Administrator's app saves it
+    if(role==='support' && subComputeExpiry({ ...p, role:'support' }, new Date().toISOString(), subSettings.graceDays)){ role = 'user'; plan = 'free'; exp = null; }
+    currentUser.subscription = p.subscription || null;
+    currentUser.featureOverrides = p.featureOverrides || null;
+    if(p.groupName) currentUser.groupName = p.groupName;
+    if(p.groupUserLimit) currentUser.groupUserLimit = p.groupUserLimit;
+    currentUser.groupOwnerId = p.groupOwnerId || null;
+    if(role===was.role && plan===was.plan && exp===was.exp) return;
+    currentUser.role = role; currentUser.isAdmin = role==='admin' || role==='support'; currentUser.plan = plan; currentUser.planExpiry = exp;
+    const lostSupport = was.role==='support' && role!=='support';
+    if(lostSupport){
+      if(typeof modal!=='undefined' && (modal==='groupAdmin')) modal = null;
+      try{ subRender(); }catch(e){}
+      toast(plan==='free' ? 'Your Pro plan has ended — your account is now on the Free plan (no longer a Support administrator).' : 'Your account was changed by the administrator — you are no longer a Support administrator.', { type:'info', duration:7000 });
+    }else if(role==='support' && was.role!=='support'){
+      toast('Your account is now a Support administrator — every feature is unlocked.', { type:'success', duration:6000 });
+    }else{
+      toast(plan==='free' ? 'Your plan was changed to Free by the administrator.' : 'Your plan was updated by the administrator.', { duration:5000 });
+    }
+    if(screen==='app'){ try{ if(typeof isTabGated==='function' && typeof view!=='undefined' && isTabGated(view)){ /* the locked screen shows itself */ } render(); }catch(e){} }
+    else { try{ renderGateway(); }catch(e){} }
+  }catch(e){ /* best-effort — try again next time */ }
+  finally{ rbSyncBusy = false; }
+}
+setInterval(()=>{ if(!document.hidden) rbAccountSync(false); }, (typeof window!=='undefined' && window.__rbSyncMs) || 20000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) rbAccountSync(true); });
+window.addEventListener('focus', ()=>rbAccountSync(false));
+
 /* ---------- entry points ---------- */
 function subLockedHtml(label){
   return `<p class="muted" style="font-size:12.5px;max-width:420px;margin:0 auto 14px;">${escapeHtml(label)} and every other feature are part of <b>Pro</b>. Upgrade once and your account becomes a Support administrator with full access.</p>
@@ -32472,7 +32519,7 @@ function renderGateway(){
         el.disabled = true;
         try{
           // Dec 2026: taking a Support account from Paid/Lifetime to Free also makes it a normal user again.
-          const demote = plan==='free' && (u.plan==='paid' || u.plan==='lifetime') && u.role==='support';
+          const demote = plan==='free' && u.role==='support' && (u.plan==='paid' || u.plan==='lifetime' || !!(u.subscription && u.subscription.source==='razorpay'));
           const extra = demote ? { role:'user', ...(u.subscription ? { subscription:{ ...u.subscription, status:'expired', expiredAt:new Date().toISOString() } } : {}) } : {};
           await db.collection('users').doc(uid).set({ plan, planExpiry, ...extra }, {merge:true});
           u.plan = plan; u.planExpiry = planExpiry; Object.assign(u, extra);
