@@ -11991,6 +11991,23 @@ function gpwNeedsPassword(){
   const u = gpwAuthUser(); if(!u || u.uid!==currentUser.id) return false;
   const p = gpwProviders(u); return p.includes('google.com') && !p.includes('password');
 }
+// Dec 2026 — the Google email already belongs to a Reckoning Books account made with email + password. Firebase (set to
+// "create multiple accounts for each identity provider") gave this Google sign-in a separate, still-empty account, so
+// finishing would create a duplicate. Remove that empty Google account (it has no profile or data) and send the person
+// to log in with their existing username and password instead.
+async function gpwExistingEmailAccount(e){
+  if(!/email-already-in-use|credential-already-in-use|account-exists/.test(String((e && e.code) || ''))) return false;
+  const u = googleAuthUser;
+  try{ if(u && u.delete) await u.delete(); else await fbAuth.signOut(); }catch(err){ try{ await fbAuth.signOut(); }catch(_){ } }
+  googleAuthUser = null;
+  googleDraft = { name:'', username:'', mobile:'', email:'' };
+  gpwPwDraft = { p1:'', p2:'' };
+  googleSignInBusy = false; googleSignInError = '';
+  authMode = 'login';
+  authError = 'You already have a Reckoning Books account with this email. Log in with your username and password below — use “Forgot password?” if you don’t remember it.';
+  renderLogin();
+  return true;
+}
 function gpwCheckPasswords(p1, p2, ctx){
   if(!p1) return 'Choose a password so you can also log in with your username.';
   const pc = passwordPolicyCheck(p1, ctx || {});
@@ -30125,7 +30142,7 @@ function renderLogin(){
       // Attach the chosen password to this same Google account first (Firebase Authentication keeps it), so the
       // normal username + password login works from the next sign-in. Nothing is created if this fails.
       try{ await gpwLinkPassword(googleAuthUser, email, p1); }
-      catch(le){ googleSignInError = gpwLinkErrorText(le); googleSignInBusy = false; renderLogin(); return; }
+      catch(le){ if(await gpwExistingEmailAccount(le)) return; googleSignInError = gpwLinkErrorText(le); googleSignInBusy = false; renderLogin(); return; }
       const profile = { id: googleAuthUser.uid, name, username, usernameLower: usernameKey, mobile, email, role:'user', plan:'free', planExpiry:null, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() };
       await db.collection('users').doc(googleAuthUser.uid).set(profile);
       await db.collection('usernames').doc(usernameKey).set({ email, uid: googleAuthUser.uid });
@@ -60522,6 +60539,7 @@ function setupHistoryRoot(){
     screen = 'login';
     renderLogin();
     await handleEmailLinkReturn();
+    renderLogin();   // Dec 2026 fix: show the result of the link (step 2, an expired-link notice, or 'please log in')
     setupHistoryRoot();
     return;
   }
