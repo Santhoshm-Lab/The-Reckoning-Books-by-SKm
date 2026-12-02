@@ -5663,6 +5663,16 @@ body.sub-open{overflow:hidden;}
 .pro-lock-lg{font-size:10.5px;padding:2px 9px;margin-left:10px;text-transform:none;letter-spacing:0;}
 .linklike.pro-unlock{color:#9A6B00;font-weight:700;}
 html[data-theme="dark"] .linklike.pro-unlock{color:#FFD465;}
+/* Email verification hand-off page (Dec 2026) */
+.evl-page{min-height:100vh;display:grid;place-items:center;padding:24px 16px;box-sizing:border-box;background:var(--bg, #F1F4F2);}
+.evl-card{width:min(420px,100%);display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:32px 24px;border-radius:18px;background:var(--surface,#fff);color:var(--ink,#13211A);border:1px solid var(--border,#E0E7E2);box-shadow:0 18px 44px -18px rgb(0 0 0 / .25);}
+.evl-card h1{margin:4px 0 0;font-size:22px;font-weight:800;letter-spacing:-.01em;color:var(--ink,#13211A);}
+.evl-card p{margin:0;font-size:14px;line-height:1.55;color:var(--ink-soft,#43554A);}
+.evl-card .evl-sub{font-size:12.5px;color:var(--ink-faint,#6E8076);}
+.evl-card .btn{margin-top:8px;min-width:180px;justify-content:center;}
+.evl-ic{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;font-size:30px;font-weight:800;background:var(--credit-bg,#E3F4DF);color:var(--credit,#1E8E15);}
+.evl-ic.is-spin{background:none;border:4px solid var(--border,#E0E7E2);border-top-color:var(--credit,#1E8E15);width:48px;height:48px;animation:subspin .9s linear infinite;}
+@media (prefers-reduced-motion: reduce){ .evl-ic.is-spin{animation:none;} }
 @keyframes subpop{from{transform:translateY(12px);opacity:0;}to{transform:none;opacity:1;}}
 @media (prefers-reduced-motion: reduce){ .sub-alert-pop{animation:none;} }
 .rb-bg.fx-gw .fx-gw-top .menubar .sub-top-pill>span,.menubar .sub-top-pill>span{padding:0;margin:0;color:inherit;font-weight:inherit;background:none;border-radius:0;}
@@ -8436,8 +8446,8 @@ function signupLinkUrl(){
 // opened on a different device/browser has no saved draft), completes the passwordless sign-in,
 // and either resumes signup at step 2 or, if that account already has a finished profile, sends
 // the person to log in instead.
-async function handleEmailLinkReturn(){
-  const link = window.location.href;
+async function handleEmailLinkReturn(linkArg){
+  const link = linkArg || window.location.href;   // linkArg: handed over from the tab that opened the email link (see evlHandOff)
   const draft = await loadPendingSignupDraft();
   let email = draft && draft.email ? draft.email : '';
   if(!email){
@@ -12184,6 +12194,75 @@ document.addEventListener('click', (e)=>{
   const [key, label] = PRO_GATED_BUTTONS[b.id];
   if(proGate(key, label)){ e.preventDefault(); e.stopPropagation(); }
 }, true);
+
+/* ===================== Email verification finishes in the sign-up tab (Dec 2026) =====================
+   The person types their details and clicks Verify in tab A; the emailed link opens in a NEW tab B. Tab B first asks
+   (BroadcastChannel, same browser only) whether a tab is waiting for this verification. If one answers, tab B hands it
+   the link and tab A completes the sign-in itself and moves straight on to "Set a password"; tab B just says "Verified —
+   go back to your tab". If nobody answers (other device/browser, tab closed), tab B finishes the sign-up itself as before.
+   The link is used exactly once, by whichever tab processes it; Firebase still does all the verifying. */
+const EVL_TAB_ID = Math.random().toString(36).slice(2, 10);
+let evlChannel = null;
+function evlChan(){
+  if(evlChannel!==null) return evlChannel;
+  try{ evlChannel = (typeof BroadcastChannel!=='undefined') ? new BroadcastChannel('rb-email-verify') : false; }catch(e){ evlChannel = false; }
+  if(evlChannel) evlChannel.addEventListener('message', evlOnMessage);
+  return evlChannel;
+}
+function evlWaiting(){ return typeof screen!=='undefined' && screen==='login' && verifyLinkAwaiting && !pendingVerifyUser && !currentUser; }
+async function evlOnMessage(ev){
+  const m = (ev && ev.data) || {}, ch = evlChan(); if(!ch) return;
+  if(m.type==='ping' && evlWaiting()){ ch.postMessage({ type:'pong', id:m.id, tab:EVL_TAB_ID }); return; }
+  if(m.type==='link' && m.tab===EVL_TAB_ID && evlWaiting()){
+    await handleEmailLinkReturn(m.link);
+    renderLogin();
+    const verified = !!pendingVerifyUser, existing = !verified && authMode==='login' && !!authError;
+    ch.postMessage({ type:'result', id:m.id, ok: verified || existing, existing });
+    if(verified){
+      toast('Email verified ✓ — now set your password', { type:'success', duration:5200 });
+      const t = document.title; document.title = '✓ Email verified — set your password'; setTimeout(()=>{ document.title = t; }, 10000);
+      try{ window.focus(); }catch(e){}
+      setTimeout(()=>document.getElementById('authPassword')?.focus(), 60);
+    }
+  }
+}
+function evlShowCard(icon, title, body, sub, withClose){
+  const app = document.getElementById('app'); if(!app) return;
+  app.innerHTML = `<div class="evl-page"><div class="evl-card" role="status" aria-live="polite">
+      <div class="evl-ic ${icon==='spin'?'is-spin':''}" aria-hidden="true">${icon==='spin'?'':icon}</div>
+      <h1>${escapeHtml(title)}</h1><p>${body}</p>${sub?`<p class="evl-sub" id="evlSub">${escapeHtml(sub)}</p>`:''}
+      ${withClose?`<button type="button" class="btn" id="evlCloseBtn">Close this tab</button>`:''}
+    </div></div>`;
+  document.getElementById('evlCloseBtn')?.addEventListener('click', ()=>{
+    try{ window.close(); }catch(e){}
+    setTimeout(()=>{ const s = document.getElementById('evlSub'); if(s) s.textContent = 'Your browser keeps this tab open — you can close it yourself.'; }, 300);
+  });
+}
+// Tab B: returns true when another tab took the link over.
+async function evlHandOff(link){
+  const ch = evlChan(); if(!ch) return false;
+  const id = Math.random().toString(36).slice(2);
+  const waitFor = (type, ms) => new Promise(res=>{
+    const h = (e)=>{ const d = (e && e.data) || {}; if(d.id===id && d.type===type){ clearTimeout(t); ch.removeEventListener('message', h); res(d); } };
+    const t = setTimeout(()=>{ ch.removeEventListener('message', h); res(null); }, ms);
+    ch.addEventListener('message', h);
+  });
+  evlShowCard('spin', 'Verifying your email…', 'One moment.', '', false);
+  const pongP = waitFor('pong', window.__evlPingMs || 900);
+  ch.postMessage({ type:'ping', id });
+  const pong = await pongP;
+  if(!pong) return false;
+  const resP = waitFor('result', 20000);
+  ch.postMessage({ type:'link', id, tab:pong.tab, link });
+  const res = await resP;
+  if(!res || !res.ok) return false;
+  try{ window.history.replaceState({}, document.title, window.location.pathname); }catch(e){}
+  screen = 'verifyDone';
+  if(res.existing) evlShowCard('i', 'This email already has an account', 'Go back to your Reckoning Books tab and log in with your username and password there.', 'You can close this tab.', true);
+  else evlShowCard('✓', 'Email verified', 'Go back to your Reckoning Books tab — it has moved on by itself so you can set your password.', 'You can close this tab.', true);
+  return true;
+}
+try{ evlChan(); }catch(e){}
 
 /* ---------- entry points ---------- */
 function subLockedHtml(label){
@@ -29756,7 +29835,7 @@ function renderLogin(){
 
             ${verifyLinkAwaiting ? `
             <div style="background:var(--surface-strong);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12px;">
-              We sent a verification link to <strong>${escapeHtml(authDraft.email)}</strong>. Open it on this device to continue — this tab will pick up automatically once you do.
+              We sent a verification link to <strong>${escapeHtml(authDraft.email)}</strong>. Click it on this device and keep this tab open — it moves on to “Set a password” by itself. Not there? Check Spam.
             </div>
             ` : ''}
             ${verifyLinkNotice ? `<p style="font-size:12px;color:var(--accent1);margin:6px 0 0;">${escapeHtml(verifyLinkNotice)}</p>` : ''}
@@ -60538,6 +60617,8 @@ function setupHistoryRoot(){
     sessionRestoreDone = true;
     screen = 'login';
     renderLogin();
+    // Dec 2026: if the sign-up tab is still open in this browser, let it finish there instead of here.
+    if(await evlHandOff(window.location.href)){ setupHistoryRoot(); return; }
     await handleEmailLinkReturn();
     renderLogin();   // Dec 2026 fix: show the result of the link (step 2, an expired-link notice, or 'please log in')
     setupHistoryRoot();
