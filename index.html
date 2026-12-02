@@ -11637,6 +11637,10 @@ async function subEnsureProfile(force){
       if(p.groupUserLimit) currentUser.groupUserLimit = p.groupUserLimit;
       if(currentUser.role==='support') currentUser.groupOwnerId = p.groupOwnerId || null;
     }
+    // Dec 2026: this account's Pro has ended — behave as a normal user straight away (the Administrator's app also saves it).
+    if(currentUser.role==='support' && subComputeExpiry({ ...p, role:'support' }, new Date().toISOString(), subSettings.graceDays)){
+      currentUser.role = 'user'; currentUser.isAdmin = false; currentUser.plan = 'free'; currentUser.planExpiry = null; currentUser.proEnded = true;
+    }
     if(JSON.stringify([currentUser.role, currentUser.plan, currentUser.planExpiry, currentUser.subscription||null])!==before) subRerenderScreen();
     return p;
   }catch(e){}
@@ -11760,8 +11764,6 @@ function subWire(){
   document.getElementById('subCheckBtn')?.addEventListener('click', ()=>subWaitForUpgrade(subUi.orderId, 3));
   document.getElementById('subSendBtn')?.addEventListener('click', subSendRequest);
   // Dec 2026: remember which plan's payment page was opened, so the Payment ID is sent for that plan
-  document.getElementById('subPayLink')?.addEventListener('click', ()=>{ if(subUi){ subUi.paidPlan = subUi.plan; setTimeout(()=>{ if(subUi) subRender(); }, 50); } });
-  root.querySelectorAll('[data-sub-paidfor]').forEach(b=>b.addEventListener('click', ()=>{ if(!subUi) return; subUi.pid = (document.getElementById('subPayId')||{}).value || subUi.pid; subUi.paidPlan = b.dataset.subPaidfor; subRender(); root.querySelector('[data-sub-paidfor].is-on')?.focus(); }));
   document.getElementById('subPayId')?.addEventListener('input', e=>{ if(subUi) subUi.pid = e.target.value; });
   document.getElementById('subPayId')?.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); subSendRequest(); } });
 }
@@ -11826,10 +11828,9 @@ function subManualHtml(){
   const why = u.why ? `<div class="sub-why">🔒 <b>${escapeHtml(u.why)}</b> is part of Pro.</div>` : '';
   const open = subMyOpenRequest();
   if(open){
-    const op = subSettings.plans[open.plan] || p;
     return `${why}${subStatusHtml()}
       <div class="sub-wait sub-req" role="status"><span class="sub-req-ic" aria-hidden="true">⏳</span><b>Waiting for approval</b>
-        <span>We received your ${escapeHtml(op.label)} payment details on ${escapeHtml(subDate(String(open.createdAt||'').slice(0,10)))}. Your account switches to Pro as soon as the administrator confirms the payment — usually within a day. You'll see a notice here and under Help → My tickets.</span>
+        <span>We received your payment details on ${escapeHtml(subDate(String(open.createdAt||'').slice(0,10)))}. Your account switches to Pro as soon as the administrator confirms the payment — usually within a day. You'll see a notice here and under Help → My tickets.</span>
         <em>Payment ID ${escapeHtml(open.paymentId||'')}</em></div>`;
   }
   const last = subMyRequests()[0];
@@ -11839,8 +11840,7 @@ function subManualHtml(){
       <li><div><b>Pay ${subMoney(p.amount)} on Razorpay</b><span>Opens Razorpay's secure payment page in a new tab — UPI, cards, net banking or wallets. Use the same email or mobile number as this account.</span>
         ${link ? `<a class="btn sub-pay" id="subPayLink" href="${escapeAttr(link)}" target="_blank" rel="noopener noreferrer">Pay ${subMoney(p.amount)} on Razorpay ↗</a>`
           : `<p class="sub-alert" role="alert">The ${escapeHtml(p.label)} payment page isn't set up yet — please contact support.</p>`}</div></li>
-      <li><div><b>Send us your Payment ID</b><span>After paying, Razorpay shows a Payment ID that starts with <code>pay_</code>. It's also in the receipt Razorpay emails you.</span>
-        <div class="sub-paidfor" role="radiogroup" aria-label="Plan you paid for"><span>Plan you paid for:</span>${['monthly','yearly'].filter(k=>subSettings.plans[k].enabled!==false).map(k=>`<button type="button" role="radio" class="sub-paidfor-opt${(u.paidPlan||u.plan)===k?' is-on':''}" aria-checked="${(u.paidPlan||u.plan)===k}" data-sub-paidfor="${k}">${escapeHtml(subSettings.plans[k].label)} · ${subMoney(subSettings.plans[k].amount)}</button>`).join('')}</div>
+      <li><div><b>Send us your Payment ID</b><span>After paying, Razorpay shows a Payment ID that starts with <code>pay_</code>. It's also in the receipt Razorpay emails you. We check the amount in Razorpay and switch on the plan you paid for: ${['monthly','yearly'].filter(k=>subSettings.plans[k].enabled!==false).map(k=>`${subMoney(subSettings.plans[k].amount)} = ${escapeHtml(subSettings.plans[k].label)}`).join(', ')}.</span>
         <div class="sub-pid"><label class="sr-only" for="subPayId">Razorpay Payment ID</label><input id="subPayId" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="pay_XXXXXXXXXXXXXX" value="${escapeAttr(u.pid||'')}">
         <button type="button" class="btn" id="subSendBtn" ${u.busy?'disabled':''}>${u.busy?'Sending…':'Send for approval'}</button></div></div></li>
     </ol>
@@ -11853,14 +11853,14 @@ async function subSendRequest(){
   subUi.pid = pid; subUi.msg = '';
   if(!/^pay_[A-Za-z0-9]{6,30}$/.test(pid)){ subUi.msg = 'Enter the Razorpay Payment ID exactly as shown — it starts with pay_ (for example pay_Nx3k9QwErT12Ab).'; subRender(); document.getElementById('subPayId')?.focus(); return; }
   if(subMyRequests().some(t=>t.paymentId===pid && !t.rejected)){ subUi.msg = 'You have already sent this Payment ID.'; subRender(); return; }
-  const key = subUi.paidPlan || subUi.plan, p = subSettings.plans[key];
+  // Dec 2026: no plan is sent — the Administrator sets it from the amount Razorpay actually received.
   subUi.busy = true; subRender();
   try{
-    await submitSupportTicket(`Pro subscription — ${p.label} payment`,
-      `${currentUser.name||''} (@${currentUser.username||''}) paid ${subMoney(p.amount)} for Pro ${p.label} (${p.days} days). Razorpay Payment ID: ${pid}. Check it in Razorpay → Transactions → Payments, then approve it in Admin Panel → Subscriptions.`,
-      { type:'subscription_payment', plan:key, amount:p.amount, days:p.days, paymentId:pid, email:currentUser.email||'', mobile:currentUser.mobile||'' });
+    await submitSupportTicket('Pro subscription payment',
+      `${currentUser.name||''} (@${currentUser.username||''}) paid for Pro. Razorpay Payment ID: ${pid}. Check the amount in Razorpay → Transactions → Payments, then approve it in Admin Panel → Subscriptions.`,
+      { type:'subscription_payment', paymentId:pid, email:currentUser.email||'', mobile:currentUser.mobile||'' });
     await refreshMyTickets();
-    if(!subMyOpenRequest()) myTickets = [{ type:'subscription_payment', status:'open', plan:key, amount:p.amount, paymentId:pid, createdAt:new Date().toISOString() }, ...(myTickets||[])];
+    if(!subMyOpenRequest()) myTickets = [{ type:'subscription_payment', status:'open', paymentId:pid, createdAt:new Date().toISOString() }, ...(myTickets||[])];
     subUi.busy = false; subUi.pid = ''; subRender();
     toast('Sent — you will be upgraded as soon as the payment is confirmed', {type:'success'});
   }catch(e){ subUi.busy = false; subUi.msg = 'Could not send — ' + ((e && (e.code || e.message)) || 'please try again.'); subRender(); }
@@ -11883,12 +11883,38 @@ function subComputeUpgrade(user, planKey, days, pay, nowIso, seats){
 }
 // Same as the server's computeExpiry(): only subscriptions, never manually granted Support/Admin or lifetime.
 function subComputeExpiry(user, nowIso, graceDays){
+  // Dec 2026: when Pro ends the account always goes back to a normal user (no longer Support), whether the end date and
+  // grace days have passed or the Administrator already set the plan to Free. Accounts made Support by the
+  // Administrator without a subscription, and the Administrator, are never touched.
   const sub = user.subscription || {};
-  if(sub.source!=='razorpay' || sub.status!=='active' || user.plan!=='paid' || !user.planExpiry) return null;
+  if(sub.source!=='razorpay' || user.role==='admin') return null;
+  if(user.plan==='free' && user.role==='support') return { role:'user', subscription:{ ...sub, status:'expired', expiredAt: nowIso } };
+  if(sub.status!=='active' || user.plan!=='paid' || !user.planExpiry) return null;
   if(subToday() <= subAddDays(user.planExpiry, graceDays)) return null;
   const out = { plan:'free', planExpiry:null, subscription:{ ...sub, status:'expired', expiredAt: nowIso } };
-  if(sub.upgradedRole && user.role==='support') out.role = 'user';
+  if(user.role==='support') out.role = 'user';
   return out;
+}
+// The Administrator's app makes it permanent: at sign-in and every 5 minutes it ends every Pro that has run out.
+let subAutoExpireAt = 0;
+async function subAdminAutoExpire(){
+  if(!(typeof isFullAdmin==='function' && isFullAdmin()) || Date.now()-subAutoExpireAt < 60000) return 0;
+  subAutoExpireAt = Date.now();
+  let n = 0;
+  try{
+    const snap = await db.collection('users').where('subscription.source','==','razorpay').get(), now = new Date().toISOString();
+    for(const d of snap.docs){
+      const u = { ...d.data(), id:d.id }, upd = subComputeExpiry(u, now, subSettings.graceDays);
+      if(!upd) continue;
+      try{
+        await db.collection('users').doc(u.id).set(upd, {merge:true}); n++;
+        const c = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===u.id); if(c) Object.assign(c, upd);
+        try{ logAudit('subscription_expired', `Pro ended automatically for ${u.name||u.username||u.id}${u.plan==='free' ? ' (plan already set to Free)' : ` (ended ${u.planExpiry}, ${subSettings.graceDays} grace day${subSettings.graceDays===1?'':'s'})`}${upd.role==='user'?' — now a normal user, no longer Support':''}`, u.id, u.name||''); }catch(e){}
+      }catch(e){}
+    }
+  }catch(e){}
+  if(n){ toast(`Pro ended for ${n} account${n===1?'':'s'} — now normal user${n===1?'':'s'}`); subRerenderScreen(); }
+  return n;
 }
 
 /* ---------- Gateway: big "Get Pro" banner + top-bar Pro pill; Administrator alert for new payment requests (Dec 2026) ---------- */
@@ -11955,12 +11981,13 @@ function subAdminCheck(force){
     const seen = subAdminSeen(), fresh = list.filter(t=>!seen.has(t.id));
     if(fresh.length) subAdminAlert(list.length, fresh);
   }).catch(()=>{});
+  subAdminAutoExpire();
 }
 function subAdminAlert(total, fresh){
   if(subAdminAlertOpen && document.getElementById('subAdminAlert')){ const n = document.querySelector('#subAdminAlert [data-n]'); if(n) n.textContent = total; return; }
   subAdminAlertOpen = true;
   const el = document.createElement('div'); el.id = 'subAdminAlert'; el.className = 'sub-alert-pop'; el.setAttribute('role','alertdialog'); el.setAttribute('aria-labelledby','subAdminAlertT');
-  const who = fresh.slice(0,3).map(t=>`<li><b>${escapeHtml(t.userName||t.username||'A user')}</b> · ${escapeHtml((subSettings.plans[t.plan]||{}).label||'')} · ${subMoney(t.amount)}</li>`).join('');
+  const who = fresh.slice(0,3).map(t=>`<li><b>${escapeHtml(t.userName||t.username||'A user')}</b> · <code>${escapeHtml(t.paymentId||'')}</code></li>`).join('');
   el.innerHTML = `<span class="sub-alert-ic" aria-hidden="true">💳</span><div class="sub-alert-body"><b id="subAdminAlertT"><span data-n>${total}</span> payment request${total===1?'':'s'} waiting</b>
     <span>${fresh.length===total ? 'New since you last looked:' : `${fresh.length} new since you last looked:`}</span><ul>${who}</ul>${fresh.length>3?`<em>+${fresh.length-3} more</em>`:''}
     <div class="sub-alert-btns"><button type="button" class="btn small" id="subAdminAlertGo">Review now</button><button type="button" class="btn small secondary" id="subAdminAlertLater">Later</button></div></div>`;
@@ -12362,7 +12389,6 @@ function adminBillingTab(){
   const reqRows = pending.map(t=>{ const w = who(t), d = dupOf(t), pl = s.plans[t.plan] || s.plans.monthly; return `<tr data-sub-req-row="${escapeAttr(t.id)}">
       <td data-label="Sent">${escapeHtml(subDate(String(t.createdAt||'').slice(0,10)))}</td>
       <td data-label="Account"><b>${escapeHtml(w.name)}</b><div class="muted" style="font-size:11.5px;">${escapeHtml([w.email, w.mobile].filter(Boolean).join(' · '))}</div></td>
-      <td data-label="Asked for">${escapeHtml(pl.label)}<div class="muted" style="font-size:11.5px;">${subMoney(pl.amount)}</div></td>
       <td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code>${d?`<div class="sub-dup">Already approved for ${escapeHtml(d.userName||'another account')}</div>`:''}</td>
       <td data-label="Received in Razorpay"><label class="sr-only" for="subRecv_${escapeAttr(t.id)}">Amount Razorpay shows for ${escapeAttr(t.paymentId||'')}</label><span class="sub-recv"><span aria-hidden="true">₹</span><input type="number" inputmode="numeric" min="1" step="1" id="subRecv_${escapeAttr(t.id)}" data-sub-recv="${escapeAttr(t.id)}" placeholder="Amount"></span></td>
       <td data-label="Action"><div class="sub-req-act"><input type="text" class="sub-note" data-sub-note="${escapeAttr(t.id)}" maxlength="200" placeholder="Note to user (optional)" aria-label="Note to ${escapeAttr(w.name)}">
@@ -12376,8 +12402,8 @@ function adminBillingTab(){
         : `<div class="stat"><div class="label">Payments loaded</div><div class="val">${adminSubPayments?adminSubPayments.length:'—'}</div></div><div class="stat"><div class="label">Received (loaded)</div><div class="val">${adminSubPayments?subMoney(revenue):'—'}</div></div>`}
     </div>
     ${manual || pending.length ? `<div class="panel" id="subRequestsPanel"><div class="panel-head"><h2>Payment requests${pending.length?` (${pending.length})`:''}</h2></div><div class="panel-body">
-      ${pending.length ? `<p class="muted sub-help">Before approving, find the Payment ID in <b>Razorpay → Transactions → Payments</b> and check that it is <b>Captured</b>. Type the <b>amount Razorpay shows</b> in “Received in Razorpay” — the plan is set from that amount (₹${s.plans.monthly.amount} = Monthly, ₹${s.plans.yearly.amount} = Yearly), not from what the user selected.</p>
-        <div class="table-scroll"><table class="rb-card-table sub-req-table" id="subRequestsTable"><tr><th>Sent</th><th>Account</th><th>Asked for</th><th>Payment ID</th><th>Received in Razorpay</th><th>Action</th></tr>${reqRows}</table></div>`
+      ${pending.length ? `<p class="muted sub-help">Before approving, find the Payment ID in <b>Razorpay → Transactions → Payments</b> and check that it is <b>Captured</b>. Type the <b>amount Razorpay shows</b> in “Received in Razorpay” — the plan is set only from that amount (₹${s.plans.monthly.amount} = Monthly, ₹${s.plans.yearly.amount} = Yearly). Users don’t choose a plan here.</p>
+        <div class="table-scroll"><table class="rb-card-table sub-req-table" id="subRequestsTable"><tr><th>Sent</th><th>Account</th><th>Payment ID</th><th>Received in Razorpay</th><th>Action</th></tr>${reqRows}</table></div>`
         : `<p class="muted" style="margin:0;font-size:12.5px;">No payments waiting. When someone pays and sends their Payment ID, it appears here.</p>`}
     </div></div>` : ''}
     <div class="panel"><div class="panel-head"><h2>Plans and prices</h2><label class="sub-switch"><input type="checkbox" id="subEnabled" ${s.enabled?'checked':''}> Taking subscriptions</label></div><div class="panel-body">
@@ -12446,7 +12472,7 @@ async function subApproveRequest(tid, note, received){
   if(!(rec>0)){ toast('Type the amount Razorpay shows for this Payment ID first.'); document.querySelector(`[data-sub-recv="${CSS.escape(tid)}"]`)?.focus(); return false; }
   const key = subPlanForAmount(rec);
   if(!key){ toast(`₹${rec.toLocaleString('en-IN')} doesn’t match a plan price (Monthly ₹${subSettings.plans.monthly.amount}, Yearly ₹${subSettings.plans.yearly.amount}). Check Razorpay, or reject this request.`); return false; }
-  const asked = t.plan==='yearly' ? 'yearly' : 'monthly', switched = key!==asked;
+  const asked = (t.plan==='yearly' || t.plan==='monthly') ? t.plan : key, switched = key!==asked;   // older requests carried a plan; new ones don't
   const days = subSettings.plans[key].days, now = new Date().toISOString();
   const already = u.subscription && u.subscription.lastPaymentId===t.paymentId;   // a retry after a half-finished approval
   const upd = already ? null : subComputeUpgrade(u, key, days, { paymentId:t.paymentId, orderId:tid, amount:rec, approvedBy: currentUser ? currentUser.id : '' }, now, subSettings.supportSeats);
@@ -32445,11 +32471,15 @@ function renderGateway(){
         const planExpiry = plan==='paid' ? ((expiryInput && expiryInput.value) || null) : null;
         el.disabled = true;
         try{
-          await db.collection('users').doc(uid).set({ plan, planExpiry }, {merge:true});
-          u.plan = plan; u.planExpiry = planExpiry;
+          // Dec 2026: taking a Support account from Paid/Lifetime to Free also makes it a normal user again.
+          const demote = plan==='free' && (u.plan==='paid' || u.plan==='lifetime') && u.role==='support';
+          const extra = demote ? { role:'user', ...(u.subscription ? { subscription:{ ...u.subscription, status:'expired', expiredAt:new Date().toISOString() } } : {}) } : {};
+          await db.collection('users').doc(uid).set({ plan, planExpiry, ...extra }, {merge:true});
+          u.plan = plan; u.planExpiry = planExpiry; Object.assign(u, extra);
+          if(demote){ try{ await logAudit('role_changed', `Plan set to Free — ${u.name||u.username||uid} is now a normal user (no longer Support)`, uid, u.name); }catch(e){} }
           editingPlanUserId = null;
           await logAudit('plan_changed', `Set plan to ${plan}${planExpiry?` (until ${planExpiry})`:''}`, uid, u.name);
-          toast('Plan updated');
+          toast(demote ? `Plan set to Free — ${u.name||'this account'} is now a normal user` : 'Plan updated');
           renderGateway();
         }catch(err){
           console.error('Save plan failed:', err);
