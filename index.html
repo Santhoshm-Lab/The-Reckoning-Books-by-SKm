@@ -8438,8 +8438,9 @@ async function clearPendingSignupDraft(){
 // Where Firebase should send the user back to after they click the emailed link — the current
 // page's own URL with no query string, so this works unmodified on localhost, GitHub Pages, or
 // any custom domain (each still needs to be added under Authorized domains in the Firebase Console).
-function signupLinkUrl(){
-  return window.location.origin + window.location.pathname;
+function signupLinkUrl(sdTok){
+  // sdTok: the random id of this sign-up's saved details (see sdCreate) so another browser can finish it
+  return window.location.origin + window.location.pathname + (sdTok ? '?rbd=' + sdTok : '');
 }
 // Runs once at startup when the URL shows we're back from a clicked verification link (an
 // oobCode in the query string). Confirms the email (from the saved draft, or by asking — a link
@@ -8470,6 +8471,8 @@ async function handleEmailLinkReturn(linkArg){
       verifyLinkAwaiting = false;
       authMode = 'signup';
       authDraft = draft ? { name:draft.name||'', username:draft.username||'', mobile:draft.mobile||'', email } : { name:'', username:'', mobile:'', email };
+      // Dec 2026: opened in another browser (e.g. the Gmail app) — bring back the details typed at step 1.
+      { const rd = await sdLoad(link, email, draft); if(rd){ authDraft = { name: authDraft.name || rd.name, username: authDraft.username || rd.username, mobile: authDraft.mobile || rd.mobile, email }; } }
     }
   }catch(err){
     try{ window.history.replaceState({}, document.title, window.location.pathname); }catch(e){}
@@ -12263,6 +12266,45 @@ async function evlHandOff(link){
   return true;
 }
 try{ evlChan(); }catch(e){}
+
+/* ===================== Sign-up details travel with the verification link (Dec 2026) =====================
+   Step 1's name, username and mobile were only kept in THIS browser's storage, so a verification link opened in a
+   different browser (very common: the Gmail app opens links in its own in-app browser) asked for them all again.
+   Now they are also saved in Firestore at signupDrafts/{random 48-character token}, and only that token rides in the
+   link. After Firebase verifies the email, the app reads the details back — the rules let ONLY the person signed in
+   with that same verified email read or delete them — so the next screen asks just for the password. The details are
+   deleted once the account is created. If anything here fails (e.g. the new rule isn't published yet), sign-up simply
+   falls back to asking for the details again, exactly as before. */
+let sdToken = '';   // the token this sign-up's details were loaded from (deleted once the account exists)
+function sdNewToken(){ const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, b=>b.toString(16).padStart(2,'0')).join(''); }
+async function sdCreate(d){
+  try{
+    const tok = sdNewToken();
+    await db.collection('signupDrafts').doc(tok).set({ name:String(d.name||'').slice(0,100), username:String(d.username||'').slice(0,40), mobile:String(d.mobile||'').slice(0,20), email:String(d.email||'').trim().toLowerCase().slice(0,200), createdAt:new Date().toISOString() });
+    return tok;
+  }catch(e){ return ''; }
+}
+function sdTokenFromLink(link){
+  try{
+    const u = new URL(link), ok = t => /^[a-f0-9]{48}$/.test(t||'') ? t : '';
+    let t = ok(u.searchParams.get('rbd'));
+    if(!t && u.searchParams.get('continueUrl')){ try{ t = ok(new URL(u.searchParams.get('continueUrl')).searchParams.get('rbd')); }catch(e){} }
+    return t;
+  }catch(e){ return ''; }
+}
+async function sdLoad(link, email, draft){
+  const tok = sdTokenFromLink(link) || (draft && /^[a-f0-9]{48}$/.test(draft.sdTok||'') ? draft.sdTok : '');
+  if(!tok) return null;
+  try{
+    const d = await db.collection('signupDrafts').doc(tok).get();
+    if(!d.exists) return null;
+    const x = d.data() || {};
+    if(String(x.email||'').toLowerCase()!==String(email||'').trim().toLowerCase()) return null;
+    sdToken = tok;
+    return { name:String(x.name||''), username:String(x.username||''), mobile:String(x.mobile||'') };
+  }catch(e){ return null; }
+}
+function sdDelete(){ const tok = sdToken; sdToken = ''; if(tok){ try{ db.collection('signupDrafts').doc(tok).delete().catch(()=>{}); }catch(e){} } }
 
 /* ---------- entry points ---------- */
 function subLockedHtml(label){
@@ -29974,6 +30016,7 @@ function renderLogin(){
         const profile = { id: pendingVerifyUser.uid, name, username, usernameLower: usernameKey, mobile, email, role:'user', plan:'free', planExpiry:null, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() };
         await db.collection('users').doc(pendingVerifyUser.uid).set(profile);
         await db.collection('usernames').doc(usernameKey).set({ email, uid: pendingVerifyUser.uid });
+        sdDelete();   // the saved step-1 details are no longer needed
         await attributeReferralIfPending({ uid: pendingVerifyUser.uid, username, name });
         if(signupUsePasskey){
           const passkeyOk = await setupPasskeyLogin(pendingVerifyUser.uid, username, email, effectivePassword);
@@ -30283,8 +30326,9 @@ function renderLogin(){
       verifyLinkSending = true;
       renderLogin();
       try{
-        await fbAuth.sendSignInLinkToEmail(email, { url: signupLinkUrl(), handleCodeInApp: true });
-        await savePendingSignupDraft({ name, username, mobile, email });
+        const sdTok = await sdCreate({ name, username, mobile, email });
+        await fbAuth.sendSignInLinkToEmail(email, { url: signupLinkUrl(sdTok), handleCodeInApp: true });
+        await savePendingSignupDraft({ name, username, mobile, email, sdTok });
         verifyLinkNotice = 'Verification link resent — check your inbox (and spam folder).';
         verifyLinkCooldownUntil = Date.now() + 30000;
       }catch(err){
@@ -30307,8 +30351,9 @@ function renderLogin(){
       const usernameKey = username.toLowerCase();
       const takenDoc = await db.collection('usernames').doc(usernameKey).get();
       if(takenDoc.exists){ throw Object.assign(new Error('That username is already taken.'), { code:'auth/username-taken' }); }
-      await fbAuth.sendSignInLinkToEmail(email, { url: signupLinkUrl(), handleCodeInApp: true });
-      await savePendingSignupDraft({ name, username, mobile, email });
+      const sdTok = await sdCreate({ name, username, mobile, email });
+      await fbAuth.sendSignInLinkToEmail(email, { url: signupLinkUrl(sdTok), handleCodeInApp: true });
+      await savePendingSignupDraft({ name, username, mobile, email, sdTok });
       pendingVerifyEmail = email;
       verifyLinkAwaiting = true;
       verifyLinkCooldownUntil = Date.now() + 30000;
@@ -34428,6 +34473,22 @@ service cloud.firestore {
         companyDoc().ownerId == request.auth.uid || isAdmin() ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
       );
+    }
+    // Sign-up step-1 details (name, username, mobile, email) saved for the email-verification link, so a link opened
+    // in another browser (e.g. the Gmail app) only asks for a password. The document id is a 48-character random
+    // token that only travels inside the emailed link. Anyone may create one (the person isn't signed in yet), but only
+    // the person signed in with that SAME verified email can read or delete it -- never list them.
+    match /signupDrafts/{token} {
+      allow create: if token.size() == 48
+        && request.resource.data.keys().hasOnly(['name','username','mobile','email','createdAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.username is string && request.resource.data.username.size() <= 40
+        && request.resource.data.mobile is string && request.resource.data.mobile.size() <= 20
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200;
+      allow get, delete: if request.auth != null && request.auth.token.email != null
+        && request.auth.token.email.lower() == resource.data.email;
+      allow list: if isAdmin();
+      allow update: if false;
     }
     match /settings/{docId} {
       allow get: if true;
