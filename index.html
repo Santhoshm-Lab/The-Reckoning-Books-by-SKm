@@ -5673,6 +5673,13 @@ html[data-theme="dark"] .linklike.pro-unlock{color:#FFD465;}
 .evl-ic{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;font-size:30px;font-weight:800;background:var(--credit-bg,#E3F4DF);color:var(--credit,#1E8E15);}
 .evl-ic.is-spin{background:none;border:4px solid var(--border,#E0E7E2);border-top-color:var(--credit,#1E8E15);width:48px;height:48px;animation:subspin .9s linear infinite;}
 @media (prefers-reduced-motion: reduce){ .evl-ic.is-spin{animation:none;} }
+/* Dec 2026: plan paid for (user) + amount received (admin) */
+.sub-paidfor{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px;font-size:12.5px;color:var(--ink-soft);}
+.sub-paidfor-opt{all:unset;cursor:pointer;padding:5px 11px;border-radius:999px;border:1.5px solid var(--border-strong);font-size:12.5px;font-weight:700;color:var(--ink);background:var(--surface);}
+.sub-paidfor-opt.is-on{border-color:var(--credit);background:color-mix(in srgb, var(--credit) 10%, var(--surface));color:var(--credit);}
+.sub-paidfor-opt:focus-visible{outline:2px solid var(--accent1);outline-offset:2px;}
+.sub-recv{display:inline-flex;align-items:center;gap:4px;font-weight:700;}
+.sub-recv input{width:96px;min-height:32px;padding:5px 8px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums;}
 @keyframes subpop{from{transform:translateY(12px);opacity:0;}to{transform:none;opacity:1;}}
 @media (prefers-reduced-motion: reduce){ .sub-alert-pop{animation:none;} }
 .rb-bg.fx-gw .fx-gw-top .menubar .sub-top-pill>span,.menubar .sub-top-pill>span{padding:0;margin:0;color:inherit;font-weight:inherit;background:none;border-radius:0;}
@@ -11752,6 +11759,9 @@ function subWire(){
   document.getElementById('subDoneBtn')?.addEventListener('click', closeSubscribe);
   document.getElementById('subCheckBtn')?.addEventListener('click', ()=>subWaitForUpgrade(subUi.orderId, 3));
   document.getElementById('subSendBtn')?.addEventListener('click', subSendRequest);
+  // Dec 2026: remember which plan's payment page was opened, so the Payment ID is sent for that plan
+  document.getElementById('subPayLink')?.addEventListener('click', ()=>{ if(subUi){ subUi.paidPlan = subUi.plan; setTimeout(()=>{ if(subUi) subRender(); }, 50); } });
+  root.querySelectorAll('[data-sub-paidfor]').forEach(b=>b.addEventListener('click', ()=>{ if(!subUi) return; subUi.pid = (document.getElementById('subPayId')||{}).value || subUi.pid; subUi.paidPlan = b.dataset.subPaidfor; subRender(); root.querySelector('[data-sub-paidfor].is-on')?.focus(); }));
   document.getElementById('subPayId')?.addEventListener('input', e=>{ if(subUi) subUi.pid = e.target.value; });
   document.getElementById('subPayId')?.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); subSendRequest(); } });
 }
@@ -11830,6 +11840,7 @@ function subManualHtml(){
         ${link ? `<a class="btn sub-pay" id="subPayLink" href="${escapeAttr(link)}" target="_blank" rel="noopener noreferrer">Pay ${subMoney(p.amount)} on Razorpay ↗</a>`
           : `<p class="sub-alert" role="alert">The ${escapeHtml(p.label)} payment page isn't set up yet — please contact support.</p>`}</div></li>
       <li><div><b>Send us your Payment ID</b><span>After paying, Razorpay shows a Payment ID that starts with <code>pay_</code>. It's also in the receipt Razorpay emails you.</span>
+        <div class="sub-paidfor" role="radiogroup" aria-label="Plan you paid for"><span>Plan you paid for:</span>${['monthly','yearly'].filter(k=>subSettings.plans[k].enabled!==false).map(k=>`<button type="button" role="radio" class="sub-paidfor-opt${(u.paidPlan||u.plan)===k?' is-on':''}" aria-checked="${(u.paidPlan||u.plan)===k}" data-sub-paidfor="${k}">${escapeHtml(subSettings.plans[k].label)} · ${subMoney(subSettings.plans[k].amount)}</button>`).join('')}</div>
         <div class="sub-pid"><label class="sr-only" for="subPayId">Razorpay Payment ID</label><input id="subPayId" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="pay_XXXXXXXXXXXXXX" value="${escapeAttr(u.pid||'')}">
         <button type="button" class="btn" id="subSendBtn" ${u.busy?'disabled':''}>${u.busy?'Sending…':'Send for approval'}</button></div></div></li>
     </ol>
@@ -11842,7 +11853,7 @@ async function subSendRequest(){
   subUi.pid = pid; subUi.msg = '';
   if(!/^pay_[A-Za-z0-9]{6,30}$/.test(pid)){ subUi.msg = 'Enter the Razorpay Payment ID exactly as shown — it starts with pay_ (for example pay_Nx3k9QwErT12Ab).'; subRender(); document.getElementById('subPayId')?.focus(); return; }
   if(subMyRequests().some(t=>t.paymentId===pid && !t.rejected)){ subUi.msg = 'You have already sent this Payment ID.'; subRender(); return; }
-  const key = subUi.plan, p = subSettings.plans[key];
+  const key = subUi.paidPlan || subUi.plan, p = subSettings.plans[key];
   subUi.busy = true; subRender();
   try{
     await submitSupportTicket(`Pro subscription — ${p.label} payment`,
@@ -12344,16 +12355,16 @@ function adminBillingTab(){
   const act = list.filter(u=>subInfo(u).active || subInfo(u).grace), exp = list.filter(u=>subInfo(u).expired);
   const pending = subPendingRequests(), approved = subRequestsAll().filter(t=>t.status==='resolved' && t.approved).sort((a,b)=>String(b.approvedAt||'').localeCompare(String(a.approvedAt||'')));
   const overdue = subOverdueUsers(), overdueIds = new Set(overdue.map(u=>u.id));
-  const revenue = manual ? approved.reduce((t,r)=>t+(Number(r.amount)||0), 0) : (adminSubPayments||[]).reduce((t,p)=>t+(Number(p.amountPaise)||0)/100, 0);
+  const revenue = manual ? approved.reduce((t,r)=>t+(Number(r.amountReceived!=null ? r.amountReceived : r.amount)||0), 0) : (adminSubPayments||[]).reduce((t,p)=>t+(Number(p.amountPaise)||0)/100, 0);
   const hook = `https://${SUB_REGION}-${(typeof FIREBASE_CONFIG!=='undefined' && FIREBASE_CONFIG.projectId) || '<project-id>'}.cloudfunctions.net/razorpayWebhook`;
   const who = t => { const u = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===t.userId) || {}; return { name: t.userName || u.name || t.username || '', email: t.email || u.email || '', mobile: t.mobile || u.mobile || '', role: u.role || '' }; };
   const dupOf = t => subRequestsAll().find(x=>x.id!==t.id && x.paymentId===t.paymentId && x.status==='resolved' && x.approved);
   const reqRows = pending.map(t=>{ const w = who(t), d = dupOf(t), pl = s.plans[t.plan] || s.plans.monthly; return `<tr data-sub-req-row="${escapeAttr(t.id)}">
       <td data-label="Sent">${escapeHtml(subDate(String(t.createdAt||'').slice(0,10)))}</td>
       <td data-label="Account"><b>${escapeHtml(w.name)}</b><div class="muted" style="font-size:11.5px;">${escapeHtml([w.email, w.mobile].filter(Boolean).join(' · '))}</div></td>
-      <td data-label="Plan">${escapeHtml(pl.label)}</td>
-      <td class="num" data-label="Amount">${subMoney(t.amount)}</td>
+      <td data-label="Asked for">${escapeHtml(pl.label)}<div class="muted" style="font-size:11.5px;">${subMoney(pl.amount)}</div></td>
       <td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code>${d?`<div class="sub-dup">Already approved for ${escapeHtml(d.userName||'another account')}</div>`:''}</td>
+      <td data-label="Received in Razorpay"><label class="sr-only" for="subRecv_${escapeAttr(t.id)}">Amount Razorpay shows for ${escapeAttr(t.paymentId||'')}</label><span class="sub-recv"><span aria-hidden="true">₹</span><input type="number" inputmode="numeric" min="1" step="1" id="subRecv_${escapeAttr(t.id)}" data-sub-recv="${escapeAttr(t.id)}" placeholder="Amount"></span></td>
       <td data-label="Action"><div class="sub-req-act"><input type="text" class="sub-note" data-sub-note="${escapeAttr(t.id)}" maxlength="200" placeholder="Note to user (optional)" aria-label="Note to ${escapeAttr(w.name)}">
         <button type="button" class="btn small" data-sub-approve="${escapeAttr(t.id)}" ${d?'disabled':''}>Approve</button><button type="button" class="btn small secondary" data-sub-reject="${escapeAttr(t.id)}">Reject</button></div></td></tr>`; }).join('');
   return `<div class="sub-admin">
@@ -12365,8 +12376,8 @@ function adminBillingTab(){
         : `<div class="stat"><div class="label">Payments loaded</div><div class="val">${adminSubPayments?adminSubPayments.length:'—'}</div></div><div class="stat"><div class="label">Received (loaded)</div><div class="val">${adminSubPayments?subMoney(revenue):'—'}</div></div>`}
     </div>
     ${manual || pending.length ? `<div class="panel" id="subRequestsPanel"><div class="panel-head"><h2>Payment requests${pending.length?` (${pending.length})`:''}</h2></div><div class="panel-body">
-      ${pending.length ? `<p class="muted sub-help">Before approving, find the Payment ID in <b>Razorpay → Transactions → Payments</b> and check that it is <b>Captured</b> for the right amount.</p>
-        <div class="table-scroll"><table class="rb-card-table sub-req-table" id="subRequestsTable"><tr><th>Sent</th><th>Account</th><th>Plan</th><th class="num">Amount</th><th>Payment ID</th><th>Action</th></tr>${reqRows}</table></div>`
+      ${pending.length ? `<p class="muted sub-help">Before approving, find the Payment ID in <b>Razorpay → Transactions → Payments</b> and check that it is <b>Captured</b>. Type the <b>amount Razorpay shows</b> in “Received in Razorpay” — the plan is set from that amount (₹${s.plans.monthly.amount} = Monthly, ₹${s.plans.yearly.amount} = Yearly), not from what the user selected.</p>
+        <div class="table-scroll"><table class="rb-card-table sub-req-table" id="subRequestsTable"><tr><th>Sent</th><th>Account</th><th>Asked for</th><th>Payment ID</th><th>Received in Razorpay</th><th>Action</th></tr>${reqRows}</table></div>`
         : `<p class="muted" style="margin:0;font-size:12.5px;">No payments waiting. When someone pays and sends their Payment ID, it appears here.</p>`}
     </div></div>` : ''}
     <div class="panel"><div class="panel-head"><h2>Plans and prices</h2><label class="sub-switch"><input type="checkbox" id="subEnabled" ${s.enabled?'checked':''}> Taking subscriptions</label></div><div class="panel-body">
@@ -12394,7 +12405,7 @@ function adminBillingTab(){
     </div></div>
     ${manual ? `<div class="panel"><div class="panel-head"><h2>Approved payments</h2></div><div class="panel-body">
       ${approved.length ? `<div class="table-scroll"><table class="rb-card-table" id="subApprovedTable"><tr><th>Approved</th><th>Account</th><th>Plan</th><th class="num">Amount</th><th>Payment ID</th><th>Valid until</th></tr>
-        ${approved.map(t=>`<tr><td data-label="Approved">${escapeHtml(subDate(String(t.approvedAt||'').slice(0,10)))}</td><td data-label="Account">${escapeHtml(t.userName||'')}${t.becameSupport?' <span class="pill pos">became Support</span>':''}</td><td data-label="Plan">${t.plan==='yearly'?'Yearly':'Monthly'}</td><td class="num" data-label="Amount">${subMoney(t.amount)}</td><td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code></td><td data-label="Valid until">${escapeHtml(subDate(t.validUntil)||'—')}</td></tr>`).join('')}</table></div>`
+        ${approved.map(t=>`<tr><td data-label="Approved">${escapeHtml(subDate(String(t.approvedAt||'').slice(0,10)))}</td><td data-label="Account">${escapeHtml(t.userName||'')}${t.becameSupport?' <span class="pill pos">became Support</span>':''}</td><td data-label="Plan">${(t.planApplied||t.plan)==='yearly'?'Yearly':'Monthly'}${t.planApplied && t.planRequested && t.planApplied!==t.planRequested ? ` <span class="pill warn" title="User selected ${t.planRequested==='yearly'?'Yearly':'Monthly'}">changed</span>` : ''}</td><td class="num" data-label="Amount">${subMoney(t.amountReceived!=null ? t.amountReceived : t.amount)}${t.amountReceived==null ? ' <span class="muted" title="Approved before amounts were checked">?</span>' : ''}</td><td data-label="Payment ID"><code>${escapeHtml(t.paymentId||'')}</code></td><td data-label="Valid until">${escapeHtml(subDate(t.validUntil)||'—')}</td></tr>`).join('')}</table></div>`
         : `<p class="muted" style="margin:0;font-size:12.5px;">No payments approved yet.</p>`}
     </div></div>`
     : `<div class="panel"><div class="panel-head"><h2>Payments</h2><button type="button" class="btn small secondary" id="subLoadPayments">${adminSubPayments?'Refresh':'Load payments'}</button></div><div class="panel-body">
@@ -12415,25 +12426,40 @@ function adminBillingTab(){
     </ol>`}</div></details>
   </div>`;
 }
-async function subApproveRequest(tid, note){
+// Dec 2026: which plan a received amount pays for (exact price match, enabled plans only); '' when it matches none.
+function subPlanForAmount(rupees){
+  const r = Math.round(Number(rupees)); if(!(r>0)) return '';
+  const P = subSettings.plans;
+  if(P.yearly.enabled!==false && r===Math.round(P.yearly.amount)) return 'yearly';
+  if(P.monthly.enabled!==false && r===Math.round(P.monthly.amount)) return 'monthly';
+  return '';
+}
+async function subApproveRequest(tid, note, received){
   const t = subRequestsAll().find(x=>x.id===tid); if(!t || t.status!=='open') return false;
   if(subRequestsAll().some(x=>x.id!==tid && x.paymentId===t.paymentId && x.status==='resolved' && x.approved)){ toast('This Payment ID was already approved — reject this request instead.'); return false; }
   let u = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===t.userId) || null;
   try{ const d = await db.collection('users').doc(t.userId).get(); if(d.exists) u = { ...(u||{}), ...d.data(), id:t.userId }; else u = null; }catch(e){}
   if(!u){ toast('That account no longer exists — reject this request.'); return false; }
-  const key = t.plan==='yearly' ? 'yearly' : 'monthly', days = subClampInt(t.days, 1, 1830, subSettings.plans[key].days), now = new Date().toISOString();
+  // The ticket's plan/amount/days were typed by the user, so none of them decide anything: the Administrator types what
+  // Razorpay actually shows and the plan, price and days all come from that amount and the Subscriptions settings.
+  const rec = Math.round(Number(received));
+  if(!(rec>0)){ toast('Type the amount Razorpay shows for this Payment ID first.'); document.querySelector(`[data-sub-recv="${CSS.escape(tid)}"]`)?.focus(); return false; }
+  const key = subPlanForAmount(rec);
+  if(!key){ toast(`₹${rec.toLocaleString('en-IN')} doesn’t match a plan price (Monthly ₹${subSettings.plans.monthly.amount}, Yearly ₹${subSettings.plans.yearly.amount}). Check Razorpay, or reject this request.`); return false; }
+  const asked = t.plan==='yearly' ? 'yearly' : 'monthly', switched = key!==asked;
+  const days = subSettings.plans[key].days, now = new Date().toISOString();
   const already = u.subscription && u.subscription.lastPaymentId===t.paymentId;   // a retry after a half-finished approval
-  const upd = already ? null : subComputeUpgrade(u, key, days, { paymentId:t.paymentId, orderId:tid, amount:Number(t.amount)||subSettings.plans[key].amount, approvedBy: currentUser ? currentUser.id : '' }, now, subSettings.supportSeats);
+  const upd = already ? null : subComputeUpgrade(u, key, days, { paymentId:t.paymentId, orderId:tid, amount:rec, approvedBy: currentUser ? currentUser.id : '' }, now, subSettings.supportSeats);
   const validUntil = upd ? upd.planExpiry : u.planExpiry, became = !!upd && u.role==='user';
-  const msg = (note || '').trim() || `Payment confirmed — Pro ${subSettings.plans[key].label} is active until ${subDate(validUntil)}.${became?' Your account is now a Support administrator with every feature unlocked. Sign out and back in if anything still looks locked.':''}`;
+  const msg = (note || '').trim() || `${switched ? `You selected ${subSettings.plans[asked].label}, but the payment received was ₹${rec.toLocaleString('en-IN')}, so ` : 'Payment confirmed — '}Pro ${subSettings.plans[key].label} is active until ${subDate(validUntil)}.${became?' Your account is now a Support administrator with every feature unlocked. Sign out and back in if anything still looks locked.':''}`;
   try{
     if(upd){ await db.collection('users').doc(u.id).set(upd, {merge:true}); }
-    await db.collection('supportTickets').doc(tid).set({ status:'resolved', approved:true, approvedAt:now, approvedBy: currentUser ? currentUser.id : '', validUntil, becameSupport: became, adminNote: msg, updatedAt: now, seenByUser:false }, {merge:true});
+    await db.collection('supportTickets').doc(tid).set({ status:'resolved', approved:true, approvedAt:now, amountReceived:rec, planApplied:key, planRequested:asked, approvedBy: currentUser ? currentUser.id : '', validUntil, becameSupport: became, adminNote: msg, updatedAt: now, seenByUser:false }, {merge:true});
   }catch(e){ toast('Could not approve — ' + ((e && (e.code || e.message)) || 'please try again.')); return false; }
-  Object.assign(t, { status:'resolved', approved:true, approvedAt:now, validUntil, becameSupport:became, adminNote:msg, seenByUser:false });
+  Object.assign(t, { status:'resolved', approved:true, approvedAt:now, amountReceived:rec, planApplied:key, planRequested:asked, validUntil, becameSupport:became, adminNote:msg, seenByUser:false });
   const cached = (typeof users!=='undefined' && Array.isArray(users) ? users : []).find(x=>x.id===u.id);
   if(cached && upd) Object.assign(cached, upd);
-  try{ await logAudit('subscription_approved', `Approved Pro ${subSettings.plans[key].label} for ${u.name||u.username||u.id} — payment ${t.paymentId}, ${subMoney(t.amount)}, valid until ${validUntil||'lifetime'}${became?' — now a Support administrator':''}`, u.id, u.name||''); }catch(e){}
+  try{ await logAudit('subscription_approved', `Approved Pro ${subSettings.plans[key].label} for ${u.name||u.username||u.id} — payment ${t.paymentId}, ${subMoney(rec)} received${switched?` (user had selected ${subSettings.plans[asked].label})`:''}, valid until ${validUntil||'lifetime'}${became?' — now a Support administrator':''}`, u.id, u.name||''); }catch(e){}
   toast(`Approved — ${u.name||'the account'} is on Pro until ${subDate(validUntil)}`, {type:'success'});
   return true;
 }
@@ -12487,7 +12513,7 @@ function wireBillingAdmin(){
   });
   const noteOf = tid => String((document.querySelector(`[data-sub-note="${CSS.escape(tid)}"]`)||{}).value||'');
   const busy = (b, label) => { b.disabled = true; b.textContent = label; };
-  document.querySelectorAll('[data-sub-approve]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Approving…'); await subApproveRequest(b.dataset.subApprove, noteOf(b.dataset.subApprove)); subRerenderScreen(); }));
+  document.querySelectorAll('[data-sub-approve]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Approving…'); await subApproveRequest(b.dataset.subApprove, noteOf(b.dataset.subApprove), (document.querySelector(`[data-sub-recv="${CSS.escape(b.dataset.subApprove)}"]`)||{}).value); subRerenderScreen(); }));
   document.querySelectorAll('[data-sub-reject]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Rejecting…'); await subRejectRequest(b.dataset.subReject, noteOf(b.dataset.subReject)); subRerenderScreen(); }));
   document.querySelectorAll('[data-sub-end]').forEach(b=>b.addEventListener('click', async ()=>{ busy(b, 'Ending…'); if(await subEndAccess(b.dataset.subEnd)) toast('Access ended — back to the free plan'); subRerenderScreen(); }));
   document.getElementById('subEndAllBtn')?.addEventListener('click', async (ev)=>{
