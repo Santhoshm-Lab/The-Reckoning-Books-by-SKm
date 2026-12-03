@@ -12864,6 +12864,7 @@ function diAdminThreadId(supportUid){
   return supportUid ? `admin_${supportUid}` : null;
 }
 function diRerender(){
+  if(diRefreshWidgetOnly()){ try{ diLiveSync(); }catch(e){} return; }
   const a = document.activeElement, fid = a && a.id && a.closest && a.closest('#diPanelEl') ? a.id : '';
   let s0 = null, s1 = null; try{ if(fid){ s0 = a.selectionStart; s1 = a.selectionEnd; } }catch(e){}
   rbKeepTyped(()=>{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); }, '#diPanelEl');
@@ -12981,14 +12982,16 @@ async function diSendMessage(threadId, threadType, groupOwnerId, text, attachmen
       return;
     }
   }
-  // Sent: drop the local copy and read the thread back.
-  diMessages[threadId] = (diMessages[threadId]||[]).filter(r=>r.id!==tmpId);
+  // Sent: drop the local copy and read the thread back (or, when this conversation is streaming live,
+  // keep showing the message as sent until the live copy replaces it — no gap, no re-download).
+  if(diLiveTid===threadId){ const r = (diMessages[threadId]||[]).find(x=>x.id===tmpId); if(r){ delete r._status; delete r._err; delete r._extra; } }
+  else diMessages[threadId] = (diMessages[threadId]||[]).filter(r=>r.id!==tmpId);
   if(typeof dxViewCache!=='undefined') delete dxViewCache[threadId];
   diMarkSeen(threadId, now);
   // This tab just caused the update it's about to read back -- record it as already-known so the
   // real-time listener's next callback (fired by our own write) doesn't alert us on our own message.
   diLastKnownUpdatedAt[threadId] = now;
-  await diLoadThread(threadId, threadType, groupOwnerId);
+  if(diLiveTid!==threadId) await diLoadThread(threadId, threadType, groupOwnerId);
   diSending = false;
   diRerender();
 }
@@ -13464,6 +13467,34 @@ document.addEventListener('input', e=>{
   (document.head || document.documentElement).appendChild(s);
 })();
 
+/* ---------- Dec 2026: redraw just the chat, like a messenger — never the whole screen ----------
+   Only the chat box is rebuilt (in the same frame, so nothing blinks): the panel's opening animation is
+   switched off for the rebuild, scroll positions, focus and cursor are kept, and pictures already shown are
+   reused instead of being decoded again. */
+function diRefreshWidgetOnly(){
+  const host = document.getElementById('diWidgetHost');
+  if(!host || !currentUser || !document.body.contains(host)) return false;
+  const ae = document.activeElement, focusId = ae && ae.id && host.contains(ae) ? ae.id : '';
+  let s0 = null, s1 = null, oldVal = null; try{ if(focusId){ s0 = ae.selectionStart; s1 = ae.selectionEnd; oldVal = ae.value; } }catch(e){}
+  const scrolls = {}; host.querySelectorAll('[id]').forEach(el=>{ if(el.scrollTop) scrolls[el.id] = el.scrollTop; });
+  const imgs = new Map(); host.querySelectorAll('img[src]').forEach(im=>{ if(!imgs.has(im.src)) imgs.set(im.src, im); });
+  const wasOpen = !!host.querySelector('.dx-panel');
+  const tpl = document.createElement('template'); tpl.innerHTML = diWidgetInner();
+  if(wasOpen) tpl.content.querySelectorAll('.dx-panel').forEach(el=>el.classList.add('dx-steady'));
+  tpl.content.querySelectorAll('img[src]').forEach(im=>{ const old = imgs.get(im.src); if(!old) return; imgs.delete(im.src);
+    [...old.attributes].forEach(a=>{ if(!im.hasAttribute(a.name)) old.removeAttribute(a.name); }); [...im.attributes].forEach(a=>old.setAttribute(a.name, a.value)); im.replaceWith(old); });
+  host.replaceChildren(tpl.content);
+  Object.entries(scrolls).forEach(([id, top])=>{ const el = document.getElementById(id); if(el && host.contains(el)) el.scrollTop = top; });
+  try{ wireDIWidget(); }catch(e){ console.error(e); }
+  { const l = document.getElementById('diMessagesEl'), j = document.getElementById('dxJumpLatest'); if(l && j && !dxStickBottom) j.hidden = l.scrollHeight - l.scrollTop - l.clientHeight < 40; }
+  if(focusId){ const el = document.getElementById(focusId); if(el && host.contains(el)){ try{ el.focus({ preventScroll:true }); if(s0!=null && el.setSelectionRange){ if(el.value===oldVal) el.setSelectionRange(s0, s1); else el.setSelectionRange(el.value.length, el.value.length); } }catch(e){} } }
+  return true;
+}
+(function(){
+  const st = document.createElement('style'); st.id = 'diSteadyCss';
+  st.textContent = '.di-host{display:contents}.dx-panel.dx-steady,.dx-panel.dx-steady *{animation:none !important;transition:none !important}';
+  (document.head || document.documentElement).appendChild(st);
+})();
 // ---- Search within a thread ----
 function diHighlightText(text, query){
   const esc = escapeHtml(text||'');
@@ -22271,6 +22302,9 @@ function netProfit(){
    functions right after markMyTicketsSeen() above for the data layer this renders. */
 function diWidget(){
   if(!currentUser) return '';
+  return `<div id="diWidgetHost" class="di-host">${diWidgetInner()}</div>`;
+}
+function diWidgetInner(){
   return `
     <div id="diFab" title="Data Interchange — send messages and files" role="button" tabindex="0" aria-label="Data Interchange — message your group${currentUser.role==='support'?' or Admin':''}" style="position:fixed;right:86px;bottom:22px;width:52px;height:52px;border-radius:50%;background:${DI_COLOR};color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25);z-index:90;">
       <span style="position:relative;line-height:0;">${diFabIconSvg()}${diUnreadBadge ? `<span style="position:absolute;top:-6px;right:-9px;width:11px;height:11px;border-radius:50%;background:#D64545;border:2px solid var(--surface,#fff);"></span>` : ''}</span>
@@ -23049,7 +23083,7 @@ function dxComposerHtml(parts){
     ${diReplyTo ? `<div class="dx-replying"><div><b>Replying to ${escapeHtml(diReplyTo.senderName||'')}</b><span>${escapeHtml(diReplyTo.preview||'')}</span></div><button type="button" class="dx-x-sm" id="diCancelReply" aria-label="Cancel reply">✕</button></div>` : ''}
     ${diPendingAttachments.length ? `<div class="dx-pending">${diPendingAttachments.map((a,i)=>`<span class="dx-chip">📎 ${escapeHtml(a.name)} <em>${fmt(a.size/1024)} KB</em><button type="button" data-di-remove-attachment="${i}" aria-label="Remove ${escapeAttr(a.name)}">✕</button></span>`).join('')}</div>` : ''}
     <div class="dx-compose-box">
-      <textarea id="diInputBox" rows="1" maxlength="3900" placeholder="${parts.threadType==='group'?`Message #${escapeAttr(dxTopicName(parts.threadId, dxTopic))} — @ to mention, / for commands`:'Write to the Administrator…'}" aria-label="Message" ${diSending?'disabled':''}>${escapeHtml(diInputDraft)}</textarea>
+      <textarea id="diInputBox" rows="1" maxlength="3900" placeholder="${parts.threadType==='group'?`Message #${escapeAttr(dxTopicName(parts.threadId, dxTopic))} — @ to mention, / for commands`:'Write to the Administrator…'}" aria-label="Message">${escapeHtml(diInputDraft)}</textarea>
       <div class="dx-compose-bar">
         <button type="button" class="dx-tool" data-dx-picker="menu" title="Share from your books, tasks and more" aria-label="More">＋</button>
         <label for="diFileInput" class="dx-tool" title="Attach files (up to ${DI_ATTACHMENT_MAX_FILES}, ${DI_ATTACHMENT_MAX_BYTES/1024|0} KB each)" aria-label="Attach files">📎</label>
@@ -60964,6 +60998,28 @@ const RBA_MODE = (()=>{
 let rbaTab = 'home', rbaSheet = null, rbaChatSid = null, rbaFull = false, rbaLoading = false, rbaLoadedAt = 0, rbaFor = '',
   rbaPayView = 'waiting', rbaUserQ = '', rbaUserFilter = 'all', rbaSupView = 'tickets', rbaTicketFilter = 'open', rbaAuditFilter = 'all',
   rbaAuditShown = 40, rbaTimer = null, rbaChatSending = false, rbaBusy = '';
+let rbaChatStick = true;
+// Updates the page in place: unchanged parts are left alone, so nothing blinks, scroll and typing stay put.
+function rbMorphChildren(from, to){
+  const want = Array.from(to.childNodes);
+  let cur = from.firstChild;
+  for(const n of want){
+    if(cur && rbSameKind(cur, n)){ rbMorphNode(cur, n); cur = cur.nextSibling; continue; }
+    const m = n.nodeType===1 && n.id ? Array.from(from.children).find(c=>c.id===n.id) : null;
+    if(m){ from.insertBefore(m, cur); rbMorphNode(m, n); cur = m.nextSibling; }
+    else from.insertBefore(n, cur);
+  }
+  while(cur){ const nx = cur.nextSibling; from.removeChild(cur); cur = nx; }
+}
+function rbSameKind(a, b){ return a.nodeType===b.nodeType && (a.nodeType!==1 || (a.tagName===b.tagName && (a.id||'')===(b.id||''))); }
+function rbMorphNode(a, b){
+  if(a.nodeType!==1){ if(a.nodeValue!==b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  for(const at of Array.from(a.attributes)) if(!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+  for(const at of Array.from(b.attributes)) if(a.getAttribute(at.name)!==at.value) a.setAttribute(at.name, at.value);
+  if(a.tagName==='TEXTAREA') return;   // keep what is being typed
+  if(a.tagName==='SELECT'){ rbMorphChildren(a, b); const sel = b.querySelector('option[selected]'); if(sel && document.activeElement!==a) a.value = sel.value; return; }
+  rbMorphChildren(a, b);
+}
 function rbaOn(){ return RBA_MODE && !rbaFull && !!currentUser && screen==='gateway' && !modal; }
 function rbaRepaint(){ if(rbaOn()) rbKeepTyped(()=>rbaPaint()); }
 function rbaAgo(iso){
@@ -61017,11 +61073,11 @@ function rbaPaint(){
   rbaEnsureStyle();
   if(rbaFor!==currentUser.id){ rbaFor = currentUser.id; rbaLoadedAt = 0; rbaTab = 'home'; rbaSheet = null; rbaChatSid = null; }
   const app = document.getElementById('app');
-  const sh = document.querySelector('.ra-sheet'), st = sh ? sh.scrollTop : 0;
-  app.innerHTML = currentUser.role==='admin' ? rbaHtml() : rbaNotAdminHtml();
-  const sh2 = document.querySelector('.ra-sheet'); if(sh2 && st) sh2.scrollTop = st;
+  const html = currentUser.role==='admin' ? rbaHtml() : rbaNotAdminHtml();
+  if(app.children.length===1 && app.firstElementChild.classList.contains('rba')){ const tpl = document.createElement('template'); tpl.innerHTML = html; rbMorphChildren(app, tpl.content); }
+  else { app.innerHTML = html; rbaChatStick = true; }
   document.getElementById('rbaBackPill')?.remove();
-  if(rbaChatSid){ const m = document.getElementById('rbaMsgs'); if(m && m.dataset.stick!=='0') m.scrollTop = m.scrollHeight; }
+  if(rbaChatSid){ const m = document.getElementById('rbaMsgs'); if(m && rbaChatStick) m.scrollTop = m.scrollHeight; }
   try{ diLiveSync(); }catch(e){}
   if(currentUser.role==='admin'){
     if(!rbaLoadedAt && !rbaLoading) rbaLoad();
@@ -61364,7 +61420,7 @@ if(RBA_MODE){
       rbaRepaint();
     }
   });
-  document.addEventListener('scroll', e=>{ const m = e.target; if(m && m.id==='rbaMsgs') m.dataset.stick = (m.scrollHeight - m.scrollTop - m.clientHeight < 40) ? '1' : '0'; }, true);
+  document.addEventListener('scroll', e=>{ const m = e.target; if(m && m.id==='rbaMsgs') rbaChatStick = (m.scrollHeight - m.scrollTop - m.clientHeight < 40); }, true);
   document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && rbaOn() && Date.now()-rbaLoadedAt > 20000) rbaLoad(true); });
   // The rest of the app draws the same way it always has — RB Admin only takes over the company-list screen.
   const rbaOrigRenderGateway = renderGateway;
