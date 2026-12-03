@@ -10971,6 +10971,51 @@ function adminFilteredAuditLog(){
   }
   return list;
 }
+/* ---------- Dec 2026: admin actions shared by the desktop Admin Panel and the RB Admin phone app (one copy of each rule) ---------- */
+async function adminSaveUserPlan(u, plan, planExpiry){
+  const uid = u.id;
+  // Dec 2026: taking a Support account from Paid/Lifetime to Free also makes it a normal user again.
+  const demote = plan==='free' && u.role==='support' && (u.plan==='paid' || u.plan==='lifetime' || !!(u.subscription && u.subscription.source==='razorpay'));
+  const extra = demote ? { role:'user', ...(u.subscription ? { subscription:{ ...u.subscription, status:'expired', expiredAt:new Date().toISOString() } } : {}) } : {};
+  await db.collection('users').doc(uid).set({ plan, planExpiry, ...extra }, {merge:true});
+  u.plan = plan; u.planExpiry = planExpiry; Object.assign(u, extra);
+  if(demote){ try{ await logAudit('role_changed', `Plan set to Free — ${u.name||u.username||uid} is now a normal user (no longer Support)`, uid, u.name); }catch(e){} }
+  await logAudit('plan_changed', `Set plan to ${plan}${planExpiry?` (until ${planExpiry})`:''}`, uid, u.name);
+  return { demote };
+}
+async function adminSetUserRole(u, nextRole){
+  await db.collection('users').doc(u.id).set({ role: nextRole }, {merge:true});
+  const prevRole = u.role;
+  u.role = nextRole;
+  await logAudit('role_changed', `Changed role of @${u.username} from ${prevRole||'user'} to ${nextRole}`, u.id, u.name);
+}
+async function adminForceLogoutUser(u){
+  await db.collection('users').doc(u.id).set({ forceLogoutRequested:true }, {merge:true});
+  await logAudit('force_logout', `Forced ${u.name} (@${u.username}) to sign out on their next check`, u.id, u.name);
+}
+async function adminSetUserBlocked(uid, nextBlocked, detail){
+  await db.collection('users').doc(uid).set({ blocked: nextBlocked }, {merge:true});
+  const u = users.find(x=>x.id===uid);
+  if(u) u.blocked = nextBlocked;
+  await logAudit(nextBlocked?'account_blocked':'account_unblocked', detail||'', uid, u?u.name:uid);
+  return u;
+}
+async function adminSetGroupLimit(u, nextLimit){
+  await db.collection('users').doc(u.id).set({ groupUserLimit: nextLimit }, {merge:true});
+  u.groupUserLimit = nextLimit;
+  await logAudit('group_limit_changed', `Set ${u.name}'s group user limit to ${nextLimit}`, u.id, u.name);
+}
+async function adminSetTicketStatus(t, nextStatus){
+  await db.collection('supportTickets').doc(t.id).set({ status: nextStatus, updatedAt: new Date().toISOString(), seenByUser: false }, {merge:true});
+  t.status = nextStatus;
+  t.seenByUser = false;
+  await logAudit('ticket_status_changed', `Set ticket "${t.subject}" to ${nextStatus}`, t.userId, t.userName);
+}
+async function adminSaveTicketNote(t, note){
+  await db.collection('supportTickets').doc(t.id).set({ adminNote: note, updatedAt: new Date().toISOString(), seenByUser: false }, {merge:true});
+  t.adminNote = note;
+  t.seenByUser = false;
+}
 async function loadAdminPanelData(){
   try{
     const snap = await db.collection('users').get();
@@ -32518,10 +32563,7 @@ function renderGateway(){
         if(!ok){ renderGateway(); return; }
         el.disabled = true;
         try{
-          await db.collection('users').doc(uid).set({ role: nextRole }, {merge:true});
-          const prevRole = u.role;
-          u.role = nextRole;
-          await logAudit('role_changed', `Changed role of @${u.username} from ${prevRole||'user'} to ${nextRole}`, uid, u.name);
+          await adminSetUserRole(u, nextRole);
           toast(`${u.name} is now a ${roleName}`);
           renderGateway();
         }catch(err){
@@ -32539,8 +32581,7 @@ function renderGateway(){
         requireStepUp(`Force ${u.name} (@${u.username}) to sign out`, async ()=>{
           el.disabled = true;
           try{
-            await db.collection('users').doc(uid).set({ forceLogoutRequested:true }, {merge:true});
-            await logAudit('force_logout', `Forced ${u.name} (@${u.username}) to sign out on their next check`, uid, u.name);
+            await adminForceLogoutUser(u);
             toast(`${u.name} will be signed out (within 30s of their next check)`);
           }catch(err){
             console.error('Force logout failed:', err);
@@ -32581,14 +32622,8 @@ function renderGateway(){
         const planExpiry = plan==='paid' ? ((expiryInput && expiryInput.value) || null) : null;
         el.disabled = true;
         try{
-          // Dec 2026: taking a Support account from Paid/Lifetime to Free also makes it a normal user again.
-          const demote = plan==='free' && u.role==='support' && (u.plan==='paid' || u.plan==='lifetime' || !!(u.subscription && u.subscription.source==='razorpay'));
-          const extra = demote ? { role:'user', ...(u.subscription ? { subscription:{ ...u.subscription, status:'expired', expiredAt:new Date().toISOString() } } : {}) } : {};
-          await db.collection('users').doc(uid).set({ plan, planExpiry, ...extra }, {merge:true});
-          u.plan = plan; u.planExpiry = planExpiry; Object.assign(u, extra);
-          if(demote){ try{ await logAudit('role_changed', `Plan set to Free — ${u.name||u.username||uid} is now a normal user (no longer Support)`, uid, u.name); }catch(e){} }
+          const { demote } = await adminSaveUserPlan(u, plan, planExpiry);
           editingPlanUserId = null;
-          await logAudit('plan_changed', `Set plan to ${plan}${planExpiry?` (until ${planExpiry})`:''}`, uid, u.name);
           toast(demote ? `Plan set to Free — ${u.name||'this account'} is now a normal user` : 'Plan updated');
           renderGateway();
         }catch(err){
@@ -32606,10 +32641,7 @@ function renderGateway(){
         const nextBlocked = select.value === 'blocked';
         el.disabled = true;
         try{
-          await db.collection('users').doc(uid).set({ blocked: nextBlocked }, {merge:true});
-          const u = users.find(x=>x.id===uid);
-          if(u) u.blocked = nextBlocked;
-          await logAudit(nextBlocked?'account_blocked':'account_unblocked', '', uid, u?u.name:uid);
+          const u = await adminSetUserBlocked(uid, nextBlocked, '');
           toast(nextBlocked ? 'Account blocked' : 'Account unblocked');
           renderGateway();
         }catch(err){
@@ -32806,9 +32838,7 @@ function renderGateway(){
       const btn = document.getElementById('saveGroupUserLimitBtn');
       btn.disabled = true;
       try{
-        await db.collection('users').doc(uid).set({ groupUserLimit: nextLimit }, {merge:true});
-        u.groupUserLimit = nextLimit;
-        await logAudit('group_limit_changed', `Set ${u.name}'s group user limit to ${nextLimit}`, uid, u.name);
+        await adminSetGroupLimit(u, nextLimit);
         toast('Group limit saved');
         renderGateway();
       }catch(err){
@@ -33079,10 +33109,7 @@ function renderGateway(){
         if(!t) return;
         const nextStatus = el.value;
         try{
-          await db.collection('supportTickets').doc(tid).set({ status: nextStatus, updatedAt: new Date().toISOString(), seenByUser: false }, {merge:true});
-          t.status = nextStatus;
-          t.seenByUser = false;
-          await logAudit('ticket_status_changed', `Set ticket "${t.subject}" to ${nextStatus}`, t.userId, t.userName);
+          await adminSetTicketStatus(t, nextStatus);
           toast('Ticket updated');
           renderGateway();
         }catch(err){
@@ -33161,9 +33188,7 @@ function renderGateway(){
         const note = noteInput ? noteInput.value.trim() : '';
         el.disabled = true;
         try{
-          await db.collection('supportTickets').doc(tid).set({ adminNote: note, updatedAt: new Date().toISOString(), seenByUser: false }, {merge:true});
-          t.adminNote = note;
-          t.seenByUser = false;
+          await adminSaveTicketNote(t, note);
           editingTicketId = null;
           toast('Note saved');
           renderGateway();
@@ -33691,10 +33716,7 @@ function renderGateway(){
         if(!t) return;
         const nextStatus = el.value;
         try{
-          await db.collection('supportTickets').doc(tid).set({ status: nextStatus, updatedAt: new Date().toISOString(), seenByUser: false }, {merge:true});
-          t.status = nextStatus;
-          t.seenByUser = false;
-          await logAudit('ticket_status_changed', `Set ticket "${t.subject}" to ${nextStatus}`, t.userId, t.userName);
+          await adminSetTicketStatus(t, nextStatus);
           toast('Ticket updated');
           renderGateway();
         }catch(err){
@@ -60777,6 +60799,593 @@ function setupHistoryRoot(){
     history.pushState(rootSnap, '', location.href);
   }catch(e){}
 }
+/* ====================================================================================
+   RB Admin — the Administrator's phone app (Dec 2026)
+   Opened as /?app=admin — admin.html and the RB Admin Android app both land here. This block only draws
+   the phone screens: sign-in, data loading, the rules and every admin action are this file's own functions
+   (subApproveRequest, adminSaveUserPlan, adminSetTicketStatus, diSendMessage, uxOpenAdmin …), so any change
+   made to index.html reaches the phone app automatically. "Full Admin Panel" opens the real Admin Panel.
+   ==================================================================================== */
+const RBA_IN_APK = /RBAdminApp\//.test(navigator.userAgent || '');
+const RBA_MODE = (()=>{
+  try{
+    const store = RBA_IN_APK ? localStorage : sessionStorage;
+    const q = new URLSearchParams(location.search).get('app');
+    if(q==='admin'){ store.setItem('rb_app_mode','admin'); return true; }
+    if(q==='main'){ store.removeItem('rb_app_mode'); return false; }
+    return store.getItem('rb_app_mode')==='admin';
+  }catch(e){ return /[?&]app=admin\b/.test(location.search); }
+})();
+let rbaTab = 'home', rbaSheet = null, rbaChatSid = null, rbaFull = false, rbaLoading = false, rbaLoadedAt = 0, rbaFor = '',
+  rbaPayView = 'waiting', rbaUserQ = '', rbaUserFilter = 'all', rbaSupView = 'tickets', rbaTicketFilter = 'open', rbaAuditFilter = 'all',
+  rbaAuditShown = 40, rbaTimer = null, rbaChatSending = false, rbaBusy = '';
+function rbaOn(){ return RBA_MODE && !rbaFull && !!currentUser && screen==='gateway' && !modal; }
+function rbaRepaint(){ if(rbaOn()) rbKeepTyped(()=>rbaPaint()); }
+function rbaAgo(iso){
+  const t = iso ? new Date(iso).getTime() : 0; if(!t) return '';
+  const s = Math.round((Date.now()-t)/1000);
+  if(s<60) return 'just now'; if(s<3600) return Math.floor(s/60)+' min ago'; if(s<86400) return Math.floor(s/3600)+' h ago'; if(s<604800) return Math.floor(s/86400)+' d ago';
+  return subDate(String(iso).slice(0,10));
+}
+function rbaClock(iso){ try{ return new Date(iso).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}); }catch(e){ return ''; } }
+function rbaInitials(n){ return String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase() || '?'; }
+function rbaUser(id){ return (Array.isArray(users) ? users : []).find(u=>u.id===id) || null; }
+function rbaTickets(){ return (Array.isArray(supportTickets) ? supportTickets : []).filter(t=>t && t.type!=='subscription_payment'); }
+function rbaOpenTickets(){ return rbaTickets().filter(t=>t.status==='open' || t.status==='in_progress'); }
+function rbaThreadUnread(t){ return !!(t && t.updatedAt && t.lastSenderId && t.lastSenderId!==currentUser.id && String(t.updatedAt) > String(diGetLastSeen(t.id)||'')); }
+function rbaUnread(){ return (diAdminThreads||[]).filter(rbaThreadUnread); }
+function rbaVal(id){ const el = document.getElementById(id); return el ? el.value : ''; }
+
+/* ---------- data: the same loaders the desktop Admin Panel uses (minus every company's books, to stay light on mobile data) ---------- */
+async function rbaLoad(quiet){
+  if(rbaLoading || !currentUser || currentUser.role!=='admin') return;
+  rbaLoading = true; if(!quiet) rbaRepaint(); else { const b = document.getElementById('rbaRefresh'); if(b) b.classList.add('is-spin'); }
+  const soft = p => Promise.resolve(p).catch(()=>{});
+  await Promise.all([
+    soft(db.collection('users').get().then(s=>{ users = s.docs.map(d=>({ ...d.data(), id: d.data().id || d.id })); })),
+    soft(refreshSupportTickets()), soft(refreshAuditLog()), soft(loadSubscriptionSettings()), soft(loadFeatureFlags()),
+    soft(db.collection('interchangeThreads').where('type','==','admin').get().then(s=>{ const rows = []; s.forEach(d=>rows.push({ id:d.id, ...d.data() })); rows.sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))); diAdminThreads = rows; })),
+    soft(db.collection('users').doc(currentUser.id).get().then(d=>{ if(d.exists) currentUser.diLastSeen = d.data().diLastSeen || currentUser.diLastSeen || {}; })),
+  ]);
+  try{ await subAdminAutoExpire(); }catch(e){}
+  try{ subAdminCheck(true); }catch(e){}
+  rbaLoading = false; rbaLoadedAt = Date.now();
+  rbaRepaint();
+}
+
+/* ---------- drawing ---------- */
+const RBA_ICON = {
+  home:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg>',
+  pay:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/></svg>',
+  users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 5.2a3.4 3.4 0 0 1 0 6.6M18 14.8c1.9.7 3.1 2.4 3.5 5.2"/></svg>',
+  help:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12.5a7.5 7.5 0 0 1-11.2 6.5L4 20l1.1-4.4A7.5 7.5 0 1 1 20 12.5z"/><path d="M9 12h.01M12.5 12h.01M16 12h.01"/></svg>',
+  refresh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4.5h-4.5"/></svg>',
+  menu:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="18.5" r="1.2"/></svg>',
+  close:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  back:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  ext:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  send:'<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
+};
+const RBA_TITLES = { home:'Overview', pay:'Pro payments', users:'Users', help:'Support' };
+function rbaPaint(){
+  rbaEnsureStyle();
+  if(rbaFor!==currentUser.id){ rbaFor = currentUser.id; rbaLoadedAt = 0; rbaTab = 'home'; rbaSheet = null; rbaChatSid = null; }
+  const app = document.getElementById('app');
+  const sh = document.querySelector('.ra-sheet'), st = sh ? sh.scrollTop : 0;
+  app.innerHTML = currentUser.role==='admin' ? rbaHtml() : rbaNotAdminHtml();
+  const sh2 = document.querySelector('.ra-sheet'); if(sh2 && st) sh2.scrollTop = st;
+  document.getElementById('rbaBackPill')?.remove();
+  if(rbaChatSid){ const m = document.getElementById('rbaMsgs'); if(m && m.dataset.stick!=='0') m.scrollTop = m.scrollHeight; }
+  if(currentUser.role==='admin'){
+    if(!rbaLoadedAt && !rbaLoading) rbaLoad();
+    if(!rbaTimer) rbaTimer = setInterval(()=>{ if(rbaOn() && !document.hidden) rbaLoad(true); }, (window.__rbaPollMs || 60000));
+  }
+}
+function rbaNotAdminHtml(){
+  return `<div class="rba"><div class="ra-solo"><div class="ra-mark" aria-hidden="true"><b>RB</b><span>ADMIN</span></div>
+    <h1>RB Admin is for the Administrator</h1>
+    <p>You are signed in as <b>${escapeHtml(currentUser.name||currentUser.username||'')}</b>. This app only opens for the Administrator account.</p>
+    <div class="ra-acts ra-col"><button class="ra-b ra-pri" data-rba="signout-now">Sign out</button><button class="ra-b" data-rba="full">Open The Reckoning Books instead</button></div></div></div>`;
+}
+function rbaHtml(){
+  const nPay = subPendingRequests().length, nHelp = rbaOpenTickets().filter(t=>t.status==='open').length + rbaUnread().length;
+  const sub = rbaLoadedAt ? (rbaLoading ? 'Refreshing…' : 'Updated ' + rbaAgo(new Date(rbaLoadedAt).toISOString())) : 'Loading…';
+  const nav = (id, label, n) => `<button type="button" class="${rbaTab===id?'is-on':''}" data-rba="tab" data-v="${id}" aria-current="${rbaTab===id?'page':'false'}"><i>${RBA_ICON[id]}</i>${label}${n?`<em class="ra-badge">${n>99?'99+':n}</em>`:''}</button>`;
+  return `<div class="rba">
+    <header class="ra-top"><h1>${RBA_TITLES[rbaTab]}<small>${escapeHtml(currentUser.name||'Administrator')} · ${sub}</small></h1>
+      <button class="ra-ib ${rbaLoading?'is-spin':''}" id="rbaRefresh" data-rba="refresh" aria-label="Refresh">${RBA_ICON.refresh}</button>
+      <button class="ra-ib" data-rba="menu" aria-label="More">${RBA_ICON.menu}</button></header>
+    <main class="ra-main">${rbaTab==='home' ? rbaHomeHtml() : rbaTab==='pay' ? rbaPayHtml() : rbaTab==='users' ? rbaUsersHtml() : rbaHelpHtml()}</main>
+    <nav class="ra-nav" aria-label="Sections">${nav('home','Home',0)}${nav('pay','Payments',nPay)}${nav('users','Users',0)}${nav('help','Support',nHelp)}</nav>
+    ${rbaChatSid ? rbaChatHtml() : ''}
+    ${rbaSheet ? rbaSheetHtml() : ''}
+  </div>`;
+}
+function rbaSec(title, btn){ return `<div class="ra-sec"><span>${title}</span>${btn||''}</div>`; }
+function rbaPanelBtn(tab, label){ return `<button type="button" class="ra-link" data-ux-admin-go="${tab}">${label||'Open in Admin Panel'}</button>`; }
+
+/* ---------- Home ---------- */
+function rbaAuditKind(a){ a = String(a||''); return /^login|^logout/.test(a) ? 'login' : /subscription|Subscription/.test(a) ? 'pay' : /plan_|role_|account_|force_|group_|password_|profile_/.test(a) ? 'users' : 'other'; }
+function rbaAuditDot(a){ return /failed|blocked|deleted|rejected|force|expired/.test(a) ? 'r' : /approved|created|unblocked/.test(a) ? 'g' : /login|logout/.test(a) ? 'b' : 'a'; }
+function rbaAuditLabel(a){ const m = { login:'Signed in', logout:'Signed out', login_failed:'Failed sign-in', subscription_approved:'Pro approved', subscription_rejected:'Pro payment rejected', subscription_expired:'Pro ended', plan_changed:'Plan changed', role_changed:'Role changed', account_blocked:'Account blocked', account_unblocked:'Account unblocked', force_logout:'Forced sign-out', account_created:'Account created', account_deleted:'Account deleted', password_reset_sent:'Password reset sent', ticket_status_changed:'Ticket status', feature_flags_updated:'Feature switches', group_limit_changed:'Group seats', profile_edited:'Profile edited' }; return m[a] || String(a||'Activity').replace(/_/g,' ').replace(/^\w/, c=>c.toUpperCase()); }
+function rbaHomeHtml(){
+  const pays = subPendingRequests(), opn = rbaOpenTickets(), unread = rbaUnread(), all = Array.isArray(users) ? users : [];
+  const approved = subRequestsAll().filter(t=>t.approved && t.amountReceived), month = subToday().slice(0,7);
+  const mTotal = approved.filter(t=>String(t.approvedAt||'').slice(0,7)===month).reduce((s,t)=>s+Number(t.amountReceived||0),0);
+  const allTotal = approved.reduce((s,t)=>s+Number(t.amountReceived||0),0);
+  const pro = all.filter(u=>u.role!=='admin' && (u.plan==='paid' || u.plan==='lifetime')).length;
+  const weekAgo = new Date(Date.now()-7*86400000).toISOString(), fresh = all.filter(u=>String(u.createdAt||'') >= weekAgo).length;
+  const ending = all.filter(u=>u.subscription && u.subscription.source==='razorpay' && u.subscription.status==='active' && u.plan==='paid' && u.planExpiry)
+    .map(u=>({ u, days: Math.round((new Date(String(u.planExpiry).slice(0,10)+'T00:00:00') - new Date(subToday()+'T00:00:00'))/86400000) })).filter(x=>x.days<=7).sort((a,b)=>a.days-b.days);
+  const locked = PRO_FLAGS.filter(f=>featureFlags[f.flag]).length, paidTabs = Object.entries(GATED_TABS).filter(([k,f])=>!PRO_FLAGS.some(p=>p.key===k) && featureFlags[f]).length;
+  const log = (Array.isArray(auditLog) ? auditLog : []).filter(a=>rbaAuditFilter==='all' || rbaAuditKind(a.action)===rbaAuditFilter);
+  const toAnswer = opn.length + unread.length;
+  return `<div class="ra-tiles">
+      <button class="ra-tile ${pays.length?'is-hot':''}" data-rba="tab" data-v="pay"><b>${pays.length}</b><span>Payment${pays.length===1?'':'s'} waiting</span></button>
+      <button class="ra-tile ${toAnswer?'is-hot':''}" data-rba="tab" data-v="help"><b>${toAnswer}</b><span>${toAnswer===1?'Ticket or chat':'Tickets & chats'} to answer</span></button>
+      <button class="ra-tile" data-rba="userFilter" data-v="pro"><b>${pro}</b><span>On Pro / Paid</span></button>
+      <button class="ra-tile" data-rba="userFilter" data-v="all"><b>${all.length}</b><span>Users · ${fresh} new this week</span></button>
+    </div>
+    ${rbaSec('Money received (approved)')}
+    <div class="ra-card ra-money"><div><b>${subMoney(mTotal)}</b><span>This month</span></div><div><b>${subMoney(allTotal)}</b><span>All time · ${approved.length} payment${approved.length===1?'':'s'}</span></div></div>
+    ${ending.length ? rbaSec('Pro ending within 7 days') + `<div class="ra-card">${ending.map(({u,days})=>`
+      <div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0"><div class="ra-av">${escapeHtml(rbaInitials(u.name))}</div>
+        <div class="ra-grow"><div class="ra-t">${escapeHtml(u.name||u.username||'')}</div><div class="ra-s">${u.subscription.plan==='yearly'?'Yearly':'Monthly'} · ends ${escapeHtml(subDate(u.planExpiry))}</div></div>
+        <span class="ra-pill ${days<0?'r':'a'}">${days<0?`${-days} d over`:days===0?'today':`${days} d left`}</span></div>`).join('')}</div>` : ''}
+    ${rbaSec('Switches', rbaPanelBtn('settings','Change'))}
+    <div class="ra-card"><div class="ra-sw"><div class="ra-grow">Taking Pro subscriptions<small>Monthly ${subMoney(subSettings.plans.monthly.amount)} · Yearly ${subMoney(subSettings.plans.yearly.amount)} · ${subSettings.graceDays} grace day${subSettings.graceDays===1?'':'s'}</small></div><span class="ra-pill ${subSettings.enabled?'g':''}">${subSettings.enabled?'On':'Off'}</span></div>
+      <div class="ra-sw"><div class="ra-grow">Pro-only features<small>${locked} of ${PRO_FLAGS.length} locked for Free users · ${paidTabs} paid-only module${paidTabs===1?'':'s'}</small></div></div></div>
+    ${rbaSec('Audit log', rbaPanelBtn('auditLog','Full log'))}
+    <div class="ra-chips">${[['all','All'],['login','Sign-ins'],['pay','Payments'],['users','Users'],['other','Other']].map(([v,l])=>`<button class="ra-chip ${rbaAuditFilter===v?'is-on':''}" data-rba="auditFilter" data-v="${v}">${l}</button>`).join('')}</div>
+    <div class="ra-card">${log.length ? log.slice(0, rbaAuditShown).map(a=>`<div class="ra-row ra-top-al"><span class="ra-dot ${rbaAuditDot(a.action)}"></span><div class="ra-grow">
+        <div class="ra-t ra-wrap">${escapeHtml(rbaAuditLabel(a.action))}${a.targetName?` · <span class="ra-n">${escapeHtml(a.targetName)}</span>`:''}</div>
+        ${a.detail ? `<div class="ra-s ra-wrap">${escapeHtml(a.detail)}</div>` : ''}<div class="ra-when">${escapeHtml(a.actorName||'System')} · ${escapeHtml(rbaClock(a.at))}</div></div></div>`).join('') : '<div class="ra-empty">Nothing here yet.</div>'}
+      ${log.length>rbaAuditShown ? `<div class="ra-acts"><button class="ra-b" data-rba="moreAudit">Show more</button></div>` : ''}</div>`;
+}
+
+/* ---------- Payments ---------- */
+function rbaPayHint(tid){
+  const t = subRequestsAll().find(x=>x.id===tid), u = t ? rbaUser(t.userId) : null, r = Math.round(Number(rbaVal('rbaRecv_'+tid))), key = subPlanForAmount(r), P = subSettings.plans;
+  if(!(r>0)) return { cls:'', text:`Monthly ${subMoney(P.monthly.amount)} · Yearly ${subMoney(P.yearly.amount)}` };
+  if(!key) return { cls:'bad', text:`${subMoney(r)} doesn’t match a plan price — check Razorpay, or reject.` };
+  const base = u && u.plan==='paid' && u.planExpiry && String(u.planExpiry).slice(0,10) >= subToday() ? String(u.planExpiry).slice(0,10) : subToday();
+  return { cls:'ok', text:`= Pro ${P[key].label}, ${P[key].days} days — until ${u && u.plan==='lifetime' ? 'lifetime' : subDate(subAddDays(base, P[key].days))}` };
+}
+function rbaPayHtml(){
+  const w = subPendingRequests(), done = subRequestsAll().filter(t=>t.approved).sort((a,b)=>String(b.approvedAt||'').localeCompare(String(a.approvedAt||''))),
+    rej = subRequestsAll().filter(t=>t.rejected).sort((a,b)=>String(b.rejectedAt||'').localeCompare(String(a.rejectedAt||'')));
+  const seg = `<div class="ra-seg">${[['waiting',`Waiting${w.length?` (${w.length})`:''}`],['approved','Approved'],['rejected','Rejected']].map(([v,l])=>`<button class="${rbaPayView===v?'is-on':''}" data-rba="payView" data-v="${v}">${l}</button>`).join('')}</div>`;
+  if(rbaPayView==='waiting') return seg + `<p class="ra-hint ra-pad">Open each Payment ID in Razorpay, type the amount Razorpay shows, then Approve. The plan comes only from that amount.</p>`
+    + (w.length ? w.map(rbaPayCard).join('') : `<div class="ra-empty"><b>All clear</b>No payments waiting for approval.</div>`) + `<div class="ra-foot">${rbaPanelBtn('billing','Subscriptions in the Admin Panel')}</div>`;
+  const list = rbaPayView==='approved' ? done : rej;
+  if(!list.length) return seg + `<div class="ra-empty">No ${rbaPayView} payments yet.</div>`;
+  return seg + `<div class="ra-card">${list.map(t=>{ const u = rbaUser(t.userId);
+    return `<div class="ra-row"><div class="ra-av">${escapeHtml(rbaInitials((u&&u.name)||t.userName))}</div><div class="ra-grow">
+      <div class="ra-t">${escapeHtml((u&&u.name)||t.userName||'Unknown')}</div><div class="ra-s"><code>${escapeHtml(t.paymentId||'')}</code></div><div class="ra-when">${escapeHtml(rbaClock(t.approvedAt||t.rejectedAt))}</div></div>
+      ${t.approved ? `<div class="ra-right"><b>${subMoney(t.amountReceived)}</b><div class="ra-pills ra-end"><span class="ra-pill g">${escapeHtml((subSettings.plans[t.planApplied]||{}).label||'Pro')}</span>${t.planRequested && t.planApplied && t.planRequested!==t.planApplied ? '<span class="ra-pill a">changed</span>' : ''}</div><div class="ra-when">until ${escapeHtml(subDate(t.validUntil)||'—')}</div></div>` : '<span class="ra-pill r">Rejected</span>'}</div>`; }).join('')}</div>`;
+}
+function rbaPayCard(t){
+  const u = rbaUser(t.userId), h = rbaPayHint(t.id), id = escapeAttr(t.id);
+  const dup = subRequestsAll().some(x=>x.id!==t.id && x.paymentId===t.paymentId && x.status==='resolved' && x.approved);
+  return `<div class="ra-card">
+    <div class="ra-head"><div class="ra-av">${escapeHtml(rbaInitials((u&&u.name)||t.userName))}</div><div class="ra-grow">
+      <div class="ra-t">${escapeHtml((u&&u.name)||t.userName||'Unknown user')}</div>
+      <div class="ra-s">${escapeHtml([u&&u.username?'@'+u.username:'', t.email||(u&&u.email)||'', t.mobile||(u&&u.mobile)||''].filter(Boolean).join(' · '))}</div>
+      <div class="ra-when">Sent ${escapeHtml(rbaAgo(t.createdAt))}${u ? ` · now ${u.role==='support'?'Support':u.role==='admin'?'Admin':'User'}, ${u.plan==='paid'?'Pro until '+escapeHtml(subDate(u.planExpiry)):u.plan==='lifetime'?'Lifetime':'Free'}` : ''}</div></div></div>
+    <div class="ra-payid"><code>${escapeHtml(t.paymentId||'—')}</code><button class="ra-sb" data-rba="copy" data-v="${escapeAttr(t.paymentId||'')}">${RBA_ICON.copy}Copy</button><a class="ra-sb" href="https://dashboard.razorpay.com/app/payments/${encodeURIComponent(t.paymentId||'')}" target="_blank" rel="noopener">${RBA_ICON.ext}Razorpay</a></div>
+    ${dup ? '<div class="ra-hint bad">This Payment ID was already approved once — reject this request.</div>' : ''}
+    <label class="ra-f"><span>Received in Razorpay (₹)</span><input class="ra-in" id="rbaRecv_${id}" data-sub-recv="${id}" data-rba-recv="${id}" inputmode="numeric" pattern="[0-9]*" placeholder="Amount Razorpay shows" autocomplete="off"></label>
+    <div class="ra-hint ${h.cls}" id="rbaHint_${id}">${escapeHtml(h.text)}</div>
+    <label class="ra-f"><span>Note to the user (optional)</span><textarea class="ra-in" id="rbaNote_${id}" rows="2" placeholder="Leave empty for the standard message"></textarea></label>
+    <div class="ra-acts"><button class="ra-b ra-dan" data-rba="askReject" data-v="${id}">Reject</button><button class="ra-b ra-pri" data-rba="askApprove" data-v="${id}" ${dup?'disabled':''}>Approve</button></div>
+  </div>`;
+}
+
+/* ---------- Users ---------- */
+function rbaPlanPill(u){
+  if(u.role==='admin') return '';
+  if(u.plan==='lifetime') return '<span class="ra-pill g">Lifetime</span>';
+  if(u.plan==='paid'){ const over = u.planExpiry && String(u.planExpiry).slice(0,10) < subToday(); return `<span class="ra-pill ${over?'r':'g'}">${over?'Ended':'Pro'} · ${escapeHtml(subDate(u.planExpiry)||'no end')}</span>`; }
+  return '<span class="ra-pill">Free</span>';
+}
+function rbaRolePill(u){ return u.role==='admin' ? '<span class="ra-pill b">Administrator</span>' : u.role==='support' ? '<span class="ra-pill b">Support</span>' : ''; }
+function rbaUsersHtml(){
+  const q = rbaUserQ.trim().toLowerCase(), f = rbaUserFilter, all = Array.isArray(users) ? users : [];
+  const list = all.filter(u=>{
+    if(f==='pro' && !(u.role!=='admin' && (u.plan==='paid' || u.plan==='lifetime'))) return false;
+    if(f==='support' && u.role!=='support') return false;
+    if(f==='free' && (u.role==='admin' || u.plan==='paid' || u.plan==='lifetime')) return false;
+    if(f==='blocked' && !u.blocked) return false;
+    if(f==='admin' && u.role!=='admin') return false;
+    return !q || [u.name,u.username,u.email,u.mobile,u.groupName].some(x=>String(x||'').toLowerCase().includes(q));
+  }).sort((a,b)=>String(b.lastLoginAt||b.createdAt||'').localeCompare(String(a.lastLoginAt||a.createdAt||'')));
+  return `<input class="ra-search" type="search" id="rbaUserQ" placeholder="Search name, username, email, phone" value="${escapeAttr(rbaUserQ)}" aria-label="Search users" autocomplete="off">
+    <div class="ra-chips">${[['all','All'],['pro','Pro / Paid'],['support','Support'],['free','Free'],['blocked','Blocked'],['admin','Admins']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="userFilter" data-v="${v}">${l}</button>`).join('')}</div>
+    <div class="ra-when ra-pad">${list.length} of ${all.length} account${all.length===1?'':'s'} · newest activity first</div>
+    ${list.length ? `<div class="ra-card">${list.slice(0,300).map(u=>`
+      <div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0"><div class="ra-av">${escapeHtml(rbaInitials(u.name||u.username))}</div>
+        <div class="ra-grow"><div class="ra-t">${escapeHtml(u.name||u.username||'(no name)')}</div><div class="ra-s">@${escapeHtml(u.username||'')}${u.email?' · '+escapeHtml(u.email):''}</div>
+        <div class="ra-pills">${rbaRolePill(u)}${rbaPlanPill(u)}${u.blocked?'<span class="ra-pill r">Blocked</span>':''}</div></div></div>`).join('')}</div>` : '<div class="ra-empty">No accounts match.</div>'}
+    <div class="ra-foot">${rbaPanelBtn('users','Users in the Admin Panel')}</div>`;
+}
+
+/* ---------- Support ---------- */
+function rbaStatusPill(s){ return s==='resolved' ? '<span class="ra-pill g">Resolved</span>' : s==='in_progress' ? '<span class="ra-pill b">In progress</span>' : s==='closed' ? '<span class="ra-pill">Closed</span>' : '<span class="ra-pill a">Open</span>'; }
+function rbaHelpHtml(){
+  const ur = rbaUnread().length, op = rbaOpenTickets().filter(t=>t.status==='open').length;
+  const seg = `<div class="ra-seg"><button class="${rbaSupView==='tickets'?'is-on':''}" data-rba="supView" data-v="tickets">Tickets${op?` (${op})`:''}</button><button class="${rbaSupView==='chats'?'is-on':''}" data-rba="supView" data-v="chats">Support chats${ur?` (${ur})`:''}</button></div>`;
+  if(rbaSupView==='chats'){
+    const th = diAdminThreads || [];
+    if(!th.length) return seg + '<div class="ra-empty"><b>No chats yet</b>Support administrators’ messages to you appear here.</div>';
+    return seg + `<div class="ra-card">${th.map(t=>{ const u = rbaUser(t.groupOwnerId), un = rbaThreadUnread(t);
+      return `<div class="ra-row" data-rba="chat" data-v="${escapeAttr(t.groupOwnerId)}" role="button" tabindex="0"><div class="ra-av">${escapeHtml(rbaInitials(t.supportName||(u&&u.name)))}</div>
+        <div class="ra-grow"><div class="ra-t">${escapeHtml(t.supportName||(u&&u.name)||'Support admin')}${t.groupName?` <span class="ra-n ra-m">· ${escapeHtml(t.groupName)}</span>`:''}</div>
+        <div class="ra-s ${un?'ra-strong':''}">${t.lastSenderId===currentUser.id?'You: ':''}${escapeHtml(t.lastMessageText||'')}</div></div>
+        <div class="ra-right"><div class="ra-when">${escapeHtml(rbaAgo(t.updatedAt))}</div>${un?'<span class="ra-new">new</span>':''}</div></div>`; }).join('')}</div>`;
+  }
+  const f = rbaTicketFilter, list = rbaTickets().filter(t=> f==='all' ? true : f==='open' ? (t.status==='open' || t.status==='in_progress') : t.status===f);
+  return seg + `<div class="ra-chips">${[['open','Open'],['resolved','Resolved'],['all','All']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="ticketFilter" data-v="${v}">${l}</button>`).join('')}</div>`
+    + (list.length ? list.map(t=>{ const u = rbaUser(t.userId);
+      return `<div class="ra-card" data-rba="ticket" data-v="${escapeAttr(t.id)}" role="button" tabindex="0">
+        <div class="ra-head ra-mb0"><div class="ra-grow"><div class="ra-t">${escapeHtml(t.subject||'(no subject)')}</div><div class="ra-when">${escapeHtml((u&&u.name)||t.userName||'Unknown')} · ${escapeHtml(rbaAgo(t.createdAt))}</div></div>${rbaStatusPill(t.status)}</div>
+        <div class="ra-msg ra-clamp3">${escapeHtml(t.message||'')}</div>
+        ${t.adminNote?`<div class="ra-reply ra-clamp2"><b>Your reply:</b> ${escapeHtml(t.adminNote)}</div>`:''}</div>`; }).join('') : `<div class="ra-empty">No ${f==='all'?'':f+' '}tickets.</div>`)
+    + `<div class="ra-foot">${rbaPanelBtn('support','Support in the Admin Panel')}</div>`;
+}
+function rbaChatHtml(){
+  const sid = rbaChatSid, tid = diAdminThreadId(sid), t = (diAdminThreads||[]).find(x=>x.id===tid), u = rbaUser(sid), rows = diMessages[tid];
+  let lastDay = '';
+  const msgs = (rows||[]).map(m=>{
+    const day = String(m.createdAt||'').slice(0,10), mine = m.senderId===currentUser.id, dayHtml = day!==lastDay ? `<div class="ra-day">${escapeHtml(subDate(day))}</div>` : ''; lastDay = day;
+    const atts = (m.attachments||[]).map(x=> x && x.dataUrl && /^data:image\//.test(x.dataUrl) ? `<img src="${escapeAttr(x.dataUrl)}" alt="${escapeAttr(x.name||'image')}">` : `<span class="ra-att">📎 ${escapeHtml((x&&x.name)||'file')}</span>`).join('');
+    const extra = m.card ? `🧾 ${escapeHtml(m.card.title||'')}` : m.task ? `✅ Task: ${escapeHtml(m.task.title||'')}` : m.docreq ? `📥 Request: ${escapeHtml(m.docreq.title||'')}` : '';
+    return dayHtml + `<div class="ra-bub ${mine?'me':'them'}">${mine?'':`<div class="ra-who">${escapeHtml(m.senderName||'')}</div>`}${escapeHtml(m.text||'')}${extra?`<div>${extra}</div>`:''}${atts}<small>${m._status==='sending'?'Sending…':m._status==='failed'?'Not sent':escapeHtml(new Date(m.createdAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}))}</small></div>`;
+  }).join('');
+  return `<div class="ra-chat" role="dialog" aria-label="Chat">
+    <header class="ra-top"><button class="ra-ib" data-rba="closeChat" aria-label="Back">${RBA_ICON.back}</button><h1>${escapeHtml((t&&t.supportName)||(u&&u.name)||'Support admin')}<small>${escapeHtml((t&&t.groupName)||(u&&u.groupName)||'Support administrator')}</small></h1></header>
+    <div class="ra-msgs" id="rbaMsgs">${!rows ? '<div class="ra-empty">Loading messages…</div>' : msgs || '<div class="ra-empty">No messages yet — say hello.</div>'}</div>
+    <div class="ra-compose"><textarea id="rbaChatInput" rows="1" placeholder="Message"></textarea><button class="ra-send" data-rba="sendChat" aria-label="Send" ${rbaChatSending?'disabled':''}>${RBA_ICON.send}</button></div>
+  </div>`;
+}
+
+/* ---------- sheets ---------- */
+function rbaSheetHtml(){
+  const s = rbaSheet;
+  const wrap = (inner, small) => `<div class="ra-scrim" data-rba="scrim"><div class="ra-sheet ${small?'is-small':''}" role="dialog" aria-modal="true"><div class="ra-grab"></div>${inner}</div></div>`;
+  const head = (title, lead) => `<div class="ra-head"><div class="ra-grow"><h2>${title}</h2>${lead?`<p class="ra-lead">${lead}</p>`:''}</div><button class="ra-ib ra-x" data-rba="closeSheet" aria-label="Close">${RBA_ICON.close}</button></div>`;
+  if(s.kind==='confirm') return wrap(head(escapeHtml(s.title), escapeHtml(s.body)) + `<div class="ra-acts"><button class="ra-b" data-rba="closeSheet">Cancel</button><button class="ra-b ${s.danger?'ra-dan ra-fill':'ra-pri'}" data-rba="confirmOk" ${rbaBusy?'disabled':''}>${rbaBusy==='confirm'?'Working…':escapeHtml(s.ok)}</button></div>`, true);
+  if(s.kind==='menu') return wrap(head(escapeHtml(currentUser.name||'Administrator'), '@'+escapeHtml(currentUser.username||'admin')) + `<div class="ra-acts ra-col">
+      <button class="ra-b" data-ux-admin-go="overview">Full Admin Panel</button>
+      <button class="ra-b" data-rba="full">Open The Reckoning Books (all features)</button>
+      <button class="ra-b ra-dan" data-rba="signout">Sign out</button></div>`, true);
+  if(s.kind==='ticket'){
+    const t = rbaTickets().find(x=>x.id===s.id); if(!t) return '';
+    const u = rbaUser(t.userId), id = escapeAttr(t.id);
+    return wrap(head(escapeHtml(t.subject||'(no subject)'), `${escapeHtml((u&&u.name)||t.userName||'Unknown')}${u&&u.username?' · @'+escapeHtml(u.username):''} · ${escapeHtml(rbaClock(t.createdAt))}`)
+      + `<div class="ra-card"><div class="ra-msg ra-m0">${escapeHtml(t.message||'')}</div></div>
+      <label class="ra-f"><span>Status</span><select class="ra-in" id="rbaStatus_${id}" data-rba-status="${id}">${['open','in_progress','resolved'].map(v=>`<option value="${v}" ${t.status===v?'selected':''}>${v==='in_progress'?'In progress':v[0].toUpperCase()+v.slice(1)}</option>`).join('')}</select></label>
+      <label class="ra-f"><span>Your reply — the user sees it in their Tickets</span><textarea class="ra-in" rows="4" id="rbaReply_${id}" placeholder="Type your reply">${escapeHtml(t.adminNote||'')}</textarea></label>
+      <div class="ra-acts"><button class="ra-b ra-pri" data-rba="saveReply" data-v="${id}" ${rbaBusy==='reply'?'disabled':''}>${rbaBusy==='reply'?'Sending…':(t.adminNote?'Update reply':'Send reply')}</button></div>`);
+  }
+  if(s.kind==='user'){
+    const u = rbaUser(s.id); if(!u) return wrap(head('Account not found', 'It may have been deleted.'), true);
+    const id = escapeAttr(u.id), self = u.id===currentUser.id, sub = u.subscription && u.subscription.source==='razorpay' ? u.subscription : null;
+    const plan = s.plan || u.plan || 'free', members = (users||[]).filter(x=>x.groupOwnerId===u.id).length;
+    return wrap(`<div class="ra-head"><div class="ra-av ra-big">${escapeHtml(rbaInitials(u.name||u.username))}</div><div class="ra-grow"><h2>${escapeHtml(u.name||u.username||'')}</h2><div class="ra-pills">${rbaRolePill(u)}${rbaPlanPill(u)}${u.blocked?'<span class="ra-pill r">Blocked</span>':''}${u.protected?'<span class="ra-pill">Protected</span>':''}</div></div><button class="ra-ib ra-x" data-rba="closeSheet" aria-label="Close">${RBA_ICON.close}</button></div>
+      <div class="ra-card"><dl class="ra-kv">
+        <dt>Username</dt><dd>@${escapeHtml(u.username||'')}</dd><dt>Email</dt><dd>${escapeHtml(u.email||'—')}</dd>
+        <dt>Phone</dt><dd>${u.mobile?`<a href="tel:${escapeAttr(String(u.mobile).replace(/[^+0-9]/g,''))}">${escapeHtml(u.mobile)}</a>`:'—'}</dd>
+        <dt>Joined</dt><dd>${escapeHtml(u.createdAt?subDate(String(u.createdAt).slice(0,10)):'—')}</dd><dt>Last sign-in</dt><dd>${escapeHtml(u.lastLoginAt?rbaAgo(u.lastLoginAt):'—')}</dd>
+        ${u.role==='support'?`<dt>Group</dt><dd>${escapeHtml(u.groupName||'—')} · ${members}/${escapeHtml(u.groupUserLimit||0)} seats used</dd>`:''}
+        ${u.groupOwnerId?`<dt>In group of</dt><dd>${escapeHtml((rbaUser(u.groupOwnerId)||{}).name||'—')}</dd>`:''}
+        ${sub?`<dt>Subscription</dt><dd>${sub.plan==='yearly'?'Yearly':'Monthly'} · ${escapeHtml(sub.status||'')}${sub.amount?' · '+subMoney(sub.amount):''}</dd>`:''}
+      </dl></div>
+      ${u.role==='admin' ? '' : rbaSec('Plan') + `<div class="ra-card">
+        <label class="ra-f ra-m0"><span>Plan</span><select class="ra-in" id="rbaPlan_${id}" data-rba-plan="${id}">${[['free','Free'],['paid','Paid (Pro)'],['lifetime','Lifetime']].map(([v,l])=>`<option value="${v}" ${plan===v?'selected':''}>${l}</option>`).join('')}</select></label>
+        ${plan==='paid'?`<label class="ra-f"><span>Paid until</span><input class="ra-in" type="date" id="rbaExp_${id}" value="${escapeAttr(u.planExpiry||'')}"></label>`:''}
+        ${plan==='free' && u.role==='support' && (u.plan!=='free' || sub) ? '<div class="ra-hint bad">Setting Free also makes this Support account a normal user.</div>' : ''}
+        <div class="ra-acts"><button class="ra-b ra-pri" data-rba="savePlan" data-v="${id}" ${rbaBusy==='plan'?'disabled':''}>${rbaBusy==='plan'?'Saving…':'Save plan'}</button></div></div>`}
+      ${u.role==='support' ? rbaSec('Group seats') + `<div class="ra-card"><label class="ra-f ra-m0"><span>People this Support admin can add</span><input class="ra-in" inputmode="numeric" id="rbaSeats_${id}" value="${escapeAttr(u.groupUserLimit||0)}"></label><div class="ra-acts"><button class="ra-b" data-rba="saveSeats" data-v="${id}">Save seats</button></div></div>` : ''}
+      ${self ? '<p class="ra-hint ra-pad">This is your own account — change it from the full Admin Panel.</p>' : rbaSec('Access') + `<div class="ra-card">
+        <label class="ra-f ra-m0"><span>Role</span><select class="ra-in" id="rbaRole_${id}">${[['user','User'],['support','Support Admin'],['admin','Administrator']].map(([v,l])=>`<option value="${v}" ${(u.role||'user')===v?'selected':''}>${l}</option>`).join('')}</select></label>
+        <div class="ra-acts"><button class="ra-b" data-rba="askRole" data-v="${id}">Change role</button><button class="ra-b" data-rba="askForce" data-v="${id}">Force sign-out</button></div>
+        <div class="ra-acts"><button class="ra-b ra-dan ${u.blocked?'':'ra-fill'}" data-rba="askBlock" data-v="${id}" ${u.protected&&!u.blocked?'disabled':''}>${u.blocked?'Unblock account':'Block account'}</button></div></div>`}
+      <div class="ra-foot">${rbaPanelBtn('users','Edit details, reset password or delete in the Admin Panel')}</div>`);
+  }
+  return '';
+}
+
+/* ---------- actions: every write goes through index.html's own functions ---------- */
+function rbaConfirm(title, body, ok, fn, danger, back){ rbaSheet = { kind:'confirm', title, body, ok, fn, danger:!!danger, back:back||null }; rbaRepaint(); }
+async function rbaOpenChat(sid){
+  rbaChatSid = sid; rbaRepaint();
+  const tid = diAdminThreadId(sid);
+  await diLoadThread(tid, 'admin', sid);
+  const t = (diAdminThreads||[]).find(x=>x.id===tid);
+  diMarkSeen(tid, (t && t.updatedAt && String(t.updatedAt) > new Date().toISOString()) ? t.updatedAt : new Date().toISOString());
+  rbaRepaint();
+}
+async function rbaSendChat(){
+  const sid = rbaChatSid, el = document.getElementById('rbaChatInput'), text = el ? el.value.trim() : '';
+  if(!sid || !text || rbaChatSending) return;
+  el.value = ''; rbaChatSending = true;
+  const tid = diAdminThreadId(sid), now = new Date().toISOString();
+  try{ await diSendMessage(tid, 'admin', sid, text); }catch(e){}
+  const t = (diAdminThreads||[]).find(x=>x.id===tid);
+  const last = (diMessages[tid]||[]).slice(-1)[0];
+  if(last && last._status==='failed'){ toast('Not sent — check your connection and try again.', {type:'error'}); const i = document.getElementById('rbaChatInput'); if(i && !i.value) i.value = text; }
+  else if(t) Object.assign(t, { updatedAt: now, lastSenderId: currentUser.id, lastSenderName: currentUser.name, lastMessageText: text });
+  rbaChatSending = false; rbaRepaint();
+}
+const RBA_ACT = {
+  tab(v){ rbaTab = v; rbaSheet = null; rbaRepaint(); window.scrollTo(0,0); if(v==='pay'){ try{ subAdminMarkSeen(subPendingRequests().map(t=>t.id)); }catch(e){} } },
+  refresh(){ rbaLoad(true); },
+  menu(){ rbaSheet = { kind:'menu' }; rbaRepaint(); },
+  full(){ rbaSheet = null; rbaFull = true; renderGateway(); },
+  async 'signout-now'(){ await performFullLogout(); },
+  signout(){ rbaConfirm('Sign out?', 'You will need your username and password to sign in again.', 'Sign out', async ()=>{ rbaSheet = null; await performFullLogout(); }); },
+  moreAudit(){ rbaAuditShown += 60; rbaRepaint(); },
+  auditFilter(v){ rbaAuditFilter = v; rbaRepaint(); },
+  userFilter(v){ rbaUserFilter = v; rbaTab = 'users'; rbaRepaint(); window.scrollTo(0,0); },
+  payView(v){ rbaPayView = v; rbaRepaint(); },
+  supView(v){ rbaSupView = v; rbaRepaint(); },
+  ticketFilter(v){ rbaTicketFilter = v; rbaRepaint(); },
+  user(v){ rbaSheet = { kind:'user', id:v }; rbaRepaint(); },
+  ticket(v){ rbaSheet = { kind:'ticket', id:v }; rbaRepaint(); },
+  chat(v){ rbaOpenChat(v); },
+  closeChat(){ rbaChatSid = null; rbaRepaint(); },
+  sendChat(){ rbaSendChat(); },
+  closeSheet(){ rbaSheet = rbaSheet && rbaSheet.back || null; rbaRepaint(); },
+  scrim(v, e){ if(e.target.classList.contains('ra-scrim')){ rbaSheet = rbaSheet && rbaSheet.back || null; rbaRepaint(); } },
+  async confirmOk(){ const s = rbaSheet; if(!s || !s.fn) return; rbaBusy = 'confirm'; rbaRepaint(); try{ await s.fn(); }catch(e){} rbaBusy = ''; if(rbaSheet===s) rbaSheet = s.back || null; rbaRepaint(); },
+  copy(v){ try{ navigator.clipboard.writeText(v).then(()=>toast('Payment ID copied'), ()=>toast(v)); }catch(e){ toast(v); } },
+  askApprove(v){
+    const t = subRequestsAll().find(x=>x.id===v); if(!t) return; const u = rbaUser(t.userId);
+    const r = Math.round(Number(rbaVal('rbaRecv_'+v))), key = subPlanForAmount(r), note = rbaVal('rbaNote_'+v);
+    if(!(r>0)){ toast('Type the amount Razorpay shows for this Payment ID first.', {type:'error'}); document.getElementById('rbaRecv_'+v)?.focus(); return; }
+    if(!key){ toast(`${subMoney(r)} doesn’t match a plan price (Monthly ₹${subSettings.plans.monthly.amount}, Yearly ₹${subSettings.plans.yearly.amount}). Check Razorpay, or reject this request.`, {type:'error'}); return; }
+    rbaConfirm('Approve this payment?', `${(u&&u.name)||t.userName||'This user'} gets Pro ${subSettings.plans[key].label} for ${subMoney(r)} received (${t.paymentId}).${u && u.role==='user' ? ' They also become a Support administrator.' : ''}`, 'Approve', ()=>subApproveRequest(v, note, r));
+  },
+  askReject(v){ const note = rbaVal('rbaNote_'+v); rbaConfirm('Reject this payment?', `The user sees ${note.trim() ? 'your note' : 'the standard “we could not find this payment” message'} and can send the Payment ID again.`, 'Reject', ()=>subRejectRequest(v, note), true); },
+  async savePlan(v){
+    const u = rbaUser(v); if(!u) return;
+    const plan = rbaVal('rbaPlan_'+v) || 'free', planExpiry = plan==='paid' ? (rbaVal('rbaExp_'+v) || null) : null;
+    if(plan==='paid' && !planExpiry){ toast('Pick the date the Paid plan ends.', {type:'error'}); return; }
+    rbaBusy = 'plan'; rbaRepaint();
+    try{ const { demote } = await adminSaveUserPlan(u, plan, planExpiry); rbaSheet = { kind:'user', id:v }; toast(demote ? `Plan set to Free — ${u.name||'this account'} is now a normal user` : 'Plan updated', {type:'success'}); }
+    catch(err){ toast('Could not save the plan — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); }
+    rbaBusy = ''; rbaRepaint();
+  },
+  async saveSeats(v){
+    const u = rbaUser(v); if(!u) return; const n = Math.max(0, Math.min(500, Number(rbaVal('rbaSeats_'+v)) || 0));
+    try{ await adminSetGroupLimit(u, n); toast('Group limit saved', {type:'success'}); }catch(err){ toast('Could not save the group limit — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); }
+    rbaRepaint();
+  },
+  askRole(v){
+    const u = rbaUser(v); if(!u) return; const next = rbaVal('rbaRole_'+v) || 'user';
+    if(next===(u.role||'user')){ toast('Pick a different role first.'); return; }
+    const roleName = next==='admin' ? 'full Administrator' : (next==='support' ? 'Support Admin' : 'regular User');
+    rbaConfirm(`Set ${u.name} to ${roleName}?`, next==='admin' ? 'An Administrator can see and change everything, including every user.' : `@${u.username} will be a ${roleName}.`, 'Change role',
+      async ()=>{ try{ await adminSetUserRole(u, next); toast(`${u.name} is now a ${roleName}`, {type:'success'}); }catch(err){ toast('Could not update that account — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); } }, next==='admin', { kind:'user', id:v });
+  },
+  askForce(v){
+    const u = rbaUser(v); if(!u) return;
+    requireStepUp(`Force ${u.name} (@${u.username}) to sign out`, async ()=>{
+      try{ await adminForceLogoutUser(u); toast(`${u.name} will be signed out (within 30s of their next check)`, {type:'success'}); }
+      catch(err){ toast('Could not force logout — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); }
+      rbaRepaint();
+    });
+  },
+  askBlock(v){
+    const u = rbaUser(v); if(!u) return; const blocking = !u.blocked;
+    rbaConfirm(`${blocking?'Block':'Unblock'} ${u.name}?`, blocking ? 'They cannot sign in until you unblock them. Their books are kept.' : 'They can sign in again.', blocking?'Block':'Unblock',
+      async ()=>{ try{ await adminSetUserBlocked(v, blocking, 'RB Admin phone app'); toast(blocking ? 'Account blocked' : 'Account unblocked', {type:'success'}); }catch(err){ toast('Could not update that account — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); } }, blocking, { kind:'user', id:v });
+  },
+  async saveReply(v){
+    const t = rbaTickets().find(x=>x.id===v); if(!t) return; const note = rbaVal('rbaReply_'+v).trim();
+    if(!note){ toast('Type a reply first.', {type:'error'}); return; }
+    rbaBusy = 'reply'; rbaRepaint();
+    try{ await adminSaveTicketNote(t, note); toast('Reply sent — the user will see it in their Tickets', {type:'success'}); }catch(err){ toast('Could not save that reply — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); }
+    rbaBusy = ''; rbaRepaint();
+  },
+};
+if(RBA_MODE){
+  document.addEventListener('click', e=>{
+    const el = e.target.closest && e.target.closest('[data-rba]'); if(!el || !el.closest('.rba, #rbaBackPill')) return;
+    const fn = RBA_ACT[el.dataset.rba]; if(!fn) return;
+    if(el.dataset.rba==='scrim' && el!==e.target) return;
+    e.preventDefault(); fn(el.dataset.v, e);
+  });
+  // "Open in Admin Panel" links use the app's own [data-ux-admin-go] handler (capture phase) — just close any RB Admin panel first.
+  document.addEventListener('click', e=>{ if(e.target && e.target.closest && e.target.closest('.rba [data-ux-admin-go]')) rbaSheet = null; }, true);
+  document.addEventListener('keydown', e=>{
+    if(!e.target || !e.target.closest || !e.target.closest('.rba')) return;
+    if(e.key==='Enter' && e.target.matches('[role="button"][data-rba]')){ e.preventDefault(); e.target.click(); }
+    if(e.key==='Enter' && !e.shiftKey && e.target.id==='rbaChatInput'){ e.preventDefault(); rbaSendChat(); }
+  });
+  document.addEventListener('input', e=>{
+    const el = e.target; if(!el || !el.closest || !el.closest('.rba')) return;
+    if(el.id==='rbaUserQ'){ rbaUserQ = el.value; rbaRepaint(); return; }
+    if(el.dataset.rbaRecv){ const h = rbaPayHint(el.dataset.rbaRecv), n = document.getElementById('rbaHint_'+el.dataset.rbaRecv); if(n){ n.textContent = h.text; n.className = 'ra-hint ' + h.cls; } }
+  });
+  document.addEventListener('change', async e=>{
+    const el = e.target; if(!el || !el.closest || !el.closest('.rba')) return;
+    if(el.dataset.rbaPlan){ rbaSheet = { ...(rbaSheet||{ kind:'user', id:el.dataset.rbaPlan }), plan: el.value }; rbaRepaint(); }
+    if(el.dataset.rbaStatus){
+      const t = rbaTickets().find(x=>x.id===el.dataset.rbaStatus); if(!t) return;
+      try{ await adminSetTicketStatus(t, el.value); toast('Ticket updated', {type:'success'}); }catch(err){ toast('Could not update that ticket — ' + (err && (err.code || err.message) || 'unknown error'), {type:'error'}); }
+      rbaRepaint();
+    }
+  });
+  document.addEventListener('scroll', e=>{ const m = e.target; if(m && m.id==='rbaMsgs') m.dataset.stick = (m.scrollHeight - m.scrollTop - m.clientHeight < 40) ? '1' : '0'; }, true);
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && rbaOn() && Date.now()-rbaLoadedAt > 20000) rbaLoad(true); });
+  // The rest of the app draws the same way it always has — RB Admin only takes over the company-list screen.
+  const rbaOrigRenderGateway = renderGateway;
+  renderGateway = function(){
+    if(rbaOn()) return rbKeepTyped(()=>rbaPaint());
+    const r = rbaOrigRenderGateway.apply(this, arguments);
+    if(rbaFull && currentUser && screen==='gateway' && !document.getElementById('rbaBackPill')){
+      const b = document.createElement('button'); b.id = 'rbaBackPill'; b.type = 'button'; b.className = 'rba-backpill'; b.textContent = '📱 Back to RB Admin';
+      b.addEventListener('click', ()=>{ rbaFull = false; modal = null; b.remove(); renderGateway(); });
+      rbaEnsureStyle(); document.body.appendChild(b);
+    }
+    return r;
+  };
+  const rbaOrigRenderLanding = renderLanding;
+  renderLanding = function(){ if(!currentUser){ screen = 'login'; authMode = 'login'; return renderLogin(); } return rbaOrigRenderLanding.apply(this, arguments); };
+  const rbaOrigRenderLogin = renderLogin;
+  renderLogin = function(){
+    rbaFull = false; rbaFor = ''; document.getElementById('rbaBackPill')?.remove();
+    const r = rbaOrigRenderLogin.apply(this, arguments);
+    rbaEnsureStyle();
+    if(!document.getElementById('rbaLoginBar')){ const bar = document.createElement('div'); bar.id = 'rbaLoginBar'; bar.className = 'rba-loginbar'; bar.innerHTML = '<b>RB Admin</b><span>Sign in with the Administrator account</span>'; document.getElementById('app')?.prepend(bar); }
+    return r;
+  };
+  const rbaOrigSubAdminAlert = subAdminAlert;
+  subAdminAlert = function(total, fresh){
+    if(!rbaFull){
+      const t = (fresh||[])[0];
+      toast((fresh||[]).length===1 ? `New Pro payment from ${(t && (t.userName||t.username)) || 'a user'} — waiting for you` : `${(fresh||[]).length} new Pro payments waiting for approval`);
+      try{ navigator.vibrate && navigator.vibrate([60,60,60]); }catch(e){}
+      try{ subAdminMarkSeen((fresh||[]).map(x=>x.id)); }catch(e){}
+      return;
+    }
+    return rbaOrigSubAdminAlert.apply(this, arguments);
+  };
+}
+// Android back button (the RB Admin app calls this first): close what is open; true when something closed.
+window.rbBack = function(){
+  if(!RBA_MODE) return false;
+  if(modal){ modal = null; try{ stepUpPending = null; }catch(e){} renderGateway(); return true; }
+  if(rbaSheet){ rbaSheet = rbaSheet.back || null; rbaRepaint(); return true; }
+  if(rbaChatSid){ rbaChatSid = null; rbaRepaint(); return true; }
+  if(rbaFull && screen==='gateway'){ rbaFull = false; document.getElementById('rbaBackPill')?.remove(); renderGateway(); return true; }
+  if(rbaOn() && rbaTab!=='home'){ rbaTab = 'home'; rbaRepaint(); return true; }
+  return false;
+};
+function rbaEnsureStyle(){
+  if(document.getElementById('rbaStyle')) return;
+  const s = document.createElement('style'); s.id = 'rbaStyle'; s.textContent = RBA_CSS; document.head.appendChild(s);
+}
+const RBA_CSS = `
+.rba{--bg:#F2F5F1;--sf:#FFFFFF;--sf2:#F7F9F6;--ink:#13211A;--mu:#5E6F65;--ln:#E0E7E1;--brand:#10231A;--bink:#E9F3EC;--gold:#F7B120;--gr:#2E9B47;--grbg:#E4F4E7;--rd:#C8423B;--rdbg:#FBE9E7;--am:#B97800;--ambg:#FFF3D6;--bl:#2F6FB3;--blbg:#E6EFFA;--sh:0 1px 2px rgba(16,35,26,.06),0 6px 18px rgba(16,35,26,.06);
+  min-height:100vh;background:var(--bg);color:var(--ink);font:15px/1.45 Roboto,"Segoe UI",system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:100%}
+:root[data-theme="dark"] .rba{--bg:#0B1612;--sf:#13231C;--sf2:#182B22;--ink:#E7F0EA;--mu:#93A79B;--ln:#23392E;--brand:#0E1E17;--gr:#5CC774;--grbg:#173A23;--rd:#F0837B;--rdbg:#3A1A18;--am:#F2B64A;--ambg:#3A2C10;--bl:#86B6EA;--blbg:#16283C;--sh:0 1px 2px rgba(0,0,0,.3)}
+.rba *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+.rba button,.rba input,.rba select,.rba textarea{font:inherit;color:inherit;letter-spacing:normal;text-transform:none}
+.rba button{cursor:pointer}
+.rba h1,.rba h2{font-family:inherit;letter-spacing:normal}
+.rba .ra-top{position:sticky;top:0;z-index:5;background:var(--brand);color:var(--bink);padding:calc(10px + env(safe-area-inset-top)) 10px 12px 18px;display:flex;align-items:center;gap:6px}
+.rba .ra-top h1{margin:0;font-size:19px;font-weight:700;flex:1;min-width:0;color:var(--bink)}
+.rba .ra-top small{display:block;font-size:12px;font-weight:400;color:#A9C2B2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rba .ra-ib{width:42px;height:42px;border-radius:12px;border:0;background:transparent;color:inherit;display:inline-flex;align-items:center;justify-content:center;padding:0;flex-shrink:0}
+.rba .ra-ib:active{background:rgba(255,255,255,.1)}
+.rba .ra-ib svg{width:22px;height:22px}
+.rba .is-spin svg{animation:raSp 1s linear infinite}@keyframes raSp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.rba .is-spin svg{animation:none}}
+.rba .ra-main{padding:14px 14px calc(96px + env(safe-area-inset-bottom));max-width:720px;margin:0 auto}
+.rba .ra-nav{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--sf);border-top:1px solid var(--ln);display:grid;grid-template-columns:repeat(4,1fr);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+.rba .ra-nav button{border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;font-size:11.5px;font-weight:600;color:var(--mu);position:relative}
+.rba .ra-nav svg{width:24px;height:24px}
+.rba .ra-nav i{display:flex;align-items:center;justify-content:center;width:56px;height:30px;border-radius:99px;font-style:normal}
+.rba .ra-nav .is-on{color:var(--ink)}.rba .ra-nav .is-on i{background:var(--grbg)}
+.rba .ra-badge{position:absolute;top:2px;left:calc(50% + 6px);min-width:19px;height:19px;border-radius:99px;background:var(--rd);color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px;font-style:normal;font-variant-numeric:tabular-nums}
+.rba .ra-sec{margin:22px 4px 10px;font-size:12.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rba .ra-link{border:0;background:none;color:var(--gr);font-weight:700;font-size:13px;padding:6px 0;letter-spacing:0;text-transform:none}
+.rba .ra-foot{text-align:center;margin:8px 0}
+.rba .ra-card{background:var(--sf);border-radius:16px;box-shadow:var(--sh);padding:14px 16px;margin-bottom:10px;border:0}
+.rba .ra-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rba .ra-tile{background:var(--sf);border-radius:16px;box-shadow:var(--sh);padding:14px;border:0;text-align:left;display:flex;flex-direction:column;gap:2px;min-height:96px;color:var(--ink)}
+.rba .ra-tile b{font-size:28px;line-height:1.1;font-variant-numeric:tabular-nums}
+.rba .ra-tile span{font-size:13px;color:var(--mu)}
+.rba .ra-tile.is-hot{background:var(--ambg)}.rba .ra-tile.is-hot b{color:var(--am)}
+.rba .ra-money{display:flex;gap:18px}.rba .ra-money div{flex:1}
+.rba .ra-money b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.rba .ra-money span{font-size:12.5px;color:var(--mu)}
+.rba .ra-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--ln)}
+.rba .ra-row:first-child{border-top:0;padding-top:2px}.rba .ra-row:last-child{padding-bottom:2px}
+.rba .ra-top-al{align-items:flex-start}
+.rba .ra-grow{flex:1;min-width:0}
+.rba .ra-right{text-align:right;flex-shrink:0}
+.rba .ra-t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rba .ra-s{font-size:13px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rba .ra-wrap{white-space:normal}.rba .ra-n{font-weight:400}.rba .ra-m{color:var(--mu)}.rba .ra-strong{color:var(--ink);font-weight:600}
+.rba .ra-av{width:40px;height:40px;border-radius:50%;background:var(--sf2);border:1px solid var(--ln);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;flex-shrink:0;color:var(--mu)}
+.rba .ra-av.ra-big{width:52px;height:52px;font-size:18px}
+.rba .ra-pill{display:inline-flex;align-items:center;font-size:11.5px;font-weight:700;border-radius:99px;padding:2px 9px;background:var(--sf2);color:var(--mu);white-space:nowrap}
+.rba .ra-pill.g{background:var(--grbg);color:var(--gr)}.rba .ra-pill.r{background:var(--rdbg);color:var(--rd)}.rba .ra-pill.a{background:var(--ambg);color:var(--am)}.rba .ra-pill.b{background:var(--blbg);color:var(--bl)}
+.rba .ra-pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.rba .ra-end{justify-content:flex-end}
+.rba .ra-new{display:inline-block;margin-top:4px;background:var(--rd);color:#fff;font-size:11px;font-weight:700;border-radius:99px;padding:1px 8px}
+.rba .ra-chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;margin:0 -2px;scrollbar-width:none}
+.rba .ra-chips::-webkit-scrollbar{display:none}
+.rba .ra-chip{flex-shrink:0;height:36px;padding:0 14px;border-radius:99px;border:1px solid var(--ln);background:var(--sf);font-size:13.5px;font-weight:600;color:var(--mu)}
+.rba .ra-chip.is-on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.rba .ra-seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--sf2);border:1px solid var(--ln);border-radius:14px;padding:4px;margin-bottom:12px}
+.rba .ra-seg button{height:38px;border:0;border-radius:10px;background:transparent;font-weight:600;font-size:14px;color:var(--mu)}
+.rba .ra-seg .is-on{background:var(--sf);color:var(--ink);box-shadow:var(--sh)}
+.rba .ra-search{width:100%;height:48px;border-radius:14px;border:1px solid var(--ln);background:var(--sf);padding:0 16px;font-size:16px;outline:none;margin-bottom:10px;color:var(--ink)}
+.rba .ra-search:focus,.rba .ra-in:focus{border-color:var(--gr)}
+.rba .ra-empty{text-align:center;color:var(--mu);padding:34px 20px;font-size:14px}
+.rba .ra-empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+.rba .ra-kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:14px;margin:4px 0 2px}
+.rba .ra-kv dt{color:var(--mu)}.rba .ra-kv dd{margin:0;text-align:right;word-break:break-word}.rba .ra-kv a{color:inherit}
+.rba .ra-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:12px}.rba .ra-mb0{margin-bottom:0}
+.rba .ra-payid{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--sf2);border:1px dashed var(--ln);border-radius:12px;padding:8px 8px 8px 12px;margin:10px 0}
+.rba .ra-payid code{flex:1 1 100%;font:600 14px/1.3 ui-monospace,Menlo,monospace;word-break:break-all;background:none;color:var(--ink);padding:0}
+.rba .ra-sb{height:34px;padding:0 12px;border-radius:10px;border:1px solid var(--ln);background:var(--sf);font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;text-decoration:none;color:var(--ink)}
+.rba .ra-sb svg{width:15px;height:15px}
+.rba .ra-f{display:block;margin-top:12px}.rba .ra-m0{margin-top:0}
+.rba .ra-f>span{display:block;font-size:12.5px;font-weight:600;color:var(--mu);margin-bottom:6px;letter-spacing:0;text-transform:none}
+.rba .ra-in{width:100%;min-height:48px;border-radius:12px;border:1px solid var(--ln);background:var(--sf2);padding:10px 14px;font-size:16px;outline:none;color:var(--ink);box-shadow:none}
+.rba textarea.ra-in{min-height:84px;resize:vertical}
+.rba .ra-hint{font-size:13px;margin-top:6px;color:var(--mu)}.rba .ra-pad{margin:0 4px 12px}
+.rba .ra-hint.ok{color:var(--gr);font-weight:600}.rba .ra-hint.bad{color:var(--rd);font-weight:600}
+.rba .ra-acts{display:flex;gap:8px;margin-top:14px}.rba .ra-acts>*{flex:1}.rba .ra-col{flex-direction:column}
+.rba .ra-b{height:48px;border-radius:12px;border:1px solid var(--ln);background:var(--sf);font-weight:700;font-size:15px;color:var(--ink);padding:0 14px}
+.rba .ra-b.ra-pri{background:var(--gr);border-color:var(--gr);color:#fff}
+.rba .ra-b.ra-dan{color:var(--rd)}.rba .ra-b.ra-dan.ra-fill{background:var(--rd);border-color:var(--rd);color:#fff}
+.rba .ra-b:disabled{opacity:.5}
+.rba .ra-when{font-size:12.5px;color:var(--mu)}
+.rba .ra-msg{font-size:14px;white-space:pre-wrap;word-break:break-word;margin-top:8px}
+.rba .ra-clamp3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.rba .ra-clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rba .ra-reply{margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--grbg);font-size:13.5px;white-space:pre-wrap}
+.rba .ra-dot{width:10px;height:10px;border-radius:50%;margin-top:6px;flex-shrink:0;background:var(--ln)}
+.rba .ra-dot.g{background:var(--gr)}.rba .ra-dot.r{background:var(--rd)}.rba .ra-dot.a{background:var(--gold)}.rba .ra-dot.b{background:var(--bl)}
+.rba .ra-sw{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--ln)}.rba .ra-sw:first-child{border-top:0;padding-top:2px}.rba .ra-sw:last-child{padding-bottom:2px}
+.rba .ra-sw small{display:block;color:var(--mu);font-size:12.5px}
+.rba .ra-scrim{position:fixed;inset:0;z-index:20;background:rgba(5,14,10,.5);display:flex;align-items:flex-end;justify-content:center}
+.rba .ra-sheet{background:var(--bg);width:100%;max-width:720px;max-height:92vh;overflow:auto;border-radius:22px 22px 0 0;padding:8px 16px calc(20px + env(safe-area-inset-bottom))}
+.rba .ra-sheet.is-small{background:var(--sf)}
+.rba .ra-grab{width:40px;height:4px;border-radius:99px;background:var(--ln);margin:4px auto 10px}
+.rba .ra-sheet h2{margin:2px 0;font-size:20px;color:var(--ink)}
+.rba .ra-lead{color:var(--mu);margin:0 0 6px;font-size:14px}
+.rba .ra-x{color:var(--mu);margin:-6px -8px 0 0}
+.rba .ra-chat{position:fixed;inset:0;z-index:15;background:var(--bg);display:flex;flex-direction:column}
+.rba .ra-msgs{flex:1;overflow-y:auto;padding:14px 12px}
+.rba .ra-bub{max-width:82%;margin:6px 0;padding:9px 12px;border-radius:16px;background:var(--sf);box-shadow:var(--sh);font-size:14.5px;white-space:pre-wrap;word-break:break-word}
+.rba .ra-bub.me{margin-left:auto;background:var(--gr);color:#fff;border-bottom-right-radius:6px}.rba .ra-bub.them{border-bottom-left-radius:6px}
+.rba .ra-bub small{display:block;font-size:11.5px;opacity:.75;margin-top:4px}
+.rba .ra-who{font-size:12px;font-weight:700;opacity:.8;margin-bottom:2px}
+.rba .ra-bub img{max-width:100%;border-radius:10px;margin-top:6px;display:block}
+.rba .ra-att{display:inline-block;margin-top:6px;font-size:12.5px;padding:3px 8px;border-radius:8px;background:rgba(0,0,0,.08)}
+.rba .ra-day{text-align:center;font-size:12px;color:var(--mu);margin:14px 0 6px}
+.rba .ra-compose{display:flex;gap:8px;align-items:flex-end;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:var(--sf);border-top:1px solid var(--ln)}
+.rba .ra-compose textarea{flex:1;min-height:46px;max-height:140px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);padding:11px 14px;font-size:16px;outline:none;resize:none;color:var(--ink)}
+.rba .ra-send{width:48px;height:48px;border-radius:50%;border:0;background:var(--gr);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;padding:0}
+.rba .ra-send:disabled{opacity:.5}
+.rba .ra-solo{min-height:100vh;display:flex;flex-direction:column;justify-content:center;padding:32px 22px;background:var(--brand);color:var(--bink);max-width:none}
+.rba .ra-solo h1{font-size:24px;margin:0 0 8px;color:var(--bink)}.rba .ra-solo p{color:#A9C2B2;margin:0 0 18px}
+.rba .ra-mark{width:72px;height:72px;border-radius:20px;background:#10231A;border:1px solid #2A4536;display:flex;flex-direction:column;align-items:center;justify-content:center;margin-bottom:20px}
+.rba .ra-mark b{font-size:26px;line-height:1;background:linear-gradient(135deg,#F7B120,#3DB240);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}
+.rba .ra-mark span{margin-top:5px;font-size:8.5px;font-weight:800;letter-spacing:.08em;background:#F7B120;color:#10231A;border-radius:99px;padding:1px 6px}
+.rba button:focus-visible,.rba input:focus-visible,.rba select:focus-visible,.rba textarea:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+body:has(.rba .ra-nav) #toastHost{bottom:calc(84px + env(safe-area-inset-bottom)) !important}
+.rba-loginbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:10px;justify-content:center;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;background:#10231A;color:#E9F3EC;font:13px/1.3 Roboto,system-ui,sans-serif}
+.rba-loginbar b{background:#F7B120;color:#10231A;border-radius:99px;padding:2px 9px;font-size:12px}
+.rba-backpill{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:9999;border:0;border-radius:99px;background:#10231A;color:#E9F3EC;font:700 14px/1 Roboto,system-ui,sans-serif;padding:14px 20px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+`;
+
 (async function init(){
   try{ const n = await window.storage.get('lastUsername'); lastUsername = n ? n.value : ''; }catch(e){ lastUsername = ''; }
   authMode = 'login';
