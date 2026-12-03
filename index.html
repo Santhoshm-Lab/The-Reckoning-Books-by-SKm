@@ -12868,6 +12868,7 @@ function diRerender(){
   let s0 = null, s1 = null; try{ if(fid){ s0 = a.selectionStart; s1 = a.selectionEnd; } }catch(e){}
   rbKeepTyped(()=>{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); }, '#diPanelEl');
   if(fid){ const n = document.getElementById(fid); if(n && n!==document.activeElement){ try{ n.focus({preventScroll:true}); if(s0!=null) n.setSelectionRange(s0, s1); }catch(e){} } }
+  try{ diLiveSync(); }catch(e){}
 }
 async function diLoadThread(threadId, threadType, groupOwnerId){
   if(!threadId) return;
@@ -12963,6 +12964,7 @@ async function diSendMessage(threadId, threadType, groupOwnerId, text, attachmen
       lastMentions: Array.isArray(ex.mentions) ? ex.mentions.slice(0,20) : [],
     };
     // Only the side that knows these values writes them (an Admin's reply never overwrites them).
+    threadUpdate.typing = { [currentUser.id]: firebase.firestore.FieldValue.delete() }; diTypingSentAt[threadId] = 0;
     if(currentUser.role==='support'){
       threadUpdate.supportName = senderName;
       threadUpdate.groupName = currentUser.groupName || '';
@@ -13085,21 +13087,24 @@ async function diLoadReceipts(threadId, groupOwnerId){
       .where('groupOwnerId','==',groupOwnerId)
       .where('threadId','==',threadId)
       .get();
-    const byMsg = {}, cursors = [];
-    snap.forEach(doc=>{
-      const r = doc.data();
-      if(r.cursor){ cursors.push(r); return; }
-      if(!r.messageId) return;
-      (byMsg[r.messageId] = byMsg[r.messageId] || []).push({ uid:r.uid, name:r.name, seenAt:r.seenAt });
-    });
-    Object.keys(byMsg).forEach(mid=>{
-      const byUid = new Map();
-      byMsg[mid].forEach(r=>{ if(!byUid.has(r.uid)) byUid.set(r.uid, r); });
-      byMsg[mid] = [...byUid.values()].sort((a,b)=> (a.seenAt||'').localeCompare(b.seenAt||''));
-    });
-    diReceipts[threadId] = byMsg;
-    if(typeof dxCursorAdd==='function'){ dxCursors[threadId] = {}; cursors.forEach(c=>dxCursorAdd(threadId, c)); }
+    diApplyReceipts(threadId, snap.docs.map(d=>d.data()));
   }catch(e){ /* best-effort -- the "Seen by" line just stays empty/stale if this fails */ }
+}
+function diApplyReceipts(threadId, list){
+  const byMsg = {}, cursors = [];
+  (list||[]).forEach(r=>{
+    if(!r) return;
+    if(r.cursor){ cursors.push(r); return; }
+    if(!r.messageId) return;
+    (byMsg[r.messageId] = byMsg[r.messageId] || []).push({ uid:r.uid, name:r.name, seenAt:r.seenAt });
+  });
+  Object.keys(byMsg).forEach(mid=>{
+    const byUid = new Map();
+    byMsg[mid].forEach(r=>{ if(!byUid.has(r.uid)) byUid.set(r.uid, r); });
+    byMsg[mid] = [...byUid.values()].sort((a,b)=> (a.seenAt||'').localeCompare(b.seenAt||''));
+  });
+  diReceipts[threadId] = byMsg;
+  if(typeof dxCursorAdd==='function'){ dxCursors[threadId] = {}; cursors.forEach(c=>dxCursorAdd(threadId, c)); }
 }
 // Records that currentUser has now seen one broadcast message -- called automatically by
 // diLoadThread() for every announcement it loads into a group thread. Never for the sender's own
@@ -13267,17 +13272,18 @@ function diReactToThreadDoc(id, t, primed){
   if(!t) return;
   if(t.lastEventAt && t.lastEventAt!==diLastKnownEventAt[id]){
     const fromOther = t.lastEventBy && t.lastEventBy!==currentUser.id;
-    if(primed && fromOther && diOpen){ const p = (typeof dxActiveParts==='function' ? dxActiveParts() : diOpenThreadParts()); if(p && p.threadId===id) diLoadThread(p.threadId, p.threadType, p.groupOwnerId); }
+    if(primed && fromOther && diOpen){ const p = (typeof dxActiveParts==='function' ? dxActiveParts() : diOpenThreadParts()); if(p && p.threadId===id && diLiveTid!==id) diLoadThread(p.threadId, p.threadType, p.groupOwnerId); }
     diLastKnownEventAt[id] = t.lastEventAt;
   }
   const fromOthers = t.lastSenderId && t.lastSenderId!==currentUser.id;
   const isNewUpdate = t.updatedAt && t.updatedAt!==diLastKnownUpdatedAt[id];
   if(primed && fromOthers && isNewUpdate){
-    const open = diOpenThreadParts();
+    const open = diLiveParts();
     if(open && open.threadId===id){
-      // The panel is already looking at this thread -- pull the new message in live instead of
-      // popping an alert over it.
-      diLoadThread(open.threadId, open.threadType, open.groupOwnerId).then(()=> diMarkSeen(id));
+      // The panel is already looking at this thread -- its live listener has the new message already;
+      // otherwise pull it in instead of popping an alert over it.
+      if(diLiveTid===id) diLiveMarkSeen(open);
+      else diLoadThread(open.threadId, open.threadType, open.groupOwnerId).then(()=> diMarkSeen(id));
     } else {
       diNotifyNewMessage(t);
       if(currentUser.role==='admin' && diOpen && !diActiveAdminThreadId) diLoadAdminThreads();
@@ -13290,36 +13296,174 @@ function diReactToThreadDoc(id, t, primed){
 // messages all react the moment something actually changes -- replaces the old 30s setInterval poll
 // (the old diPollHandle setInterval). Still touches only those small summary
 // docs, same cost profile as the poll it replaces, just event-driven instead of timed.
+/* ===================== Data Interchange — live like a messenger (Dec 2026) =====================
+   1. The conversation on screen (chat panel, or the RB Admin phone chat) listens to its own messages and
+      read receipts, so a message appears the instant it is sent — nobody reloads anything.
+   2. The conversation list / unread badge listens with one query per account (a missing thread no longer
+      kills the listener, and a dropped connection re-attaches by itself).
+   3. "Meena is typing…" while the other person writes. */
+let diThreadDocs = {};            // threadId -> latest summary doc seen by the live listeners
+let diPollRetry = null;           // re-attach timer after a listener error
+let diLiveKey = '', diLiveTid = '', diLiveUnsubs = [], diLiveRetry = null, diLiveSeenUpTo = {};
+let diTypingSentAt = {}, diTypingSeen = {}, diTypingSig = '', diTypingTimer = null;
+function diLiveParts(){
+  if(!currentUser) return null;
+  try{ if(typeof rbaOn==='function' && rbaOn() && rbaChatSid) return { threadId: diAdminThreadId(rbaChatSid), threadType:'admin', groupOwnerId: rbaChatSid }; }catch(e){}
+  if(!diOpen) return null;
+  const p = typeof dxActiveParts==='function' ? dxActiveParts() : diOpenThreadParts();
+  return p && p.threadId && p.groupOwnerId ? p : null;
+}
+function diLiveStop(){
+  diLiveUnsubs.forEach(u=>{ try{ u(); }catch(e){} }); diLiveUnsubs = []; diLiveKey = ''; diLiveTid = '';
+  clearTimeout(diLiveRetry); diLiveRetry = null;
+}
+function diLiveSync(){
+  if(!currentUser){ if(diLiveKey) diLiveStop(); return; }
+  const p = diLiveParts(), key = p ? p.threadId + '|' + p.threadType + '|' + p.groupOwnerId : '';
+  if(key===diLiveKey) return;
+  diLiveStop();
+  if(!p) return;
+  diLiveKey = key; diLiveTid = p.threadId;
+  const tid = p.threadId, me = currentUser.id;
+  const again = ()=>{ if(diLiveKey!==key) return; diLiveStop(); diLiveRetry = setTimeout(diLiveSync, 8000); };
+  // the messages themselves
+  diLiveUnsubs.push(db.collection('interchangeMessages').where('groupOwnerId','==',p.groupOwnerId).where('threadType','==',p.threadType).onSnapshot(snap=>{
+    if(diLiveKey!==key || !currentUser || currentUser.id!==me) return;
+    const rows = []; snap.forEach(d=>rows.push({ id:d.id, ...d.data() }));
+    rows.sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+    const old = diMessages[tid] || [];
+    const pend = old.filter(r=>r._status && !rows.some(x=>x.senderId===r.senderId && x.createdAt===r.createdAt && (x.text||'')===(r.text||'')));
+    const sig = o => o.map(r=>r.id + (r._status||'')).join(',');
+    if(old.length && sig(old)===sig(rows.concat(pend))) return;
+    diMessages[tid] = rows.concat(pend);
+    if(typeof dxViewCache!=='undefined') delete dxViewCache[tid];
+    if(diSearchOpen && diSearchQuery) diRecomputeSearchMatches(rows);
+    diLiveMarkSeen(p);
+    if(p.threadType==='group') rows.filter(m=>m.broadcast && m.senderId!==me).forEach(m=>{ try{ diMarkBroadcastSeen(m, tid, p.threadType, p.groupOwnerId); }catch(e){} });
+    diRerender();
+    const el = document.getElementById('diMessagesEl');
+    if(el && (typeof dxStickBottom==='undefined' || dxStickBottom)) el.scrollTop = el.scrollHeight;
+  }, again));
+  // read receipts ("✓✓ Seen by …") arrive live too
+  diLiveUnsubs.push(db.collection('interchangeReceipts').where('groupOwnerId','==',p.groupOwnerId).where('threadId','==',tid).onSnapshot(snap=>{
+    if(diLiveKey!==key) return;
+    const before = JSON.stringify([diReceipts[tid]||{}, (typeof dxCursors!=='undefined' && dxCursors[tid]) || {}]);
+    diApplyReceipts(tid, snap.docs.map(d=>d.data()));
+    if(JSON.stringify([diReceipts[tid]||{}, (typeof dxCursors!=='undefined' && dxCursors[tid]) || {}])!==before) diRerender();
+  }, ()=>{}));
+}
+// While a conversation is on screen, everything in it counts as read (and the other side's "Seen by" updates).
+function diLiveMarkSeen(p){
+  if(!p || document.hidden) return;
+  const rows = (diMessages[p.threadId]||[]).filter(r=>!r._status);
+  const last = rows[rows.length-1]; if(!last || last.senderId===currentUser.id) return;
+  if((diLiveSeenUpTo[p.threadId]||'') >= (last.createdAt||'')) return;
+  diLiveSeenUpTo[p.threadId] = last.createdAt || '';
+  const when = String(last.createdAt||'') > new Date().toISOString() ? last.createdAt : new Date().toISOString();
+  diMarkSeen(p.threadId, when);
+  if(p.threadType==='group' && typeof dxMarkTopicSeen==='function' && diTab!=='admin'){ try{ dxMarkTopicSeen(p.threadId, dxTopic); }catch(e){} }
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden){ const p = diLiveParts(); if(p && diLiveKey){ diLiveMarkSeen(p); } } });
+setInterval(()=>{ try{ diLiveSync(); }catch(e){} }, 2000);
+
+/* ---------- unread badge + conversation list (one live query per account) ---------- */
+function diBadgeFromDocs(){
+  let anyNew = false;
+  Object.entries(diThreadDocs).forEach(([id, t])=>{ if(t && t.lastSenderId && t.lastSenderId!==currentUser.id && String(t.updatedAt||'') > String(diGetLastSeen(id)||'')) anyNew = true; });
+  return anyNew;
+}
 function startInterchangePoll(){
   stopInterchangePoll();
   if(!currentUser) return;
   checkInterchangeUpdatesOnce();
-  if(currentUser.role==='admin'){
-    let primed = false;
-    diBadgeUnsubs.push(db.collection('interchangeThreads').where('type','==','admin').onSnapshot(snap=>{
-      snap.forEach(doc=> diReactToThreadDoc(doc.id, doc.data(), primed));
-      primed = true;
-      checkInterchangeUpdatesOnce();
-    }, ()=>{ /* best-effort -- a rules/connectivity hiccup here just means the badge/alert go stale, never a crash */ }));
-  } else {
-    const ids = [];
-    const gid = diGroupThreadId(); if(gid) ids.push(gid);
-    if(currentUser.role==='support') ids.push(diAdminThreadId(currentUser.id));
-    ids.forEach(id=>{
-      let primed = false;
-      diBadgeUnsubs.push(db.collection('interchangeThreads').doc(id).onSnapshot(doc=>{
-        diReactToThreadDoc(id, doc.exists ? doc.data() : null, primed);
-        primed = true;
-        checkInterchangeUpdatesOnce();
-      }, ()=>{}));
-    });
+  const me = currentUser.id, isAdm = currentUser.role==='admin';
+  const retry = ()=>{ clearTimeout(diPollRetry); diPollRetry = setTimeout(()=>{ if(currentUser && currentUser.id===me) startInterchangePoll(); }, 15000); };
+  let q, ids = null;
+  if(isAdm) q = db.collection('interchangeThreads').where('type','==','admin');
+  else {
+    const gid = diMyGroupOwnerId(); if(!gid) return;
+    ids = [diGroupThreadId()]; if(currentUser.role==='support') ids.push(diAdminThreadId(me));
+    q = db.collection('interchangeThreads').where('groupOwnerId','==',gid);
+    if(currentUser.role!=='support') q = q.where('type','==','group');   // a team member never reads the Support account's private admin line
   }
+  let primed = false, lastSig = '';
+  diBadgeUnsubs.push(q.onSnapshot(snap=>{
+    if(!currentUser || currentUser.id!==me) return;
+    const rows = [];
+    snap.forEach(doc=>{ if(ids && !ids.includes(doc.id)) return; rows.push({ id:doc.id, ...doc.data() }); });
+    rows.forEach(t=>{ const prev = diThreadDocs[t.id]; diTypingNote(t.id, prev, t); diThreadDocs[t.id] = t; diReactToThreadDoc(t.id, t, primed); });
+    primed = true;
+    if(isAdm) diAdminThreads = rows.slice().sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+    diUnreadBadge = diBadgeFromDocs();
+    // redraw only when something people can see changed (a new message, a read, someone starting/stopping typing)
+    const sig = JSON.stringify([diUnreadBadge, rows.map(t=>[t.id, t.updatedAt||'', t.lastEventAt||'', t.lastMessageText||''])]) + diTypingSignature();
+    if(sig!==lastSig){ lastSig = sig; diRerender(); }
+  }, retry));
 }
 function stopInterchangePoll(){
   diBadgeUnsubs.forEach(unsub=>{ try{ unsub(); }catch(e){} });
   diBadgeUnsubs = [];
   diLastKnownUpdatedAt = {};
+  clearTimeout(diPollRetry); diPollRetry = null;
+  diThreadDocs = {}; diTypingSeen = {}; diTypingSentAt = {}; diLiveSeenUpTo = {};
+  diLiveStop();
 }
+
+/* ---------- "… is typing" ---------- */
+// The other person's clock never matters: an entry counts as fresh for 7 s after THIS device saw it change.
+function diTypingNote(id, prev, t){
+  const now = Date.now(), seen = diTypingSeen[id] = diTypingSeen[id] || {}, ty = (t && t.typing) || {}, pty = (prev && prev.typing) || {};
+  Object.keys(seen).forEach(uid=>{ if(!ty[uid]) delete seen[uid]; });
+  Object.entries(ty).forEach(([uid, v])=>{ if(!v || !v.at) return; if(!pty[uid] || pty[uid].at!==v.at || !seen[uid]) seen[uid] = { name: v.name||'Someone', topic: v.topic||'general', at: now }; });
+  diTypingSchedule();
+}
+function diTypers(parts){
+  if(!parts || !currentUser) return [];
+  const seen = diTypingSeen[parts.threadId] || {}, now = Date.now(), topic = parts.threadType==='group' && typeof dxTopic!=='undefined' ? dxTopic : 'general';
+  return Object.entries(seen).filter(([uid, v])=>uid!==currentUser.id && now - v.at < 7000 && (parts.threadType!=='group' || (v.topic||'general')===topic)).map(([, v])=>v.name);
+}
+function diTypingLabel(names){ return !names.length ? '' : names.length===1 ? `${names[0]} is typing…` : names.length===2 ? `${names[0]} and ${names[1]} are typing…` : `${names.length} people are typing…`; }
+function diTypingSignature(){ const p = diLiveParts(); return p ? diTypers(p).join('|') : ''; }
+function diTypingSchedule(){
+  clearTimeout(diTypingTimer);
+  const p = diLiveParts(); if(!p || !Object.keys(diTypingSeen[p.threadId]||{}).length) return;
+  diTypingTimer = setTimeout(()=>{ const s = diTypingSignature(); if(s!==diTypingSig){ diTypingSig = s; diRerender(); } diTypingSchedule(); }, 1500);
+}
+function diTypingHtml(parts){
+  const names = diTypers(parts); diTypingSig = names.join('|');
+  return names.length ? `<div class="dx-typing" role="status" aria-live="polite"><span class="dx-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>${escapeHtml(diTypingLabel(names))}</div>` : '';
+}
+function diTypingPing(parts){
+  if(!parts || !parts.threadId || !parts.groupOwnerId || !currentUser) return;
+  const now = Date.now(); if(now - (diTypingSentAt[parts.threadId]||0) < 4000) return;
+  diTypingSentAt[parts.threadId] = now;
+  const topic = parts.threadType==='group' && typeof dxTopic!=='undefined' ? dxTopic : 'general';
+  db.collection('interchangeThreads').doc(parts.threadId).set({ id: parts.threadId, type: parts.threadType, groupOwnerId: parts.groupOwnerId,
+    typing: { [currentUser.id]: { at: new Date().toISOString(), name: currentUser.name || currentUser.username || 'Someone', topic } } }, {merge:true}).catch(()=>{});
+}
+function diTypingStop(parts){
+  if(!parts || !parts.threadId || !currentUser || !diTypingSentAt[parts.threadId]) return;
+  diTypingSentAt[parts.threadId] = 0;
+  db.collection('interchangeThreads').doc(parts.threadId).set({ id: parts.threadId, type: parts.threadType, groupOwnerId: parts.groupOwnerId,
+    typing: { [currentUser.id]: firebase.firestore.FieldValue.delete() } }, {merge:true}).catch(()=>{});
+}
+document.addEventListener('input', e=>{
+  const el = e.target; if(!el || el.id!=='diInputBox') return;
+  const box = el.closest('.dx-compose'); if(!box) return;
+  const parts = { threadId: box.dataset.diThread, threadType: box.dataset.diThreadType, groupOwnerId: box.dataset.diGroupOwner };
+  if(el.value.trim()) diTypingPing(parts); else diTypingStop(parts);
+});
+(function(){
+  const s = document.createElement('style'); s.id = 'diLiveCss';
+  s.textContent = `.dx-typing{display:flex;align-items:center;gap:8px;padding:4px 12px 6px;font-size:12.5px;font-style:italic;color:var(--ink-soft,#5E6F65)}
+.dx-typing-dots,.ra-typing-dots{display:inline-flex;gap:3px}
+.dx-typing-dots i,.ra-typing-dots i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.35;animation:dxTyp 1.2s infinite ease-in-out}
+.dx-typing-dots i:nth-child(2),.ra-typing-dots i:nth-child(2){animation-delay:.15s}.dx-typing-dots i:nth-child(3),.ra-typing-dots i:nth-child(3){animation-delay:.3s}
+@keyframes dxTyp{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:.9;transform:translateY(-3px)}}
+@media (prefers-reduced-motion: reduce){.dx-typing-dots i,.ra-typing-dots i{animation:none;opacity:.6}}`;
+  (document.head || document.documentElement).appendChild(s);
+})();
+
 // ---- Search within a thread ----
 function diHighlightText(text, query){
   const esc = escapeHtml(text||'');
@@ -22901,6 +23045,7 @@ function dxComposerHtml(parts){
   return `<div class="dx-compose" data-di-thread="${escapeAttr(parts.threadId)}" data-di-thread-type="${escapeAttr(parts.threadType)}" data-di-group-owner="${escapeAttr(parts.groupOwnerId||'')}">
     ${dxPickerHtml(parts)}
     ${dxMentionHtml(parts)}
+    ${diTypingHtml(parts)}
     ${diReplyTo ? `<div class="dx-replying"><div><b>Replying to ${escapeHtml(diReplyTo.senderName||'')}</b><span>${escapeHtml(diReplyTo.preview||'')}</span></div><button type="button" class="dx-x-sm" id="diCancelReply" aria-label="Cancel reply">✕</button></div>` : ''}
     ${diPendingAttachments.length ? `<div class="dx-pending">${diPendingAttachments.map((a,i)=>`<span class="dx-chip">📎 ${escapeHtml(a.name)} <em>${fmt(a.size/1024)} KB</em><button type="button" data-di-remove-attachment="${i}" aria-label="Remove ${escapeAttr(a.name)}">✕</button></span>`).join('')}</div>` : ''}
     <div class="dx-compose-box">
@@ -60877,6 +61022,7 @@ function rbaPaint(){
   const sh2 = document.querySelector('.ra-sheet'); if(sh2 && st) sh2.scrollTop = st;
   document.getElementById('rbaBackPill')?.remove();
   if(rbaChatSid){ const m = document.getElementById('rbaMsgs'); if(m && m.dataset.stick!=='0') m.scrollTop = m.scrollHeight; }
+  try{ diLiveSync(); }catch(e){}
   if(currentUser.role==='admin'){
     if(!rbaLoadedAt && !rbaLoading) rbaLoad();
     if(!rbaTimer) rbaTimer = setInterval(()=>{ if(rbaOn() && !document.hidden) rbaLoad(true); }, (window.__rbaPollMs || 60000));
@@ -61045,6 +61191,7 @@ function rbaChatHtml(){
   return `<div class="ra-chat" role="dialog" aria-label="Chat">
     <header class="ra-top"><button class="ra-ib" data-rba="closeChat" aria-label="Back">${RBA_ICON.back}</button><h1>${escapeHtml((t&&t.supportName)||(u&&u.name)||'Support admin')}<small>${escapeHtml((t&&t.groupName)||(u&&u.groupName)||'Support administrator')}</small></h1></header>
     <div class="ra-msgs" id="rbaMsgs">${!rows ? '<div class="ra-empty">Loading messages…</div>' : msgs || '<div class="ra-empty">No messages yet — say hello.</div>'}</div>
+    ${(()=>{ const n = diTypers({ threadId: tid, threadType:'admin', groupOwnerId: sid }); return n.length ? `<div class="ra-typing" role="status" aria-live="polite"><span class="ra-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>${escapeHtml(diTypingLabel(n))}</div>` : ''; })()}
     <div class="ra-compose"><textarea id="rbaChatInput" rows="1" placeholder="Message"></textarea><button class="ra-send" data-rba="sendChat" aria-label="Send" ${rbaChatSending?'disabled':''}>${RBA_ICON.send}</button></div>
   </div>`;
 }
@@ -61099,12 +61246,10 @@ function rbaSheetHtml(){
 /* ---------- actions: every write goes through index.html's own functions ---------- */
 function rbaConfirm(title, body, ok, fn, danger, back){ rbaSheet = { kind:'confirm', title, body, ok, fn, danger:!!danger, back:back||null }; rbaRepaint(); }
 async function rbaOpenChat(sid){
+  // The conversation streams live (diLiveSync): it loads, then every new message and "Seen" appears by itself.
   rbaChatSid = sid; rbaRepaint();
-  const tid = diAdminThreadId(sid);
-  await diLoadThread(tid, 'admin', sid);
-  const t = (diAdminThreads||[]).find(x=>x.id===tid);
+  const tid = diAdminThreadId(sid), t = (diAdminThreads||[]).find(x=>x.id===tid);
   diMarkSeen(tid, (t && t.updatedAt && String(t.updatedAt) > new Date().toISOString()) ? t.updatedAt : new Date().toISOString());
-  rbaRepaint();
 }
 async function rbaSendChat(){
   const sid = rbaChatSid, el = document.getElementById('rbaChatInput'), text = el ? el.value.trim() : '';
@@ -61207,6 +61352,7 @@ if(RBA_MODE){
   document.addEventListener('input', e=>{
     const el = e.target; if(!el || !el.closest || !el.closest('.rba')) return;
     if(el.id==='rbaUserQ'){ rbaUserQ = el.value; rbaRepaint(); return; }
+    if(el.id==='rbaChatInput' && rbaChatSid){ const pp = { threadId: diAdminThreadId(rbaChatSid), threadType:'admin', groupOwnerId: rbaChatSid }; if(el.value.trim()) diTypingPing(pp); else diTypingStop(pp); }
     if(el.dataset.rbaRecv){ const h = rbaPayHint(el.dataset.rbaRecv), n = document.getElementById('rbaHint_'+el.dataset.rbaRecv); if(n){ n.textContent = h.text; n.className = 'ra-hint ' + h.cls; } }
   });
   document.addEventListener('change', async e=>{
@@ -61370,6 +61516,7 @@ const RBA_CSS = `
 .rba .ra-bub img{max-width:100%;border-radius:10px;margin-top:6px;display:block}
 .rba .ra-att{display:inline-block;margin-top:6px;font-size:12.5px;padding:3px 8px;border-radius:8px;background:rgba(0,0,0,.08)}
 .rba .ra-day{text-align:center;font-size:12px;color:var(--mu);margin:14px 0 6px}
+.rba .ra-typing{display:flex;align-items:center;gap:8px;padding:6px 16px;font-size:13px;font-style:italic;color:var(--mu);background:var(--bg)}
 .rba .ra-compose{display:flex;gap:8px;align-items:flex-end;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:var(--sf);border-top:1px solid var(--ln)}
 .rba .ra-compose textarea{flex:1;min-height:46px;max-height:140px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);padding:11px 14px;font-size:16px;outline:none;resize:none;color:var(--ink)}
 .rba .ra-send{width:48px;height:48px;border-radius:50%;border:0;background:var(--gr);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;padding:0}
@@ -61381,6 +61528,7 @@ const RBA_CSS = `
 .rba .ra-mark span{margin-top:5px;font-size:8.5px;font-weight:800;letter-spacing:.08em;background:#F7B120;color:#10231A;border-radius:99px;padding:1px 6px}
 .rba button:focus-visible,.rba input:focus-visible,.rba select:focus-visible,.rba textarea:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 body:has(.rba .ra-nav) #toastHost{bottom:calc(84px + env(safe-area-inset-bottom)) !important}
+body:has(.rba .ra-chat) #toastHost{bottom:auto !important;top:calc(76px + env(safe-area-inset-top)) !important}
 .rba-loginbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:10px;justify-content:center;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;background:#10231A;color:#E9F3EC;font:13px/1.3 Roboto,system-ui,sans-serif}
 .rba-loginbar b{background:#F7B120;color:#10231A;border-radius:99px;padding:2px 9px;font-size:12px}
 .rba-backpill{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:9999;border:0;border-radius:99px;background:#10231A;color:#E9F3EC;font:700 14px/1 Roboto,system-ui,sans-serif;padding:14px 20px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
