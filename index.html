@@ -11676,7 +11676,52 @@ function subLoadRazorpay(){
     const t = setTimeout(fail, 15000); s.onload = ()=>{ clearTimeout(t); res(); }; s.onerror = fail; document.head.appendChild(s);
   });
 }
-function subRerenderScreen(){ try{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); }catch(e){} }
+/* Dec 2026: background refreshes (ticket replies, payment requests, account changes, Data Interchange) redraw the screen
+   while someone may be half-way through a form — e.g. Add User. rbKeepTyped() puts back whatever was typed (and the cursor)
+   into every field that still exists after the redraw, so nothing typed is ever lost to an automatic refresh. Only used for
+   automatic refreshes — a redraw after the person's own action (Save, Post, Send…) is never touched. */
+function rbKeepTyped(fn, excludeSel){
+  const saved = [], savedPf = [], ae = document.activeElement;
+  let focusId = ae && ae.id ? ae.id : '', focusPf = '';
+  try{ if(!focusId && ae && ae.classList && ae.classList.contains('pf-num')){ const h = ae.closest('.phone-field')?.querySelector('input[type=hidden][id]'); if(h) focusPf = h.id; } }catch(e){}
+  let s0 = null, s1 = null; try{ if(focusId || focusPf){ s0 = ae.selectionStart; s1 = ae.selectionEnd; } }catch(e){}
+  try{
+    // phone boxes: the number the person types has no id of its own — keep it by its hidden field's id
+    document.querySelectorAll('.phone-field input[type=hidden][id]').forEach(h=>{
+      if(excludeSel && h.closest(excludeSel)) return;
+      const num = h.closest('.phone-field').querySelector('.pf-num');
+      if(num && num.value!==num.defaultValue) savedPf.push([h.id, h.dataset.pfIso, num.value]);
+    });
+  }catch(e){}
+  try{
+    document.querySelectorAll('input[id], textarea[id], select[id]').forEach(el=>{
+      if(excludeSel && el.closest(excludeSel)) return;
+      const t = (el.type||'').toLowerCase();
+      if(t==='file' || t==='hidden' || t==='submit' || t==='button') return;
+      if(t==='checkbox' || t==='radio'){ if(el.checked!==el.defaultChecked) saved.push([el.id, 'check', el.checked]); return; }
+      if(el.tagName==='SELECT'){ const def = [...el.options].find(o=>o.defaultSelected); if(el.value!==(def ? def.value : (el.options[0]||{}).value)) saved.push([el.id, 'select', el.value]); return; }
+      if(el.value!==el.defaultValue) saved.push([el.id, 'value', el.value]);
+    });
+  }catch(e){}
+  const r = fn();
+  saved.forEach(([id, kind, v])=>{
+    const el = document.getElementById(id); if(!el) return;
+    if(kind==='check') el.checked = v;
+    else if(kind==='select'){ if([...el.options].some(o=>o.value===v)) el.value = v; }
+    else el.value = v;
+  });
+  savedPf.forEach(([id, iso, v])=>{
+    try{
+      const h = document.getElementById(id), w = h && h.closest('.phone-field'); if(!w) return;
+      if(iso && h.dataset.pfIso!==iso && typeof phoneFieldSetCountry==='function') phoneFieldSetCountry(w, iso);
+      const num = w.querySelector('.pf-num'); num.value = v; h.value = formatPhoneValue(h.dataset.pfIso, v);
+    }catch(e){}
+  });
+  if(focusPf){ const num = document.getElementById(focusPf)?.closest('.phone-field')?.querySelector('.pf-num'); if(num && num!==document.activeElement){ try{ num.focus({ preventScroll:true }); if(s0!=null) num.setSelectionRange(s0, s1); }catch(e){} } }
+  if(focusId){ const el = document.getElementById(focusId); if(el && el!==document.activeElement){ try{ el.focus({ preventScroll:true }); if(s0!=null && el.setSelectionRange) el.setSelectionRange(s0, s1); }catch(e){} } }
+  return r;
+}
+function subRerenderScreen(){ rbKeepTyped(()=>{ try{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); }catch(e){} }); }
 function subErrText(e){ const m = (e && (e.message || e.details)) || ''; return String(m).replace(/^(functions\/[a-z-]+|internal)\s*[:\-]?\s*/i,'') || 'Something went wrong — please try again.'; }
 
 /* ---------- the subscription window (its own overlay, so it works on the Gateway and inside a company) ---------- */
@@ -11930,7 +11975,7 @@ function subGatewayPrefetch(){
   if(!currentUser || isDemoUser || !subIsManual() || currentUser.role!=='user' || subGwPrefetched===currentUser.id) return;
   subGwPrefetched = currentUser.id;
   const before = !!subMyOpenRequest();
-  refreshMyTickets().then(()=>{ if(!!subMyOpenRequest()!==before && screen==='gateway' && !modal && !subUi) renderGateway(); }).catch(()=>{});
+  refreshMyTickets().then(()=>{ if(!!subMyOpenRequest()!==before && screen==='gateway' && !modal && !subUi) rbKeepTyped(()=>renderGateway()); }).catch(()=>{});
 }
 function subGatewayBannerHtml(){
   if(!currentUser || isDemoUser || !subWantsPro()) return '';
@@ -11980,7 +12025,7 @@ function subAdminCheck(force){
     const list = snap.docs.map(d=>d.data()).filter(t=>t && t.status==='open');
     const before = subAdminPending ? subAdminPending.length : -1;
     subAdminPending = list;
-    if(list.length!==before){ if(screen==='gateway' && !modal) renderGateway(); else if(screen==='app' && !modal) { try{ render(); }catch(e){} } }
+    if(list.length!==before){ rbKeepTyped(()=>{ if(screen==='gateway' && !modal) renderGateway(); else if(screen==='app' && !modal) { try{ render(); }catch(e){} } }); }
     const seen = subAdminSeen(), fresh = list.filter(t=>!seen.has(t.id));
     if(fresh.length) subAdminAlert(list.length, fresh);
   }).catch(()=>{});
@@ -12385,8 +12430,7 @@ async function rbAccountSync(force){
     }else{
       toast(plan==='free' ? 'Your plan was changed to Free by the administrator.' : 'Your plan was updated by the administrator.', { duration:5000 });
     }
-    if(screen==='app'){ try{ if(typeof isTabGated==='function' && typeof view!=='undefined' && isTabGated(view)){ /* the locked screen shows itself */ } render(); }catch(e){} }
-    else { try{ renderGateway(); }catch(e){} }
+    rbKeepTyped(()=>{ if(screen==='app'){ try{ render(); }catch(e){} } else { try{ renderGateway(); }catch(e){} } });
   }catch(e){ /* best-effort — try again next time */ }
   finally{ rbSyncBusy = false; }
 }
@@ -12711,18 +12755,20 @@ async function checkTicketUpdatesOnce(){
     const byId = Object.fromEntries(updated.map(t=>[t.id, t]));
     myTickets = myTickets.map(t => byId[t.id] || t);
     Object.keys(byId).filter(id => !myTickets.some(t=>t.id===id)).forEach(id => myTickets.unshift(byId[id]));
+    let freshUpdates = 0;
     updated.forEach(t=>{
       const notifyKey = t.id + '_' + (t.updatedAt||'');
       if(myTicketUpdateIds.has(notifyKey)) return;
-      myTicketUpdateIds.add(notifyKey);
+      myTicketUpdateIds.add(notifyKey); freshUpdates++;
       const label = t.status==='resolved' ? 'has been resolved' : (t.status==='in_progress' ? 'is now In Progress' : 'has an update');
       toast(`🎫 Your ticket "${t.subject||'(no subject)'}" ${label}.`);
     });
     // Already looking at the Tickets tab when the update lands — clear the "new" flag right away
     // instead of leaving a stale badge on a screen the user is already viewing.
-    if(modal==='help' && helpTab==='tickets') await markMyTicketsSeen();
-    if(screen==='app') render();
-    else if(screen==='gateway') renderGateway();
+    const ticketsOpen = modal==='help' && helpTab==='tickets';
+    if(ticketsOpen) await markMyTicketsSeen();
+    if(!freshUpdates && !ticketsOpen) return;
+    rbKeepTyped(()=>{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); });
   }catch(err){ /* best-effort */ }
 }
 function startTicketUpdatePoll(){
@@ -12775,8 +12821,7 @@ function diAdminThreadId(supportUid){
 function diRerender(){
   const a = document.activeElement, fid = a && a.id && a.closest && a.closest('#diPanelEl') ? a.id : '';
   let s0 = null, s1 = null; try{ if(fid){ s0 = a.selectionStart; s1 = a.selectionEnd; } }catch(e){}
-  if(screen==='app') render();
-  else if(screen==='gateway') renderGateway();
+  rbKeepTyped(()=>{ if(screen==='app') render(); else if(screen==='gateway') renderGateway(); }, '#diPanelEl');
   if(fid){ const n = document.getElementById(fid); if(n && n!==document.activeElement){ try{ n.focus({preventScroll:true}); if(s0!=null) n.setSelectionRange(s0, s1); }catch(e){} } }
 }
 async function diLoadThread(threadId, threadType, groupOwnerId){
