@@ -12651,6 +12651,18 @@ async function subEndAccess(uid){
   try{ await logAudit('subscription_expired', `Pro ended for ${u.name||uid} (ended ${u.planExpiry}, ${subSettings.graceDays} grace days)${upd.role==='user'?' — back to a normal user':''}`, uid, u.name||''); }catch(e){}
   return true;
 }
+// Dec 2026: one place that checks and saves the Pro plans (desktop Billing tab and the RB Admin phone app).
+async function adminSaveSubscriptionSettings(doc){
+  const clean = subReadConfig(doc);
+  if(clean.plans.monthly.amount!==Math.round(doc.plans.monthly.amount) || clean.plans.yearly.amount!==Math.round(doc.plans.yearly.amount)) return { ok:false, msg:'Enter prices between ₹1 and ₹5,00,000' };
+  if((doc.payLinks.monthly && !clean.payLinks.monthly) || (doc.payLinks.yearly && !clean.payLinks.yearly)) return { ok:false, msg:'Payment page links must start with https:// — copy them from Razorpay → Payment Pages' };
+  try{
+    await db.collection('settings').doc('subscription').set({ enabled: clean.enabled, mode: clean.mode, payLinks: clean.payLinks, plans:{ monthly:{ amount: clean.plans.monthly.amount, days: clean.plans.monthly.days }, yearly:{ amount: clean.plans.yearly.amount, days: clean.plans.yearly.days } }, supportSeats: clean.supportSeats, graceDays: clean.graceDays, updatedAt: new Date().toISOString() }, {merge:true});
+    subSettings = clean;
+    try{ logAudit('Subscription plans updated', `${clean.enabled?'Open':'Closed'} (${clean.mode==='auto'?'automatic':'manual approval'}) — monthly ₹${clean.plans.monthly.amount}/${clean.plans.monthly.days}d, yearly ₹${clean.plans.yearly.amount}/${clean.plans.yearly.days}d, ${clean.supportSeats} seats, ${clean.graceDays} grace days`); }catch(e){}
+    return { ok:true, clean };
+  }catch(e){ return { ok:false, msg:'Could not save — only the Administrator can change plans.' }; }
+}
 function wireBillingAdmin(){
   if(typeof adminTab==='undefined' || adminTab!=='billing') return;
   // Opening this tab counts as having seen every waiting request; keep the top-bar count in step with the list.
@@ -12660,15 +12672,9 @@ function wireBillingAdmin(){
     const doc = { enabled: !!(document.getElementById('subEnabled')||{}).checked, mode: str('subMode')==='auto' ? 'auto' : 'manual',
       plans: { monthly:{ amount: num('subMonthlyAmt'), days: num('subMonthlyDays') }, yearly:{ amount: num('subYearlyAmt'), days: num('subYearlyDays') } },
       payLinks: { monthly: str('subMonthlyLink'), yearly: str('subYearlyLink') }, supportSeats: num('subSeats'), graceDays: num('subGrace') };
-    const clean = subReadConfig(doc);
-    if(clean.plans.monthly.amount!==Math.round(doc.plans.monthly.amount) || clean.plans.yearly.amount!==Math.round(doc.plans.yearly.amount)){ toast('Enter prices between ₹1 and ₹5,00,000'); return; }
-    if((doc.payLinks.monthly && !clean.payLinks.monthly) || (doc.payLinks.yearly && !clean.payLinks.yearly)){ toast('Payment page links must start with https:// — copy them from Razorpay → Payment Pages'); return; }
-    try{
-      await db.collection('settings').doc('subscription').set({ enabled: clean.enabled, mode: clean.mode, payLinks: clean.payLinks, plans:{ monthly:{ amount: clean.plans.monthly.amount, days: clean.plans.monthly.days }, yearly:{ amount: clean.plans.yearly.amount, days: clean.plans.yearly.days } }, supportSeats: clean.supportSeats, graceDays: clean.graceDays, updatedAt: new Date().toISOString() }, {merge:true});
-      subSettings = clean;
-      try{ logAudit('Subscription plans updated', `${clean.enabled?'Open':'Closed'} (${clean.mode==='auto'?'automatic':'manual approval'}) — monthly ₹${clean.plans.monthly.amount}/${clean.plans.monthly.days}d, yearly ₹${clean.plans.yearly.amount}/${clean.plans.yearly.days}d, ${clean.supportSeats} seats, ${clean.graceDays} grace days`); }catch(e){}
-      toast('Subscription plans saved', {type:'success'}); subRerenderScreen();
-    }catch(e){ toast('Could not save — only the Administrator can change plans.'); }
+    const res = await adminSaveSubscriptionSettings(doc);
+    if(res.ok){ toast('Subscription plans saved', {type:'success'}); subRerenderScreen(); }
+    else toast(res.msg);
   });
   document.getElementById('subLoadPayments')?.addEventListener('click', async (ev)=>{
     const b = ev.currentTarget; b.disabled = true; b.textContent = 'Loading…';
@@ -60996,7 +61002,7 @@ const RBA_MODE = (()=>{
   }catch(e){ return /[?&]app=admin\b/.test(location.search); }
 })();
 let rbaTab = 'home', rbaSheet = null, rbaChatSid = null, rbaFull = false, rbaLoading = false, rbaLoadedAt = 0, rbaFor = '',
-  rbaPayView = 'waiting', rbaUserQ = '', rbaUserFilter = 'all', rbaSupView = 'tickets', rbaTicketFilter = 'open', rbaAuditFilter = 'all',
+  rbaPayView = '', rbaPayQ = '', rbaPayRange = 'month', rbaUserQ = '', rbaUserFilter = 'all', rbaSupView = 'tickets', rbaTicketFilter = 'open', rbaAuditFilter = 'all',
   rbaAuditShown = 40, rbaTimer = null, rbaChatSending = false, rbaBusy = '', rbaSub = '', rbaChatQ = '', rbaAuditQ = '';
 let rbaChatStick = true;
 // Updates the page in place: unchanged parts are left alone, so nothing blinks, scroll and typing stay put.
@@ -61088,7 +61094,7 @@ const RBA_ICON = {
   phone: RBA_SVG('<path d="M5 4h3.5l1.5 4-2.2 1.4a11 11 0 0 0 6.8 6.8L16 14l4 1.5V19a1.5 1.5 0 0 1-1.6 1.5A16.5 16.5 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/>'),
   alert: RBA_SVG('<path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17.2h.01"/>', 1.9),
 };
-const RBA_TITLES = { pay:'Pro payments', chats:'Chats', users:'Users', more:'More' };
+const RBA_TITLES = { pay:'Money', chats:'Chats', users:'Users', more:'More' };
 const RBA_SUBS = { tickets:'Support tickets', audit:'Audit log' };
 // A steady colour for each person (same person, same colour, everywhere in the app)
 function rbaHue(s){ let h = 0; for(const c of String(s||'')) h = (h*31 + c.charCodeAt(0)) % 360; return h; }
@@ -61126,7 +61132,7 @@ function rbaHtml(){
     ${rbaTab==='home' ? rbaHeroHtml() : rbaTopHtml()}
     <main class="ra-main ${rbaTab==='home'?'is-home':''}">${body}</main>
     ${rbaTab==='chats' && !rbaChatSid ? `<button type="button" class="ra-fab" data-rba="newChat" aria-label="New chat">${RBA_ICON.plus}</button>` : ''}
-    <nav class="ra-nav" aria-label="Sections">${nav('home','Home',0)}${nav('pay','Payments',nPay)}${nav('chats','Chats',nChat,'is-green')}${nav('users','Users',0)}${nav('more','More',nMore)}</nav>
+    <nav class="ra-nav" aria-label="Sections">${nav('home','Home',0)}${nav('pay','Money',nPay)}${nav('chats','Chats',nChat,'is-green')}${nav('users','Users',0)}${nav('more','More',nMore)}</nav>
     ${rbaChatSid ? rbaChatHtml() : ''}
     ${rbaSheet ? rbaSheetHtml() : ''}
   </div>`;
@@ -61142,13 +61148,12 @@ function rbaTopHtml(){
 }
 function rbaHeroHtml(){
   const h = new Date().getHours(), hi = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-  const first = String(currentUser.name||currentUser.username||'').trim().split(/\s+/)[0] || 'there';
   const today = new Date().toLocaleDateString('en-IN', { weekday:'long', day:'numeric', month:'long' });
   return `<header class="ra-hero">
     <div class="ra-hero-row">
-      <div class="ra-grow"><span class="ra-hero-date">${escapeHtml(today)}</span><h1>${hi}, ${escapeHtml(first)}</h1><span class="ra-hero-sub">${rbaStatusLine()}</span></div>
+      <div class="ra-grow"><span class="ra-hero-date">${escapeHtml(today)}</span><h1>${hi}, Administrator</h1><span class="ra-hero-sub">${rbaStatusLine()}</span></div>
       <button class="ra-ib ${rbaLoading?'is-spin':''}" id="rbaRefresh" data-rba="refresh" aria-label="Refresh">${RBA_ICON.refresh}</button>
-      <button class="ra-me" data-rba="tab" data-v="more" aria-label="Your account">${rbaAvatar(currentUser.name||'Admin', 'ra-av-hero')}</button>
+      <button class="ra-me" data-rba="tab" data-v="more" aria-label="Your account"><span class="ra-av ra-av-hero ra-av-admin" aria-hidden="true">${RBA_ICON.shield}</span></button>
     </div>
   </header>`;
 }
@@ -61177,11 +61182,11 @@ function rbaHomeHtml(){
   const s = n => n===1 ? '' : 's';
   const names = list => list.slice(0,3).join(', ') + (list.length>3 ? ` +${list.length-3}` : '');
   const needs = [];
-  if(pays.length) needs.push({ ic:'pay', tone:'gold', t:`${pays.length} Pro payment${s(pays.length)} to approve`, s:`From ${names(pays.map(t=>{ const u = rbaUser(t.userId); return (u&&u.name)||t.userName||'a user'; }))}`, act:'tab', v:'pay' });
+  if(pays.length) needs.push({ ic:'pay', tone:'gold', t:`${pays.length} Pro payment${s(pays.length)} to approve`, s:`From ${names(pays.map(t=>{ const u = rbaUser(t.userId); return (u&&u.name)||t.userName||'a user'; }))}`, act:'payGo', v:'waiting' });
   if(unread.length) needs.push({ ic:'chats', tone:'green', t:`${unread.length} unread chat${s(unread.length)}`, s: names(unread.map(t=>t.supportName||((rbaUser(t.groupOwnerId)||{}).name)||'Support admin')), act:'tab', v:'chats' });
   if(opn.length) needs.push({ ic:'ticket', tone:'blue', t:`${opn.length} open ticket${s(opn.length)}`, s:'Users waiting for your reply', act:'sub', v:'tickets' });
   if(ending.length) needs.push({ ic:'clock', tone:'red', t:`${ending.length} Pro plan${s(ending.length)} ending this week`, s: names(ending.map(x=>x.u.name||x.u.username)), act:'userFilter', v:'pro' });
-  const quick = [['pay','Approve','tab','pay'],['chats','Chats','tab','chats'],['search','Find user','findUser',''],['ticket','Tickets','sub','tickets'],['panel','Admin Panel','panel','overview']];
+  const quick = [['pay','Approve','payGo','waiting'],['chats','Chats','tab','chats'],['search','Find user','findUser',''],['ticket','Tickets','sub','tickets'],['panel','Admin Panel','panel','overview']];
   const log = (Array.isArray(auditLog) ? auditLog : []).slice(0, 6);
   return `<section class="ra-needs" aria-label="Needs you">
       ${needs.length ? needs.map(n=>`<button type="button" class="ra-need" data-rba="${n.act}" data-v="${n.v}"><span class="ra-ic ${n.tone}">${RBA_ICON[n.ic]}</span><span class="ra-grow"><b>${escapeHtml(n.t)}</b><small>${escapeHtml(n.s)}</small></span><span class="ra-chev">${RBA_ICON.chev}</span></button>`).join('')
@@ -61192,8 +61197,8 @@ function rbaHomeHtml(){
     <div class="ra-tiles">
       <button class="ra-tile" data-rba="userFilter" data-v="all"><span class="ra-ic blue">${RBA_ICON.users}</span><b>${all.length}</b><span>Users${fresh?` · <em>+${fresh} this week</em>`:''}</span></button>
       <button class="ra-tile" data-rba="userFilter" data-v="pro"><span class="ra-ic gold">${RBA_ICON.shield}</span><b>${pro}</b><span>On Pro / Paid</span></button>
-      <button class="ra-tile" data-rba="tab" data-v="pay"><span class="ra-ic green">${RBA_ICON.pay}</span><b>${subMoney(mTotal)}</b><span>Received this month</span></button>
-      <button class="ra-tile" data-rba="userFilter" data-v="support"><span class="ra-ic violet">${RBA_ICON.chats}</span><b>${supports}</b><span>Support admins</span></button>
+      <button class="ra-tile" data-rba="payGo" data-v="overview"><span class="ra-ic green">${RBA_ICON.pay}</span><b>${subMoney(mTotal)}</b><span>Received this month</span></button>
+      <button class="ra-tile" data-rba="payGo" data-v="overview"><span class="ra-ic violet">${RBA_ICON.chart}</span><b>${subMoney(rbaFin().mrr)}</b><span>Monthly recurring · ${supports} Support</span></button>
     </div>
     ${ending.length ? rbaSec('Pro ending within 7 days') + `<div class="ra-card">${ending.map(({u,days})=>`
       <div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0">${rbaAvatar(u.name||u.username)}
@@ -61211,19 +61216,7 @@ function rbaPayHint(tid){
   const base = u && u.plan==='paid' && u.planExpiry && String(u.planExpiry).slice(0,10) >= subToday() ? String(u.planExpiry).slice(0,10) : subToday();
   return { cls:'ok', text:`= Pro ${P[key].label}, ${P[key].days} days — until ${u && u.plan==='lifetime' ? 'lifetime' : subDate(subAddDays(base, P[key].days))}` };
 }
-function rbaPayHtml(){
-  const w = subPendingRequests(), done = subRequestsAll().filter(t=>t.approved).sort((a,b)=>String(b.approvedAt||'').localeCompare(String(a.approvedAt||''))),
-    rej = subRequestsAll().filter(t=>t.rejected).sort((a,b)=>String(b.rejectedAt||'').localeCompare(String(a.rejectedAt||'')));
-  const seg = `<div class="ra-seg">${[['waiting',`Waiting${w.length?` (${w.length})`:''}`],['approved','Approved'],['rejected','Rejected']].map(([v,l])=>`<button class="${rbaPayView===v?'is-on':''}" data-rba="payView" data-v="${v}">${l}</button>`).join('')}</div>`;
-  if(rbaPayView==='waiting') return seg + `<p class="ra-hint ra-pad">Open each Payment ID in Razorpay, type the amount Razorpay shows, then Approve. The plan comes only from that amount.</p>`
-    + (w.length ? w.map(rbaPayCard).join('') : `<div class="ra-empty"><b>All clear</b>No payments waiting for approval.</div>`) + `<div class="ra-foot">${rbaPanelBtn('billing','Subscriptions in the Admin Panel')}</div>`;
-  const list = rbaPayView==='approved' ? done : rej;
-  if(!list.length) return seg + `<div class="ra-empty">No ${rbaPayView} payments yet.</div>`;
-  return seg + `<div class="ra-card">${list.map(t=>{ const u = rbaUser(t.userId);
-    return `<div class="ra-row">${rbaAvatar((u&&u.name)||t.userName)}<div class="ra-grow">
-      <div class="ra-t">${escapeHtml((u&&u.name)||t.userName||'Unknown')}</div><div class="ra-s"><code>${escapeHtml(t.paymentId||'')}</code></div><div class="ra-when">${escapeHtml(rbaClock(t.approvedAt||t.rejectedAt))}</div></div>
-      ${t.approved ? `<div class="ra-right"><b>${subMoney(t.amountReceived)}</b><div class="ra-pills ra-end"><span class="ra-pill g">${escapeHtml((subSettings.plans[t.planApplied]||{}).label||'Pro')}</span>${t.planRequested && t.planApplied && t.planRequested!==t.planApplied ? '<span class="ra-pill a">changed</span>' : ''}</div><div class="ra-when">until ${escapeHtml(subDate(t.validUntil)||'—')}</div></div>` : '<span class="ra-pill r">Rejected</span>'}</div>`; }).join('')}</div>`;
-}
+function rbaPayHtml(){ return rbaMoneyHtml(); }
 function rbaPayCard(t){
   const u = rbaUser(t.userId), h = rbaPayHint(t.id), id = escapeAttr(t.id);
   const dup = subRequestsAll().some(x=>x.id!==t.id && x.paymentId===t.paymentId && x.status==='resolved' && x.approved);
@@ -61239,6 +61232,123 @@ function rbaPayCard(t){
     <label class="ra-f"><span>Note to the user (optional)</span><textarea class="ra-in" id="rbaNote_${id}" rows="2" placeholder="Leave empty for the standard message"></textarea></label>
     <div class="ra-acts"><button class="ra-b ra-dan" data-rba="askReject" data-v="${id}">Reject</button><button class="ra-b ra-pri" data-rba="askApprove" data-v="${id}" ${dup?'disabled':''}>Approve</button></div>
   </div>`;
+}
+
+/* ---------- Money: subscriptions and finances (Dec 2026) ---------- */
+// Every figure comes from the same records the desktop Admin Panel uses: approved Pro payment requests
+// (amount actually received in Razorpay) and each account's subscription fields.
+function rbaFyStart(){ const t = subToday(), y = Number(t.slice(0,4)), m = Number(t.slice(5,7)); return `${m>=4 ? y : y-1}-04-01`; }
+function rbaMonthKey(offset){ const d = new Date(subToday()+'T00:00:00Z'); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth()+offset); return d.toISOString().slice(0,7); }
+function rbaMonthName(key, long){ return new Date(key+'-01T00:00:00Z').toLocaleDateString('en-IN', { month: long ? 'long' : 'short', timeZone:'UTC' }); }
+function rbaDaysLeft(iso){ return Math.round((new Date(String(iso).slice(0,10)+'T00:00:00') - new Date(subToday()+'T00:00:00'))/86400000); }
+function rbaFin(){
+  const P = subSettings.plans, all = Array.isArray(users) ? users : [];
+  const pays = subRequestsAll().filter(t=>t.approved && Number(t.amountReceived)>0).map(t=>({ t, amt:Number(t.amountReceived), at:String(t.approvedAt||t.updatedAt||t.createdAt||''), plan:t.planApplied||'' }));
+  const sum = list => list.reduce((s,x)=>s+x.amt, 0);
+  const thisM = rbaMonthKey(0), lastM = rbaMonthKey(-1), fy = rbaFyStart();
+  const months = Array.from({ length:6 }, (_, i)=>rbaMonthKey(i-5)).map(k=>({ k, v: sum(pays.filter(p=>p.at.slice(0,7)===k)) }));
+  const subs = all.filter(u=>u.role!=='admin' && u.subscription && u.subscription.source==='razorpay' && u.subscription.status==='active' && u.plan==='paid' && u.planExpiry)
+    .map(u=>({ u, plan: u.subscription.plan==='yearly' ? 'yearly' : 'monthly', days: rbaDaysLeft(u.planExpiry) })).sort((a,b)=>a.days-b.days);
+  const live = subs.filter(s=>s.days>=0), grace = subs.filter(s=>s.days<0);
+  const mo = live.filter(s=>s.plan==='monthly').length, yr = live.filter(s=>s.plan==='yearly').length;
+  const mrr = Math.round(mo*P.monthly.amount + yr*P.yearly.amount/12);
+  const due30 = live.filter(s=>s.days<=30), dueAmt = due30.reduce((s,x)=>s + P[x.plan].amount, 0);
+  const since = new Date(Date.now()-30*86400000).toISOString();
+  const lapsed = all.filter(u=>u.subscription && u.subscription.source==='razorpay' && u.subscription.status==='expired' && String(u.subscription.expiredAt||'') >= since);
+  const manual = all.filter(u=>u.role!=='admin' && (u.plan==='paid' || u.plan==='lifetime') && !(u.subscription && u.subscription.source==='razorpay'));
+  return { pays, months, thisMonth: sum(pays.filter(p=>p.at.slice(0,7)===thisM)), lastMonth: sum(pays.filter(p=>p.at.slice(0,7)===lastM)),
+    fy: sum(pays.filter(p=>p.at.slice(0,10)>=fy)), allTime: sum(pays), count: pays.length, avg: pays.length ? Math.round(sum(pays)/pays.length) : 0,
+    subs, live, grace, mo, yr, mrr, arr: mrr*12, due30, dueAmt, lapsed, manual, pending: subPendingRequests().length,
+    thisM, lastM, fyLabel: `FY ${fy.slice(0,4)}–${String(Number(fy.slice(0,4))+1).slice(2)}` };
+}
+function rbaMoneyHtml(){
+  if(!rbaPayView) rbaPayView = subPendingRequests().length ? 'waiting' : 'overview';
+  const w = subPendingRequests().length;
+  const seg = `<div class="ra-seg ra-seg4">${[['overview','Overview'],['waiting',`Requests${w?` (${w})`:''}`],['history','History'],['plans','Plans']].map(([v,l])=>`<button class="${rbaPayView===v?'is-on':''}" data-rba="payView" data-v="${v}">${l}</button>`).join('')}</div>`;
+  if(rbaPayView==='waiting') return seg + rbaPayWaitingHtml();
+  if(rbaPayView==='history') return seg + rbaPayHistoryHtml();
+  if(rbaPayView==='plans') return seg + rbaPlansHtml();
+  return seg + rbaMoneyOverviewHtml();
+}
+function rbaBars(months){
+  const max = Math.max(1, ...months.map(m=>m.v)), W = 320, H = 150, bw = 34, gap = (W - bw*months.length) / (months.length+1), top = 22, base = H - 24;
+  const bars = months.map((m, i)=>{
+    const x = gap + i*(bw+gap), h = m.v ? Math.max(4, (base-top) * m.v / max) : 2, y = base - h, last = i===months.length-1;
+    const label = m.v ? (m.v>=100000 ? '₹'+(m.v/100000).toFixed(1).replace(/\.0$/,'')+'L' : m.v>=1000 ? '₹'+(m.v/1000).toFixed(1).replace(/\.0$/,'')+'k' : '₹'+m.v) : '';
+    return `<g><title>${rbaMonthName(m.k, true)}: ${subMoney(m.v)}</title><rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="5" class="${last?'is-now':''}"/>${label?`<text x="${x+bw/2}" y="${y-6}" text-anchor="middle" class="v">${label}</text>`:''}<text x="${x+bw/2}" y="${H-6}" text-anchor="middle" class="m">${rbaMonthName(m.k)}</text></g>`;
+  }).join('');
+  return `<svg class="ra-bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Money received in the last six months">${`<line x1="0" x2="${W}" y1="${base}" y2="${base}" class="ax"/>`}${bars}</svg>`;
+}
+function rbaMoneyOverviewHtml(){
+  const f = rbaFin(), P = subSettings.plans, tot = f.mo + f.yr;
+  const change = f.lastMonth ? Math.round((f.thisMonth - f.lastMonth) / f.lastMonth * 100) : null;
+  return `<section class="ra-money-hero">
+      <span class="ra-mh-label">Received in ${escapeHtml(rbaMonthName(f.thisM, true))}</span>
+      <b class="ra-mh-big">${subMoney(f.thisMonth)}</b>
+      <span class="ra-mh-sub">${change==null ? (f.lastMonth ? '' : 'First month with payments') : `<em class="${change>=0?'up':'down'}">${change>=0?'▲':'▼'} ${Math.abs(change)}%</em> vs ${escapeHtml(rbaMonthName(f.lastM, true))} (${subMoney(f.lastMonth)})`}</span>
+      ${rbaBars(f.months)}
+    </section>
+    <div class="ra-tiles">
+      <div class="ra-tile"><span class="ra-ic green">${RBA_ICON.pay}</span><b>${subMoney(f.mrr)}</b><span>Monthly recurring (MRR)</span></div>
+      <div class="ra-tile"><span class="ra-ic blue">${RBA_ICON.chart}</span><b>${subMoney(f.arr)}</b><span>Yearly run-rate</span></div>
+      <div class="ra-tile"><span class="ra-ic gold">${RBA_ICON.log}</span><b>${subMoney(f.fy)}</b><span>${f.fyLabel} so far</span></div>
+      <div class="ra-tile"><span class="ra-ic violet">${RBA_ICON.shield}</span><b>${subMoney(f.allTime)}</b><span>All time · ${f.count} payment${f.count===1?'':'s'}</span></div>
+    </div>
+    ${rbaSec('Subscribers')}
+    <div class="ra-card">
+      <div class="ra-split"><div><b>${tot}</b><span>Active Pro</span></div><div><b>${f.mo}</b><span>Monthly · ${subMoney(P.monthly.amount)}</span></div><div><b>${f.yr}</b><span>Yearly · ${subMoney(P.yearly.amount)}</span></div></div>
+      ${tot ? `<div class="ra-splitbar" role="img" aria-label="${f.mo} monthly, ${f.yr} yearly"><i style="width:${Math.round(f.mo/tot*100)}%"></i><i class="yr" style="width:${100-Math.round(f.mo/tot*100)}%"></i></div><div class="ra-legend"><span><i></i>Monthly</span><span><i class="yr"></i>Yearly</span></div>` : ''}
+      <dl class="ra-kv ra-kv-money">
+        <dt>Renewals due in 30 days</dt><dd>${f.due30.length} · <b>${subMoney(f.dueAmt)}</b></dd>
+        <dt>In grace period</dt><dd>${f.grace.length}</dd>
+        <dt>Pro ended (last 30 days)</dt><dd>${f.lapsed.length}</dd>
+        <dt>Paid / lifetime given by you</dt><dd>${f.manual.length}</dd>
+        <dt>Average payment</dt><dd>${subMoney(f.avg)}</dd>
+        <dt>Waiting for approval</dt><dd>${f.pending ? `<button class="ra-link" data-rba="payView" data-v="waiting">${f.pending} request${f.pending===1?'':'s'}</button>` : '0'}</dd>
+      </dl>
+    </div>
+    ${f.subs.length ? rbaSec('Renewals coming up') + `<div class="ra-card">${f.subs.slice(0, 12).map(({u,plan,days})=>`
+      <div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0">${rbaAvatar(u.name||u.username)}
+        <div class="ra-grow"><div class="ra-t">${escapeHtml(u.name||u.username||'')}</div><div class="ra-s">${plan==='yearly'?'Yearly':'Monthly'} · ${subMoney(subSettings.plans[plan].amount)} · ends ${escapeHtml(subDate(u.planExpiry))}</div></div>
+        <span class="ra-pill ${days<0?'r':days<=7?'a':'g'}">${days<0?`grace · ${-days} d over`:days===0?'today':`${days} d`}</span></div>`).join('')}</div>` : ''}
+    <div class="ra-foot">${rbaPanelBtn('billing','Billing in the full Admin Panel')}</div>`;
+}
+function rbaPayWaitingHtml(){
+  const w = subPendingRequests();
+  return `<p class="ra-hint ra-pad">Open each Payment ID in Razorpay, type the amount Razorpay shows, then Approve. The plan comes only from that amount.</p>`
+    + (w.length ? w.map(rbaPayCard).join('') : `<div class="ra-empty"><span class="ra-empty-ic">${RBA_ICON.pay}</span><b>All clear</b>No payments waiting for approval.</div>`);
+}
+function rbaPayHistoryHtml(){
+  const q = rbaPayQ.trim().toLowerCase(), f = rbaPayRange, thisM = rbaMonthKey(0), lastM = rbaMonthKey(-1), fy = rbaFyStart();
+  const list = subRequestsAll().filter(t=>t.approved || t.rejected).map(t=>({ t, at: String(t.approvedAt||t.rejectedAt||t.updatedAt||''), u: rbaUser(t.userId) }))
+    .filter(x=> f==='all' ? true : f==='month' ? x.at.slice(0,7)===thisM : f==='last' ? x.at.slice(0,7)===lastM : x.at.slice(0,10)>=fy)
+    .filter(x=>!q || [(x.u&&x.u.name), x.t.userName, x.t.paymentId, x.t.email].some(v=>String(v||'').toLowerCase().includes(q)))
+    .sort((a,b)=>b.at.localeCompare(a.at));
+  const got = list.filter(x=>x.t.approved).reduce((s,x)=>s+Number(x.t.amountReceived||0), 0);
+  return `<div class="ra-searchbar">${RBA_ICON.search}<input type="search" id="rbaPayQ" placeholder="Search name or Payment ID" value="${escapeAttr(rbaPayQ)}" aria-label="Search payments" autocomplete="off"></div>
+    <div class="ra-chips">${[['month','This month'],['last',rbaMonthName(lastM, true)],['fy','This FY'],['all','All']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="payRange" data-v="${v}">${escapeHtml(l)}</button>`).join('')}</div>
+    <div class="ra-total"><span>${list.filter(x=>x.t.approved).length} approved · ${list.filter(x=>x.t.rejected).length} rejected</span><b>${subMoney(got)}</b></div>
+    ${list.length ? `<div class="ra-card">${list.map(({t,u,at})=>`<div class="ra-row" data-rba="user" data-v="${escapeAttr(t.userId||'')}" role="button" tabindex="0">${rbaAvatar((u&&u.name)||t.userName)}<div class="ra-grow">
+      <div class="ra-t">${escapeHtml((u&&u.name)||t.userName||'Unknown')}</div><div class="ra-s"><code>${escapeHtml(t.paymentId||'')}</code></div><div class="ra-when">${escapeHtml(rbaClock(at))}</div></div>
+      ${t.approved ? `<div class="ra-right"><b>${subMoney(t.amountReceived)}</b><div class="ra-pills ra-end"><span class="ra-pill g">${escapeHtml((subSettings.plans[t.planApplied]||{}).label||'Pro')}</span>${t.planRequested && t.planApplied && t.planRequested!==t.planApplied ? '<span class="ra-pill a">changed</span>' : ''}</div><div class="ra-when">until ${escapeHtml(subDate(t.validUntil)||'—')}</div></div>` : '<span class="ra-pill r">Rejected</span>'}</div>`).join('')}</div>`
+      : '<div class="ra-empty">No payments in this period.</div>'}`;
+}
+function rbaPlansHtml(){
+  const s = subSettings, P = s.plans, save = P.monthly.amount && P.yearly.amount ? Math.round((1 - P.yearly.amount / (P.monthly.amount * Math.round(P.yearly.days/P.monthly.days || 12))) * 100) : 0;
+  const inp = (id, v, label, extra) => `<label class="ra-f"><span>${label}</span><input class="ra-in" id="${id}" value="${escapeAttr(v)}" ${extra||'inputmode="numeric"'} autocomplete="off"></label>`;
+  return `<div class="ra-card">
+      <label class="ra-mrow ra-mrow-flat"><span class="ra-ic ${s.enabled?'green':'gray'}">${RBA_ICON.shield}</span><span class="ra-grow"><b>Taking Pro subscriptions</b><small>${s.enabled?'Users see Get Pro and the payment pages':'Hidden from users — nobody can buy Pro'}</small></span><input type="checkbox" class="ra-tg" id="rbaSubEnabled" ${s.enabled?'checked':''} aria-label="Taking Pro subscriptions"></label>
+    </div>
+    ${rbaSec('Monthly plan')}
+    <div class="ra-card ra-grid2">${inp('rbaSubMoAmt', P.monthly.amount, 'Price (₹)')}${inp('rbaSubMoDays', P.monthly.days, 'Days of Pro')}</div>
+    ${rbaSec('Yearly plan')}
+    <div class="ra-card ra-grid2">${inp('rbaSubYrAmt', P.yearly.amount, 'Price (₹)')}${inp('rbaSubYrDays', P.yearly.days, 'Days of Pro')}</div>
+    ${rbaSec('Razorpay payment pages')}
+    <div class="ra-card">${inp('rbaSubMoLink', s.payLinks.monthly, 'Monthly page link', 'inputmode="url" placeholder="https://rzp.io/…"')}${inp('rbaSubYrLink', s.payLinks.yearly, 'Yearly page link', 'inputmode="url" placeholder="https://rzp.io/…"')}</div>
+    ${rbaSec('Rules')}
+    <div class="ra-card ra-grid2">${inp('rbaSubSeats', s.supportSeats, 'Team seats with Pro')}${inp('rbaSubGrace', s.graceDays, 'Grace days after expiry')}</div>
+    <p class="ra-hint ra-pad">Users see: Monthly ${subMoney(P.monthly.amount)} · Yearly ${subMoney(P.yearly.amount)}${save>0?` (save ${save}%)`:''}. Approvals: ${s.mode==='auto'?'automatic':'you approve each Payment ID'}.</p>
+    <div class="ra-acts"><button class="ra-b ra-pri" data-rba="savePlans" ${rbaBusy==='plans'?'disabled':''}>${rbaBusy==='plans'?'Saving…':'Save plans'}</button></div>`;
 }
 
 /* ---------- Users ---------- */
@@ -61341,7 +61451,7 @@ function rbaMoreHtml(){
   if(rbaSub==='tickets') return rbaTicketsHtml();
   if(rbaSub==='audit') return rbaAuditHtml();
   const open = rbaOpenTickets().filter(t=>t.status==='open').length, dark = document.documentElement.getAttribute('data-theme')==='dark';
-  return `<div class="ra-profile">${rbaAvatar(currentUser.name||'Admin', 'ra-av-xl')}<div class="ra-grow"><b>${escapeHtml(currentUser.name||'Administrator')}</b><small>@${escapeHtml(currentUser.username||'admin')}${currentUser.email && !/reckoningbooks\.local$/.test(currentUser.email)?' · '+escapeHtml(currentUser.email):''}</small><span class="ra-pill b">Administrator</span></div></div>
+  return `<div class="ra-profile"><span class="ra-av ra-av-xl ra-av-admin" aria-hidden="true">${RBA_ICON.shield}</span><div class="ra-grow"><b>Administrator</b><small>@${escapeHtml(currentUser.username||'admin')}${currentUser.email && !/reckoningbooks\.local$/.test(currentUser.email)?' · '+escapeHtml(currentUser.email):''}</small><span class="ra-pill b">Full access</span></div></div>
     ${rbaSec('Look after people')}
     <div class="ra-card ra-list">
       ${rbaMoreRow({ ic:'ticket', tone:'blue', t:'Support tickets', s:'Questions and problems users have sent you', act:'sub', v:'tickets', n:open })}
@@ -61465,7 +61575,20 @@ const RBA_ACT = {
   moreAudit(){ rbaAuditShown += 60; rbaRepaint(); },
   auditFilter(v){ rbaAuditFilter = v; rbaRepaint(); },
   userFilter(v){ rbaUserFilter = v; rbaTab = 'users'; rbaRepaint(); window.scrollTo(0,0); },
-  payView(v){ rbaPayView = v; rbaRepaint(); },
+  payView(v){ rbaPayView = v; rbaRepaint(); window.scrollTo(0,0); },
+  payGo(v){ rbaTab = 'pay'; rbaSub = ''; rbaPayView = v; rbaSheet = null; rbaRepaint(); window.scrollTo(0,0); if(v==='waiting'){ try{ subAdminMarkSeen(subPendingRequests().map(t=>t.id)); }catch(e){} } },
+  payRange(v){ rbaPayRange = v; rbaRepaint(); },
+  async savePlans(){
+    const num = id => Number(rbaVal(id)), doc = { enabled: !!(document.getElementById('rbaSubEnabled')||{}).checked, mode: subSettings.mode,
+      plans:{ monthly:{ amount: num('rbaSubMoAmt'), days: num('rbaSubMoDays') }, yearly:{ amount: num('rbaSubYrAmt'), days: num('rbaSubYrDays') } },
+      payLinks:{ monthly: rbaVal('rbaSubMoLink').trim(), yearly: rbaVal('rbaSubYrLink').trim() }, supportSeats: num('rbaSubSeats'), graceDays: num('rbaSubGrace') };
+    rbaBusy = 'plans'; rbaRepaint();
+    const res = await adminSaveSubscriptionSettings(doc);
+    rbaBusy = '';
+    if(res.ok) toast('Subscription plans saved', {type:'success'}); else toast(res.msg, {type:'error'});
+    rbaRepaint();
+    if(res.ok) ['rbaSubMoAmt','rbaSubMoDays','rbaSubYrAmt','rbaSubYrDays','rbaSubMoLink','rbaSubYrLink','rbaSubSeats','rbaSubGrace'].forEach(id=>{ const el = document.getElementById(id); if(el) el.value = el.getAttribute('value')||''; });
+  },
   supView(v){ rbaSupView = v; rbaRepaint(); },
   ticketFilter(v){ rbaTicketFilter = v; rbaRepaint(); },
   user(v){ rbaSheet = { kind:'user', id:v }; rbaRepaint(); },
@@ -61550,6 +61673,7 @@ if(RBA_MODE){
   document.addEventListener('input', e=>{
     const el = e.target; if(!el || !el.closest || !el.closest('.rba')) return;
     if(el.id==='rbaUserQ'){ rbaUserQ = el.value; rbaRepaint(); return; }
+    if(el.id==='rbaPayQ'){ rbaPayQ = el.value; rbaRepaint(); return; }
     if(el.id==='rbaChatQ'){ rbaChatQ = el.value; rbaRepaint(); return; }
     if(el.id==='rbaAuditQ'){ rbaAuditQ = el.value; rbaRepaint(); return; }
     if(el.id==='rbaChatInput' && rbaChatSid){ const pp = { threadId: diAdminThreadId(rbaChatSid), threadType:'admin', groupOwnerId: rbaChatSid }; if(el.value.trim()) diTypingPing(pp); else diTypingStop(pp); }
@@ -61847,6 +61971,35 @@ body:has(.rba .ra-chat) #toastHost{bottom:auto !important;top:calc(76px + env(sa
 .rba .ra-about{text-align:center;color:var(--mu);font-size:12px;margin:18px 0 6px;line-height:1.5}
 .rba .ra-ticket .ra-head .ra-av{width:36px;height:36px;font-size:13px}
 @media (prefers-reduced-motion: reduce){.rba .ra-tg,.rba .ra-tg::after{transition:none}}
+.rba .ra-seg4 button{font-size:13px;padding:0 4px}
+.rba .ra-money-hero{background:linear-gradient(160deg,#10231A 0%,#1A4A33 100%);color:#E9F3EC;border-radius:22px;padding:18px 16px 8px;box-shadow:0 10px 26px rgba(16,35,26,.18)}
+.rba .ra-mh-label{display:block;font-size:12.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#F7B120}
+.rba .ra-mh-big{display:block;font-size:36px;line-height:1.15;margin:4px 0 2px;font-variant-numeric:tabular-nums;color:#fff}
+.rba .ra-mh-sub{display:block;font-size:13px;color:#A9C2B2;min-height:18px}
+.rba .ra-mh-sub em{font-style:normal;font-weight:700}.rba .ra-mh-sub em.up{color:#7CE39A}.rba .ra-mh-sub em.down{color:#FFB4A8}
+.rba .ra-bars{width:100%;height:auto;display:block;margin-top:10px}
+.rba .ra-bars rect{fill:rgba(255,255,255,.22)}.rba .ra-bars rect.is-now{fill:#F7B120}
+.rba .ra-bars text{font:600 11px Roboto,system-ui,sans-serif;fill:#BCD3C4}.rba .ra-bars text.v{fill:#fff;font-size:10.5px}
+.rba .ra-bars .ax{stroke:rgba(255,255,255,.18)}
+.rba .ra-money-hero+.ra-tiles{margin-top:12px}
+.rba .ra-split{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.rba .ra-split b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.rba .ra-split span{font-size:12px;color:var(--mu)}
+.rba .ra-splitbar{display:flex;height:10px;border-radius:99px;overflow:hidden;margin:14px 0 6px;background:var(--ln);gap:2px}
+.rba .ra-splitbar i{display:block;background:var(--gr)}.rba .ra-splitbar i.yr{background:var(--gold)}
+.rba .ra-legend{display:flex;gap:14px;font-size:12px;color:var(--mu)}
+.rba .ra-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;background:var(--gr);margin-right:5px}.rba .ra-legend i.yr{background:var(--gold)}
+.rba .ra-kv-money{margin-top:14px;border-top:1px solid var(--ln);padding-top:12px;row-gap:9px}
+.rba .ra-kv-money dd b{font-variant-numeric:tabular-nums}
+.rba .ra-kv-money .ra-link{padding:0}
+.rba .ra-total{display:flex;justify-content:space-between;align-items:center;margin:0 4px 10px;font-size:13px;color:var(--mu)}
+.rba .ra-total b{font-size:18px;color:var(--ink);font-variant-numeric:tabular-nums}
+.rba .ra-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.rba .ra-grid2 .ra-f:first-child,.rba .ra-grid2 .ra-f:nth-child(2){margin-top:0}
+.rba .ra-mrow-flat{padding:2px 0}
+.rba .ra-av-admin{background:#F7B120 !important;color:#10231A !important}
+.rba .ra-av-admin svg{width:55%;height:55%}
+.rba label.ra-mrow,.rba label.ra-mrow *{text-transform:none !important;letter-spacing:normal !important}
+.rba label.ra-mrow b{font-size:15px;font-weight:700;color:var(--ink)}.rba label.ra-mrow small{font-size:12.5px;font-weight:400;color:var(--mu)}
 `;
 
 (async function init(){
