@@ -37356,6 +37356,10 @@ function animateCountUpsIn(root){
   root.querySelectorAll('[data-count]').forEach(el=>{
     const target = Number(el.dataset.count)||0;
     const prefix = el.dataset.prefix||'';
+    // a number that is already showing this value is not counted up again on the next redraw
+    const rbKey = target + '|' + prefix;
+    if(el.__rbCounted===rbKey){ el.textContent = prefix ? `${prefix}${fmt(target)}` : String(target); return; }
+    el.__rbCounted = rbKey;
     if(reduceMotion){ el.textContent = prefix ? `${prefix}${fmt(target)}` : String(target); return; }
     const duration = 650;
     const start = performance.now();
@@ -62959,6 +62963,94 @@ document.addEventListener('click', e=>{
 });
 // the bar is only part of the company screens
 new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav'); document.body.classList.toggle('rb-has-bnav', on); }).observe(document.getElementById('app') || document.body, { childList:true });
+
+/* =====================================================================================================
+   No flicker, anywhere (Dec 2026).
+   Before: every click ran render(), which replaced the whole screen (#app.innerHTML = …) — every element
+   was thrown away and rebuilt, so the page blinked, entrance animations replayed, images reloaded and
+   scroll / focus jumped. Now writing #app.innerHTML updates the screen IN PLACE: the new HTML is compared
+   with what is already there and only what actually changed is touched.
+   Click handlers: each screen draw wires its buttons again (addEventListener). Because elements now
+   survive a redraw, the handlers added to elements inside #app by the previous draw are removed first,
+   so every button still has exactly one handler — the same as before, just without the rebuild.
+   Form fields show what the screen says they should (like before), except the field you are typing in
+   keeps your text when the screen itself has not changed it.
+   Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
+   ===================================================================================================== */
+const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
+(function(){
+  const orig = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, fn, opts){
+    try{ const app = RB_MORPH.app; if(app && this!==app && this instanceof Element && app.contains(this)) RB_MORPH.tracked.push([this, type, fn, opts]); }catch(e){}
+    return orig.call(this, type, fn, opts);
+  };
+})();
+function rbMorphSame(a, b){
+  if(a.nodeType!==b.nodeType) return false;
+  if(a.nodeType!==1) return true;
+  if(a.tagName!==b.tagName || (a.id||'')!==(b.id||'')) return false;
+  if(a.tagName==='INPUT' && (a.getAttribute('type')||'text')!==(b.getAttribute('type')||'text')) return false;
+  return true;
+}
+function rbMorphKids(from, to){
+  let cur = from.firstChild;
+  for(const n of Array.from(to.childNodes)){
+    if(cur && !rbMorphSame(cur, n) && cur.nextSibling && rbMorphSame(cur.nextSibling, n) && !(n.nodeType===1 && n.id)){ const gone = cur; cur = cur.nextSibling; from.removeChild(gone); }
+    if(cur && rbMorphSame(cur, n)){ rbMorphOne(cur, n); cur = cur.nextSibling; continue; }
+    let m = null;
+    if(n.nodeType===1 && n.id){ for(let c = cur; c; c = c.nextSibling){ if(c.nodeType===1 && c.id===n.id && c.tagName===n.tagName){ m = c; break; } } }
+    if(m){ from.insertBefore(m, cur); rbMorphOne(m, n); cur = m.nextSibling; }
+    else from.insertBefore(n, cur);
+  }
+  while(cur){ const nx = cur.nextSibling; from.removeChild(cur); cur = nx; }
+}
+function rbMorphVal(a, tv){
+  // the field being typed in keeps its text unless the screen itself changed that field's value
+  const last = RB_MORPH.lastVal.get(a), typing = a===document.activeElement && last===tv;
+  if(!typing && a.value!==tv) a.value = tv;
+  RB_MORPH.lastVal.set(a, tv);
+}
+function rbMorphOne(a, b){
+  if(a.nodeType!==1){ if(a.nodeValue!==b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  for(const at of Array.from(a.attributes)) if(!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+  for(const at of Array.from(b.attributes)) if(a.getAttribute(at.name)!==at.value) a.setAttribute(at.name, at.value);
+  const tag = a.tagName;
+  if(tag==='INPUT'){
+    const type = (a.getAttribute('type')||'text').toLowerCase();
+    if(type==='checkbox' || type==='radio'){ const c = b.hasAttribute('checked'); if(a.checked!==c) a.checked = c; }
+    else if(type==='file'){ if(a.value) try{ a.value = ''; }catch(e){} }
+    else rbMorphVal(a, b.getAttribute('value')||'');
+    return;
+  }
+  if(tag==='TEXTAREA'){ rbMorphVal(a, b.value!=null ? b.value : (b.textContent||'')); return; }
+  if(tag==='SELECT'){
+    rbMorphKids(a, b);
+    const sel = b.querySelector('option[selected]') || b.querySelector('option');
+    rbMorphVal(a, sel ? (sel.hasAttribute('value') ? sel.getAttribute('value') : sel.textContent) : '');
+    return;
+  }
+  rbMorphKids(a, b);
+}
+function rbInstallMorph(){
+  const app = document.getElementById('app'); if(!app || app.__rbMorph) return;
+  const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML'); if(!desc || !desc.set) return;
+  RB_MORPH.app = app; app.__rbMorph = true;
+  Object.defineProperty(app, 'innerHTML', { configurable:true,
+    get(){ return desc.get.call(this); },
+    set(html){
+      // handlers the previous draw put on elements inside the screen — the new draw wires them again
+      const list = RB_MORPH.tracked; RB_MORPH.tracked = [];
+      for(const [el, t, fn, o] of list){ try{ el.removeEventListener(t, fn, o); }catch(e){} }
+      let off = false; try{ off = localStorage.getItem('rb_morph_off')==='1'; }catch(e){}
+      if(off || !this.firstChild){ desc.set.call(this, html); return; }
+      const tpl = document.createElement('template'); desc.set.call(tpl, String(html));
+      rbMorphKids(this, tpl.content);
+      // Tamil / Hindi: labels that were just updated in place are translated again before the screen paints
+      try{ if(typeof rbLang!=='undefined' && rbLang!=='en') rbTranslate(this); }catch(e){}
+    }
+  });
+}
+rbInstallMorph();
 
 /* ====================================================================================
    RB Admin — the Administrator's phone app (Dec 2026)
