@@ -5,7 +5,7 @@
 // someone shares a photo (e.g. a receipt from WhatsApp) from their phone's share sheet — see
 // manifest.json's share_target block and index.html's openSharedReceiptIntoScan().
 
-const CACHE_NAME = 'rb-shell-v3'; // bump this string on any future shell-asset change to bust old caches
+const CACHE_NAME = 'rb-shell-v4'; // bump this string on any future shell-asset change to bust old caches
 const SHARE_CACHE_NAME = 'rb-share-target';
 const SHELL_ASSETS = [
   './',
@@ -80,7 +80,8 @@ self.addEventListener('fetch', event => {
   // masked by a stale cached shell; falls back to the cached copy only when offline.
   if(event.request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname === scopePath){
     event.respondWith(
-      fetch(event.request)
+      // 'no-cache': always ask the server whether the page changed, so a new upload is live at once
+      fetch(event.request, { cache: 'no-cache' })
         .then(resp => {
           // Only a genuine, successful same-origin page may become the offline copy -- never an
           // error page, an opaque/redirected response or anything from another origin.
