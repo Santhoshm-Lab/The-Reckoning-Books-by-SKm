@@ -5688,6 +5688,16 @@ html[data-theme="dark"] .linklike.pro-unlock{color:#FFD465;}
 .rb-bg.fx-gw .fx-gw-top .menubar .sub-top-pill>span,.menubar .sub-top-pill>span{padding:0;margin:0;color:inherit;font-weight:inherit;background:none;border-radius:0;}
 .rb-bg.fx-gw .fx-gw-top .menubar .sub-top-pill>span:hover,.menubar .sub-top-pill>span:hover{background:none;color:inherit;}
 </style>
+<style id="rb-h55">
+html.rb-calm-scroll{scroll-behavior:auto!important;}
+/* while the screen updates after a click: colours switch at once (movement/size may still animate) */
+#app.rb-morphing *, #app.rb-morphing *::before, #app.rb-morphing *::after{transition-property:transform,width,height,max-height,max-width,left,right,top,bottom,margin,padding,grid-template-columns!important;}
+html.rb-calm .navtab-icon.pop{animation:none!important;}
+/* opening a company: thin bar at the top, companies screen stays */
+html.rb-opening #app{pointer-events:none;cursor:progress;}
+html.rb-opening body::before{content:"";position:fixed;left:0;top:0;height:3px;width:100%;z-index:99999;background:linear-gradient(90deg,transparent,var(--accent1,#2CA01C),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:rbOpenBar 1s linear infinite;}
+@keyframes rbOpenBar{from{background-position:-40% 0;}to{background-position:140% 0;}}
+</style>
 <style id="rb-h54">
 /* h54: a chip or tab switching on/off swaps a gradient instantly while its text colour used to fade over
    0.15 s — for that moment the label was white-on-white (a visible blink). Text colour now changes at
@@ -27284,7 +27294,6 @@ function goToTab(id){
   const prevIndicatorRect = captureSidebarIndicatorRect();
   view = id;
   if(view==='reports') reportsSelected = null;
-  if(view==='dashboard') dashCountersAnimated = false; // count up again each time you land on the Dashboard
   if(view==='pos' && !pos) pos = newPosCart(); // fresh cart the first time POS is opened this session
   if(currentCompany){ try{ localStorage.setItem('rb_lastTab_'+currentCompany.id, id); }catch(e){} }
   render();
@@ -62986,7 +62995,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h54 · 5 Dec 2026';
+const RB_BUILD = 'h55 · 5 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -63062,6 +63071,107 @@ function rbInstallMorph(){
   });
 }
 rbInstallMorph();
+/* =====================================================================================================
+   Calm screen (h55, Dec 2026) — "it's still blinking": nothing on the screen fades, flashes or jumps
+   after a click.
+   1. While the screen updates after a click, colours/backgrounds/shadows switch instantly (no fade).
+   2. Content never fades or pops in again (entrance animations are switched off inside the app);
+      windows, menus, sheets and toasts still open normally.
+   3. No animated scrolling: a button that goes to a section jumps there at once, and does not move the
+      page at all when that section is already in view. A new module opens at the top.
+   4. Opening a company keeps the companies screen in place with a thin loading bar — no blank/grey
+      placeholder screen in between.
+   Safety switch: localStorage rb_calm_off = '1' turns all of this off.
+   ===================================================================================================== */
+const RB_CALM = { lastView:null, lastScreen:null, opening:false };
+function rbCalmOff(){ try{ return localStorage.getItem('rb_calm_off')==='1'; }catch(e){ return false; } }
+// ---- 2. entrance animations: find every @keyframes that starts invisible, and switch it off for the
+// rules that use it — except overlays (windows, menus, sheets, toasts, the sign-in pages).
+const RB_CALM_KEEP = /modal|sheet|toast|menu|dropdown|popover|tooltip|panel|drawer|dialog|scrim|overlay|lightbox|picker|palette|cmdk|tour|landing|login|auth|lp-|fx-login|fx-land|signup|onboard|splash|confetti|spinner|spin|skel|ab-|ra-|rba|dx-|di-|chat|bubble|msg|notif|bell|lock|mpin|pay|sub-|wiz|toastIn|sr-only/i;
+function rbCalmBuild(){
+  if(document.getElementById('rb-h55-calm')) return;
+  const entrance = new Set(), rules = [];
+  const walk = (list) => { for(const r of Array.from(list || [])){
+    try{
+      if(r.type === 7 /* keyframes */){
+        const first = Array.from(r.cssRules).find(k => /(^|,)\s*(from|0%)\s*(,|$)/.test(k.keyText));
+        if(first && first.style && first.style.opacity !== '' && parseFloat(first.style.opacity) < 0.35) entrance.add(r.name);
+      } else if(r.cssRules && r.type !== 1) walk(r.cssRules);
+      else if(r.type === 1) rules.push(r);
+    }catch(e){}
+  } };
+  for(const sh of Array.from(document.styleSheets)){ try{ walk(sh.cssRules); }catch(e){} }
+  const out = [];
+  for(const r of rules){
+    const an = r.style && (r.style.animationName || ''); if(!an) continue;
+    const names = an.split(',').map(s => s.trim());
+    if(!names.some(n => entrance.has(n))) continue;
+    if(RB_CALM_KEEP.test(r.selectorText) || RB_CALM_KEEP.test(an)) continue;
+    out.push(`html.rb-calm :is(${r.selectorText}){animation:none!important;}`);
+  }
+  const st = document.createElement('style'); st.id = 'rb-h55-calm';
+  st.textContent = out.join('\n'); document.head.appendChild(st);
+  RB_CALM.entrance = entrance; RB_CALM.rules = out.length;
+}
+// ---- 1 + 3 + 4: wrap the in-place screen update from h53
+function rbInstallCalm(){
+  const app = document.getElementById('app'); if(!app || app.__rbCalm) return;
+  const d = Object.getOwnPropertyDescriptor(app, 'innerHTML'); if(!d || !d.set) return;
+  app.__rbCalm = true;
+  Object.defineProperty(app, 'innerHTML', { configurable:true,
+    get(){ return d.get.call(this); },
+    set(html){
+      if(rbCalmOff()){ document.documentElement.classList.remove('rb-calm', 'rb-calm-scroll', 'rb-opening'); d.set.call(this, html); return; }
+      const scr = typeof screen!=='undefined' ? screen : '', v = typeof view!=='undefined' ? view : '';
+      const root = document.documentElement;
+      root.classList.toggle('rb-calm', scr==='app' || scr==='gateway');
+      this.classList.add('rb-morphing');
+      d.set.call(this, html);
+      // a different module (or a different screen) starts at the top
+      if(scr==='app' && (RB_CALM.lastScreen!=='app' || RB_CALM.lastView!==v)){
+        try{ window.scrollTo({ top:0, left:0, behavior:'instant' }); }catch(e){ try{ window.scrollTo(0,0); }catch(_){} }
+        const m = this.querySelector('.main'); if(m && m.scrollTop) m.scrollTop = 0;
+      }
+      if(scr==='app' || (RB_CALM.opening && scr!=='gateway')) rbCalmOpeningDone();
+      RB_CALM.lastScreen = scr; RB_CALM.lastView = v;
+      const el = this; requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('rb-morphing')));
+    }
+  });
+}
+function rbCalmOpeningDone(){ RB_CALM.opening = false; document.documentElement.classList.remove('rb-opening'); clearTimeout(RB_CALM.openT); }
+// 4. opening a company: keep the companies screen, show a loading bar
+(function(){
+  const orig = showCompanyOpeningSkeleton;
+  showCompanyOpeningSkeleton = function(name){
+    const app = document.getElementById('app');
+    if(!rbCalmOff() && app && app.firstElementChild && typeof screen!=='undefined' && screen==='gateway'){
+      RB_CALM.opening = true; document.documentElement.classList.add('rb-opening');
+      clearTimeout(RB_CALM.openT); RB_CALM.openT = setTimeout(rbCalmOpeningDone, 30000);
+      return;
+    }
+    return orig(name);
+  };
+})();
+// 3. no animated scrolling; don't move the page for a section that is already in view
+(function(){
+  const sIV = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function(o){
+    if(!rbCalmOff() && o && typeof o==='object' && o.behavior==='smooth'){
+      try{
+        const r = this.getBoundingClientRect(), H = window.innerHeight || 800;
+        if(r.top >= 0 && r.top < H * 0.6 && r.height) return;      // already in view — stay put
+      }catch(e){}
+      o = { ...o, behavior:'auto' };
+    }
+    return sIV.call(this, o);
+  };
+  const fix = (fn) => function(...args){ const a = args[0]; if(!rbCalmOff() && a && typeof a==='object' && a.behavior==='smooth') args[0] = { ...a, behavior:'auto' }; return fn.apply(this, args); };
+  window.scrollTo = fix(window.scrollTo); window.scrollBy = fix(window.scrollBy);
+  Element.prototype.scrollTo = fix(Element.prototype.scrollTo); Element.prototype.scrollBy = fix(Element.prototype.scrollBy);
+})();
+rbCalmBuild(); rbInstallCalm();
+if(!rbCalmOff()) document.documentElement.classList.add('rb-calm-scroll');
+
 
 /* ====================================================================================
    RB Admin — the Administrator's phone app (Dec 2026)
