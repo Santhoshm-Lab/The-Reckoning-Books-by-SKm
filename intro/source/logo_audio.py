@@ -4,7 +4,7 @@ from scipy.signal import butter, sosfilt, fftconvolve
 HERE = os.path.dirname(os.path.abspath(__file__))
 import sys
 CUT = sys.argv[1] if len(sys.argv) > 1 else 'reg'
-WARPS = {'reg': [(0, 0), (3.0, 2.6), (6.0, 5.4), (9.0, 7.5)], 'short': [(0, 0), (3.0, 1.55), (5.6, 3.45), (9.0, 4.7)], 'master': [(0, 0), (9.0, 9.0)]}
+WARPS = {'reg': [(0, 0), (3.0, 2.6), (6.0, 5.4), (9.0, 7.5)], 'short': [(0, 0), (3.0, 2.6), (6.0, 5.4), (9.0, 7.5)], 'master': [(0, 0), (9.0, 9.0)]}
 WP = WARPS[CUT]
 def M(t):
     for (m0, o0), (m1, o1) in zip(WP, WP[1:]):

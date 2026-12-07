@@ -7,7 +7,7 @@ This branch holds brand assets only. It is not part of the app; `main` and the l
 | Use for | File | Size | Length |
 |---|---|---|---|
 | **Regular YouTube videos** (16:9) | `intro/RB-Intro-Regular-1920x1080.mp4` | 1920×1080, 30 fps | 7.5 s |
-| **YouTube Shorts / Reels** (9:16) | `intro/RB-Intro-Shorts-1080x1920.mp4` | 1080×1920, 30 fps | 4.7 s |
+| **YouTube Shorts / Reels** (9:16) | `intro/RB-Intro-Shorts-1080x1920.mp4` | 1080×1920, 30 fps | 7.5 s |
 
 **Rule:** every new video starts with the matching intro. Shorts get the vertical one and regular videos get the landscape one.
 
@@ -20,7 +20,7 @@ What happens in the intro:
 4. The tile flips into place and a light sweeps across it.
 5. "The Reckoning Books" rises in letter by letter, followed by "Your accounts. Finally clear."
 
-The Shorts cut uses the same animation, sped up to 4.7 s so viewers don't swipe away.
+The Shorts version is the same animation at the same pacing, reframed for vertical screens.
 
 ### Putting an intro in front of a video
 

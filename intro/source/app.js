@@ -14,7 +14,7 @@ const Q = new URLSearchParams(location.search);
 const RENDER = Q.has('render');
 const PORT = Q.has('v'); const W = PORT ? 1080 : 1920, H = PORT ? 1920 : 1080; const TXS = PORT ? .76 : 1;
 const TOTAL = 9.0;   // master timeline
-const WARPS = { reg: [[0, 0], [3.0, 2.6], [6.0, 5.4], [9.0, 7.5]], short: [[0, 0], [3.0, 1.55], [5.6, 3.45], [9.0, 4.7]] };
+const WARPS = { reg: [[0, 0], [3.0, 2.6], [6.0, 5.4], [9.0, 7.5]], short: [[0, 0], [3.0, 2.6], [6.0, 5.4], [9.0, 7.5]] };
 const WP = WARPS[Q.get('cut') || (Q.has('v') ? 'short' : 'reg')] || WARPS.reg; const TOUT = WP[WP.length - 1][1];
 const toM = to => { for (let i = 0; i < WP.length - 1; i++) { const [m0, o0] = WP[i], [m1, o1] = WP[i + 1]; if (to <= o1 || i === WP.length - 2) return m0 + (m1 - m0) * clamp((to - o0) / (o1 - o0)); } return TOTAL; };
 
