@@ -5724,6 +5724,7 @@ html[data-theme="dark"] .linklike.pro-unlock{color:#FFD465;}
 .ra-demo-sec{margin-top:-4px;}
 .rbd-card label,.rbd-card label *,.rbd-card legend{text-transform:none;letter-spacing:normal;}
 .rbd-f span{font-size:13px;}
+.rbd-req{font-style:normal;color:var(--rbd-bad);font-weight:700;}
 </style>
 <style id="rb-h62">
 /* ================= h62: UAE payroll (WPS, gratuity, GPSSA) + IFRS statements ================= */
@@ -15653,6 +15654,7 @@ async function retireOldDemoCompany(){
 // session. NOTE: Anonymous sign-in must be enabled once in Firebase Console → Authentication →
 // Sign-in method → Anonymous, or this call fails with auth/operation-not-allowed.
 async function demoLogin(){
+  if(!rbDemoDetailsOk(RB_DEMO_V.name, RB_DEMO_V.email)){ rbDemoAsk(); return; } // h64: name + email are mandatory
   const btn = document.getElementById('landingTryDemoBtn') || document.getElementById('landingHeroTryDemoBtn');
   if(btn){ btn.disabled = true; btn.textContent = 'Loading demo…'; }
   try{
@@ -62125,6 +62127,10 @@ async function restoreSessionFor(fbUser){
       teamOwnerId: profile.teamOwnerId || null,
     };
     isDemoUser = profile.username === DEMO_ACCOUNT_USERNAME;
+    if(isDemoUser && !rbDemoDetailsOk(profile.name, profile.email)){ // h64: no name/email on this demo session — ask before showing anything
+      isDemoUser = false; currentUser = null; try{ await fbAuth.signOut(); }catch(e){}
+      screen = 'landing'; renderLanding(); rbDemoAsk(); return;
+    }
     idleMark(true);
     lastUsername = profile.username || lastUsername;
     await loadFeatureFlags();
@@ -63688,7 +63694,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h63 · 7 Dec 2026';
+const RB_BUILD = 'h64 · 7 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -70042,6 +70048,7 @@ Object.assign(RBA_ACT, {
    More → Demo visitors (search, CSV, copy emails) and on the RB Admin home screen. */
 const RB_DEMO_V = { name:'', email:'', co:'india' };
 const RB_DEMO_RE = /^Try Demo — (.*) <([^>]*)> opened (.*)$/;
+function rbDemoDetailsOk(n, e){ n = String(n || '').trim(); return n.length >= 2 && n!=='Demo Viewer' && rbDemoEmailOk(e); }
 function rbDemoEmailOk(e){ return /^[^\s@<>,;]+@[^\s@<>,;]+\.[A-Za-z]{2,}$/.test(String(e || '').trim()); }
 function rbDemoCoName(co){ return co==='uae' ? 'SKm Group of Companies (UAE Model)' : 'SKm Group of Companies'; }
 function rbDemoAuditDetail(){ return `Try Demo — ${RB_DEMO_V.name || 'Demo Viewer'} <${RB_DEMO_V.email || ''}> opened ${rbDemoCoName(RB_DEMO_V.co)}`; }
@@ -70058,9 +70065,9 @@ function rbDemoAsk(o){
       <button type="button" class="rbd-x" data-rbd="close" aria-label="Close">&times;</button>
       <p class="rbd-eyebrow">Free demo · view-only</p>
       <h2 id="rbdTitle">Open a demo company</h2>
-      <p class="rbd-lead">Tell us who you are, pick a sample company and look around. Nothing you do there is saved.</p>
-      <label class="rbd-f"><span>Your name</span><input type="text" id="rbdName" autocomplete="name" maxlength="80" placeholder="e.g. Priya Sharma" value="${escapeAttr(saved.name || '')}"></label>
-      <label class="rbd-f"><span>Email address</span><input type="email" id="rbdEmail" autocomplete="email" inputmode="email" maxlength="120" placeholder="you@company.com" value="${escapeAttr(saved.email || '')}"></label>
+      <p class="rbd-lead">Enter your name and email to open the demo — both are required. Then pick a sample company and look around; nothing you do there is saved.</p>
+      <label class="rbd-f"><span>Your name <i class="rbd-req" aria-hidden="true">*</i></span><input type="text" id="rbdName" required aria-required="true" autocomplete="name" maxlength="80" placeholder="e.g. Priya Sharma" value="${escapeAttr(saved.name || '')}"></label>
+      <label class="rbd-f"><span>Email address <i class="rbd-req" aria-hidden="true">*</i></span><input type="email" id="rbdEmail" required aria-required="true" autocomplete="email" inputmode="email" maxlength="120" placeholder="you@company.com" value="${escapeAttr(saved.email || '')}"></label>
       <fieldset class="rbd-co"><legend>Which sample company?</legend>
         ${opt('india', 'SKm Group of Companies', 'India · GST, TDS, ROC filings, Schedule III')}
         ${opt('uae', 'SKm Group of Companies (UAE Model)', 'UAE · VAT, corporate tax, WPS payroll, IFRS')}
@@ -70082,7 +70089,8 @@ async function rbDemoSubmit(e){
   const co = (document.querySelector('input[name="rbdCo"]:checked') || {}).value || 'india';
   const bad = (id, msg) => { err.textContent = msg; $(id).setAttribute('aria-invalid', 'true'); $(id).focus(); };
   $('rbdName').removeAttribute('aria-invalid'); $('rbdEmail').removeAttribute('aria-invalid');
-  if(name.length < 2) return bad('rbdName', 'Please enter your name.');
+  if(name.length < 2 || name==='Demo Viewer') return bad('rbdName', 'Your name is required to open the demo.');
+  if(!email) return bad('rbdEmail', 'Your email address is required to open the demo.');
   if(!rbDemoEmailOk(email)) return bad('rbdEmail', 'Please enter a valid email address, like name@company.com.');
   err.textContent = '';
   Object.assign(RB_DEMO_V, { name:name.slice(0, 80), email:email.slice(0, 120), co });
@@ -70161,6 +70169,8 @@ rbaHomeHtml = (o => function(){
 })(rbaHomeHtml);
 rbaAuditLabel = (o => function(a){ return a==='demo_login' ? 'Opened the demo' : o.apply(this, arguments); })(rbaAuditLabel);
 if(RBA_MODE) document.addEventListener('input', e => { const t = e.target; if(t && t.id==='rbaDemoQ'){ rbaDemoQ = t.value; rbaRepaint(); } });
+// h64: last line of defence — a demo session without a name and email never opens a company's books
+enterCompanyApp = (o => async function(){ if(isDemoUser && !(currentUser && rbDemoDetailsOk(currentUser.name, currentUser.email))){ rbDemoAsk(); return; } return o.apply(this, arguments); })(enterCompanyApp);
 
 </script>
 </body>
