@@ -32816,7 +32816,7 @@ function coStepBooks(){
   return `
   ${coStepHeader('Financial year & currency', 'When your books start and how amounts are shown. These are hard to change later, so double-check them.')}
   <div class="cw-grid">
-    ${coField('Financial year begins', `<input type="date" id="coFY" value="${coform.fyStart || defaultFYStart()}">`, {req:true, for:'coFY', help: uaeCoIs() ? 'Most UAE companies use 1 January (a calendar year).' : afCoIs() ? (coform.country===RB_KE ? 'Most Kenyan companies use a calendar year (1 January); any 12-month period is allowed.' : 'Many Botswana companies use 1 July (the tax year) or 1 April; any 12-month period is allowed.') : 'In India this is 1 April.'})}
+    ${coField('Financial year begins', `<input type="date" id="coFY" value="${coform.fyStart || defaultFYStart()}">`, {req:true, for:'coFY', help: rbFyHelp88(coform.country)})}
     ${coField('Books beginning from', `<input type="date" id="coBooksFrom" value="${coform.booksFrom || coform.fyStart || defaultFYStart()}">`, {req:true, for:'coBooksFrom', help:'The first date you will enter vouchers for. Opening balances are as on this date.'})}
   </div>
   <div class="cw-sub">Base currency</div>
@@ -64401,7 +64401,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h87 · 9 Dec 2026';
+const RB_BUILD = 'h88 · 9 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -82251,6 +82251,117 @@ aiChatAnswer = (o => function(q){
   if(/buyer.initiated|\bbii\b|reverse invoic/.test(s)) return { text:'Record buyer-initiated invoices (for purchases from farmers and informal traders) in Tax & Returns → eTIMS tools. The seller has 30 days to approve; an approved BII backs the expense.', actions:[{ label:'Open', act:'tab:aftax' }] };
   return o.apply(this, arguments);
 })(aiChatAnswer);
+
+/* =====================================================================================================
+   h88 (Dec 2026) — no India wording outside India.
+   Every change here applies only when the open company is not in India; India is unchanged.
+   1. AI inbox: "TDS may be missed", "Advance tax due" and GSTR-2B items are India-only.
+   2. Health badge "GST Ready" → "VAT Ready" / "Sales Tax Ready", checked against the country's own tax rules.
+   3. Company wizard: the financial-year help follows the chosen country ("In India this is 1 April" only for India).
+   4. Employee form: the "UAN and ESI Number…" note says what the IDs feed in the US, UK and Ireland.
+   5. AI chat, health score and screen wording: no TDS / advance tax / GSTR-2B / GST outside India;
+      the US and UK/Ireland money wrappers no longer skip the wording swap when a screen holds "₹".
+   ===================================================================================================== */
+function rb88Cc(){ try{ return rbCcOf(currentCompany && currentCompany.country); }catch(e){ return ''; } }
+function rb88NonIndia(){ return typeof currentCompany!=='undefined' && !!currentCompany && !rbIsIndia(); }
+function rb88TaxWord(){ return rb88Cc()==='us' ? 'Sales tax' : 'VAT'; }
+function rb88TaxPlace(){ return 'Tax & Returns'; }
+
+/* ---------- 3. financial-year help in the company wizard ---------- */
+function rbFyHelp88(country){
+  const c = String(country || '').trim(); if(!c || c==='India') return 'In India this is 1 April.';
+  const cc = rbCcOf(c);
+  return ({
+    ae:'Most UAE companies use 1 January (a calendar year).',
+    ke:'Most Kenyan companies use a calendar year (1 January); any 12-month period is allowed.',
+    bw:'Many Botswana companies use 1 July (the tax year) or 1 April; any 12-month period is allowed.',
+    gh:'Ghana’s tax year is the calendar year (1 January); a different 12-month period needs GRA approval.',
+    gb:'Any 12-month period is allowed. Many UK companies start on 1 April or 1 January; sole traders often use 6 April (the tax year).',
+    ie:'Any 12-month period is allowed; many Irish companies use 1 January. Sole traders are taxed on the calendar year.',
+    us:'Most US businesses use a calendar year (1 January); corporations may choose a fiscal year.'
+  })[cc] || 'The first day of your company’s financial year.';
+}
+
+/* ---------- open tax items for the country (used by the badge and the health score) ---------- */
+function rb88TaxOpen(){
+  const run = () => {
+    let f = [];
+    try{ const b = fyBoundsForLabel(fyLabelForDate(aiToday())); f = auditChecksStatutory({ bounds:b, vouchers:state.vouchers || [] }) || []; }catch(e){ f = []; }
+    const tax = f.filter(x => (x.severity==='high' || x.severity==='medium') && /VAT|sales tax|withholding|return|filed|eTIMS|PAYE|941|1099|tax|nexus|filing/i.test(x.category || ''));
+    const overdue = tax.filter(x => /overdue|not (marked )?filed|not remitted/i.test(x.category || ''));
+    return { tax, overdue };
+  };
+  try{ return typeof aiCache==='function' ? aiCache('rb88tax|' + (currentCompany && currentCompany.id), run) : run(); }catch(e){ return run(); }
+}
+
+/* ---------- 2. health badge ---------- */
+financialHealthBadges = (o => function(){
+  const list = o.apply(this, arguments); if(!rb88NonIndia() || !Array.isArray(list)) return list;
+  const us = rb88Cc()==='us', t = rb88TaxOpen().tax, n = t.length;
+  return list.map(b => b && b.id==='gst' ? { ...b, label: us ? 'Sales Tax Ready' : 'VAT Ready', ok: n===0,
+    detail: n===0 ? `No overdue ${us ? 'sales tax' : 'VAT'} returns or open tax items this year.` : `${n} tax item${n===1 ? '' : 's'} to sort out (${t.slice(0, 2).map(x => x.category).join(', ')}${n > 2 ? ' and more' : ''}). See ${rb88TaxPlace()}.` } : b);
+})(financialHealthBadges);
+
+/* ---------- 1. AI inbox ---------- */
+aiInbox = (o => function(){
+  const items = o.apply(this, arguments); if(!rb88NonIndia() || !Array.isArray(items)) return items;
+  return items.filter(it => !(it && /^(tds|advtax|2b)\|/.test(String(it.key || ''))));
+})(aiInbox);
+
+/* ---------- 5a. health score: "Tax returns filed" from the country's own returns ---------- */
+aiHealth = (o => function(){
+  const r = o.apply(this, arguments); if(!rb88NonIndia() || !r || !Array.isArray(r.parts)) return r;
+  const over = rb88TaxOpen().overdue.length, w = rb88TaxWord();
+  const parts = r.parts.map(p => p.k==='gst' ? { ...p, label:`${w} returns filed`, got: over===0 ? 15 : over<=2 ? 9 : 3, tip: over ? `${over} return${over===1 ? '' : 's'} past due (mark the filed ones in ${rb88TaxPlace()})` : 'No returns overdue', go:'gst' } : p);
+  const score = Math.round(parts.reduce((s, p) => s + p.got, 0));
+  return { ...r, parts, score, grade: score>=85 ? 'Excellent' : score>=70 ? 'Good' : score>=50 ? 'Needs work' : 'At risk' };
+})(aiHealth);
+
+/* ---------- 5b. AI chat: India-only questions ---------- */
+aiChatAnswer = (o => function(raw){
+  const low = String(raw || '').toLowerCase();
+  if(rb88NonIndia() && /\btds\b|advance tax|gstr|\bitc\b|\b2b\b|\bgst\b/.test(low)){
+    const us = rb88Cc()==='us', ctry = rbCountry ? rbCountry() : 'this country';
+    return { text:`TDS, advance tax, GST and GSTR-2B are Indian rules. For ${ctry}, ${us ? 'sales tax, withholding and estimated tax payments' : 'VAT, withholding and tax instalments'} are worked out under ${rb88TaxPlace()}.`, actions:[{ label:`Open ${rb88TaxPlace()}`, act:'go:gst' }] };
+  }
+  return o.apply(this, arguments);
+})(aiChatAnswer);
+
+/* ---------- 4. employee form note (US, UK, Ireland) ---------- */
+employeeDraftForm = (o => function(){
+  let h = o.apply(this, arguments); if(!rb88NonIndia() || typeof h!=='string') return h;
+  const cc = rb88Cc();
+  const note = ({
+    us:'The payroll / HR number and the state UI number go on Form 941, the W-2 and state wage reports under Payroll → Federal &amp; State. Leave blank if not yet issued.',
+    gb:'The payroll ID goes on the Full Payment Submission (FPS) to HMRC under Payroll → HMRC (RTI). Leave blank if not yet issued.',
+    ie:'The employment ID goes on the payroll submission to Revenue under Payroll → Revenue (PAYE). Leave blank if not yet issued.'
+  })[cc] || 'These numbers go on the payroll returns under Payroll. Leave blank if not yet issued.';
+  const ph = ({ us:['e.g. EMP-0042', 'State unemployment (UI) account no.'], gb:['e.g. 000123', 'Payroll ID sent on the FPS'], ie:['e.g. 000123', 'Employment ID from the RPN'] })[cc] || ['', ''];
+  h = h.split('placeholder="12-digit Universal Account No."').join(`placeholder="${ph[0]}"`).split('placeholder="10-digit Insured Person No."').join(`placeholder="${ph[1]}"`);
+  return h.replace(/<p class="muted" style="font-size:11px;">UAN and ESI Number feed[\s\S]*?<\/p>/, `<p class="muted" style="font-size:11px;">${note}</p>`);
+})(employeeDraftForm);
+
+/* ---------- 5c. screen wording ---------- */
+rbIntlTextPairs = (o => function(){
+  const cc = rb88Cc(), us = cc==='us', idName = us ? 'EIN' : cc==='gb' || cc==='ie' ? 'VAT number' : null;
+  const fix = b => { let x = b; if(us) x = x.replace(/\bVAT\b/g, 'sales tax'); if(idName) x = x.replace(/\btax ID\b/g, idName); return x; };
+  const w = rb88TaxWord();
+  const extra = [
+    ['Statutory Tax Report (PF / ESI / PT / TDS)', 'Statutory payroll report'],
+    ['Export gets the full per-employee, per-month breakup (with PAN) for filing — this on-screen summary is just the totals. Add UAN and ESI (IP) Number on an employee\'s record (Bank &amp; Statutory Details) to have them picked up by the PF ECR / ESI Contribution File downloads under the Statutory Files tab.',
+     'Export gets the full per-employee, per-month breakup for filing — this on-screen summary is just the totals.'],
+    ['UAN and ESI Number feed the PF ECR / ESI Contribution File downloads under Payroll → Statutory Files — leave blank if not yet allotted.', 'These numbers go on the payroll returns under Payroll. Leave blank if not yet issued.'],
+    ['GST &amp; Tax Copilot', 'Tax Copilot'], ['GST & Tax Copilot', 'Tax Copilot'],
+    ['GST returns filed', `${w} returns filed`], ['(mark the filed ones in GST)', `(mark the filed ones in ${rb88TaxPlace()})`],
+    ['No GST on ', `No ${w.toLowerCase()} on `]
+  ];
+  return extra.concat(o.apply(this, arguments).map(([a, b]) => [a, fix(b)]));
+})(rbIntlTextPairs);
+// the US and UK/Ireland money wrappers return early when a screen holds "₹" — run the wording swap after them as well
+rbDisplayCurrency = (o => function(html){
+  const h = o.apply(this, arguments);
+  return typeof h==='string' && rb88NonIndia() ? rbIntlText(h) : h;
+})(rbDisplayCurrency);
 
 </script>
 </body>
