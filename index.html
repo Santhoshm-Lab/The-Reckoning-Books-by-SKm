@@ -9805,6 +9805,300 @@ firebase.initializeApp(FIREBASE_CONFIG);
 try{ rbAppCheckFor(firebase.app()); }catch(e){}
 const fbAuth = firebase.auth();
 const db = firebase.firestore();
+// ── Compact storage for a company's big lists ─────────────────────────────────────────────────────
+// Every company lives on one Firestore document, and Firestore caps a document at 1 MiB. Vouchers,
+// payroll vouchers and the other long lists below are what fill it, and their JSON compresses very
+// well (5–15× on real books). So, for company documents and their year archives only, each of these
+// lists is stored gzip-compressed in a Blob field named "z_<field>" instead of the plain field.
+// The rest of the app never sees this: reads come back through snapshot.data() already expanded
+// into the plain field, and writes of the plain field are compressed on the way out.
+// - Old documents keep working: plain fields are read as before, and are compressed the first time
+//   the company is opened by someone who can edit it (rbzMigrateOpenCompany below).
+// - Browsers without CompressionStream keep writing plain fields (and clear the z_ copy), so the
+//   two forms never disagree. Reading never needs CompressionStream: the gunzip below is plain JS.
+// - Writes to one document are handed to Firestore in the order the app made them, even though
+//   compressing is asynchronous, so a later save can never be overtaken by an earlier one.
+const RBZ = (function(){
+  const FS = firebase.firestore;
+  const FIELDS = ['vouchers','salaryVouchers','voucherAuditLog','automationLog','stockAdjustments','pendingVouchers',
+    'quotations','salesOrders','purchaseOrders','deliveryChallans','stockTransfers','bankClears','reconciliations'];
+  const FSET = new Set(FIELDS);
+  const PATH_RE = /^companies\/[^\/]+(\/archives\/[^\/]+)?$/;
+  const canZip = typeof CompressionStream === 'function' && typeof TextEncoder === 'function' && typeof Response === 'function';
+  const R = { FIELDS, canZip, enabled: canZip, ratio: {}, plain: {}, PATH_RE };
+
+  // ---- gunzip (RFC 1952 wrapper around RFC 1951 inflate), checked with CRC-32 and length ----
+  const LBASE=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LEXT=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DBASE=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DEXT=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const ORDER=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  // Canonical Huffman code as a lookup table: index by the next 'bits' input bits (LSB-first) to get
+  // (symbol << 4) | codeLength. Codes are bit-reversed so the table can be indexed directly.
+  function table(lens, n){
+    let max = 0; const count = new Uint16Array(16);
+    for(let i=0;i<n;i++){ count[lens[i]]++; if(lens[i]>max) max = lens[i]; }
+    count[0] = 0;
+    if(!max) return { bits: 1, t: new Int32Array(2).fill(-1) };
+    let left = 1;
+    for(let l=1;l<16;l++){ left <<= 1; left -= count[l]; if(left < 0) throw new Error('rbz: bad code lengths'); }
+    const next = new Uint16Array(16); let code = 0;
+    for(let l=1;l<16;l++){ code = (code + count[l-1]) << 1; next[l] = code; }
+    const size = 1 << max, t = new Int32Array(size).fill(-1);
+    for(let s=0;s<n;s++){
+      const l = lens[s]; if(!l) continue;
+      let c = next[l]++, r = 0;
+      for(let i=0;i<l;i++){ r = (r << 1) | (c & 1); c >>= 1; }
+      for(let j=r;j<size;j+=(1<<l)) t[j] = (s << 4) | l;
+    }
+    return { bits: max, t };
+  }
+  let FIXED_L = null, FIXED_D = null;
+  function inflateRaw(inp, start){
+    let ip = start, bb = 0, bc = 0, op = 0;
+    let out = new Uint8Array(Math.max(1 << 16, inp.length * 8));
+    const need = n => { if(op + n > out.length){ let m = out.length * 2; while(m < op + n) m *= 2; const o = new Uint8Array(m); o.set(out.subarray(0, op)); out = o; } };
+    const fill = n => { while(bc < n){ if(ip >= inp.length) throw new Error('rbz: truncated data'); bb |= inp[ip++] << bc; bc += 8; } };
+    const bits = n => { if(!n) return 0; fill(n); const v = bb & ((1 << n) - 1); bb >>>= n; bc -= n; return v; };
+    const sym = h => {
+      // Peek up to h.bits bits; near the end of input there may be fewer, which is fine for short codes.
+      while(bc < h.bits && ip < inp.length){ bb |= inp[ip++] << bc; bc += 8; }
+      const e = h.t[bb & ((1 << h.bits) - 1)];
+      if(e < 0 || (e & 15) > bc) throw new Error('rbz: bad code');
+      bb >>>= (e & 15); bc -= (e & 15); return e >> 4;
+    };
+    let last = 0;
+    while(!last){
+      last = bits(1); const type = bits(2);
+      if(type === 0){
+        ip -= bc >> 3; bb = 0; bc = 0; // drop the partial byte; give back whole bytes read ahead
+        if(ip + 4 > inp.length) throw new Error('rbz: truncated data');
+        const len = inp[ip] | (inp[ip+1] << 8), nlen = inp[ip+2] | (inp[ip+3] << 8); ip += 4;
+        if(len !== (~nlen & 0xffff)) throw new Error('rbz: bad stored block');
+        if(ip + len > inp.length) throw new Error('rbz: truncated data');
+        need(len); out.set(inp.subarray(ip, ip + len), op); ip += len; op += len;
+        continue;
+      }
+      let lt, dt;
+      if(type === 1){
+        if(!FIXED_L){
+          const l = new Uint8Array(288); l.fill(8,0,144); l.fill(9,144,256); l.fill(7,256,280); l.fill(8,280,288);
+          FIXED_L = table(l, 288); FIXED_D = table(new Uint8Array(30).fill(5), 30);
+        }
+        lt = FIXED_L; dt = FIXED_D;
+      } else if(type === 2){
+        const nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+        if(nlen > 286 || ndist > 30) throw new Error('rbz: bad counts');
+        const cl = new Uint8Array(19);
+        for(let i=0;i<ncode;i++) cl[ORDER[i]] = bits(3);
+        const ct = table(cl, 19), lens = new Uint8Array(nlen + ndist);
+        for(let i=0;i<nlen+ndist;){
+          const s = sym(ct);
+          if(s < 16){ lens[i++] = s; continue; }
+          let rep, val = 0;
+          if(s === 16){ if(!i) throw new Error('rbz: bad repeat'); val = lens[i-1]; rep = 3 + bits(2); }
+          else if(s === 17) rep = 3 + bits(3);
+          else rep = 11 + bits(7);
+          if(i + rep > nlen + ndist) throw new Error('rbz: bad repeat');
+          while(rep--) lens[i++] = val;
+        }
+        if(!lens[256]) throw new Error('rbz: no end code');
+        lt = table(lens.subarray(0, nlen), nlen); dt = table(lens.subarray(nlen), ndist);
+      } else throw new Error('rbz: bad block type');
+      for(;;){
+        const s = sym(lt);
+        if(s < 256){ need(1); out[op++] = s; continue; }
+        if(s === 256) break;
+        const li = s - 257; if(li >= 29) throw new Error('rbz: bad length');
+        const len = LBASE[li] + bits(LEXT[li]);
+        const ds = sym(dt); if(ds >= 30) throw new Error('rbz: bad distance');
+        const dist = DBASE[ds] + bits(DEXT[ds]);
+        if(dist > op) throw new Error('rbz: distance too far');
+        need(len);
+        for(let k=0;k<len;k++){ out[op] = out[op - dist]; op++; }
+      }
+    }
+    return { out: out.subarray(0, op), end: ip - (bc >> 3) };
+  }
+  let CRC = null;
+  function crc32(u8){
+    if(!CRC){ CRC = new Int32Array(256); for(let n=0;n<256;n++){ let c = n; for(let k=0;k<8;k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c; } }
+    let c = -1; for(let i=0;i<u8.length;i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
+  function gunzip(u8){
+    if(u8.length < 18 || u8[0] !== 0x1f || u8[1] !== 0x8b || u8[2] !== 8) throw new Error('rbz: not gzip');
+    const flg = u8[3]; let p = 10;
+    if(flg & 4){ p += 2 + (u8[p] | (u8[p+1] << 8)); }
+    if(flg & 8){ while(u8[p++]); }
+    if(flg & 16){ while(u8[p++]); }
+    if(flg & 2) p += 2;
+    const { out, end } = inflateRaw(u8, p);
+    const crc = (u8[end] | (u8[end+1] << 8) | (u8[end+2] << 16) | (u8[end+3] << 24)) >>> 0;
+    const isize = (u8[end+4] | (u8[end+5] << 8) | (u8[end+6] << 16) | (u8[end+7] << 24)) >>> 0;
+    if(isize !== (out.length >>> 0) || crc !== crc32(out)) throw new Error('rbz: checksum mismatch');
+    return out;
+  }
+  async function gzip(str){
+    const stream = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  R.gunzip = gunzip; R.gzip = gzip; R.crc32 = crc32;
+
+  // ---- reading: expand z_ fields inside snapshot.data() ----
+  const textCache = new WeakMap(); // snapshot -> { field: json text } so repeat data() calls skip the gunzip
+  const dec = typeof TextDecoder === 'function' ? new TextDecoder() : null;
+  function expand(snap, obj){
+    if(!obj || typeof obj !== 'object') return obj;
+    let path = ''; try{ path = snap.ref.path; }catch(e){}
+    if(!PATH_RE.test(path)) return obj;
+    let cache = textCache.get(snap); const plainHere = [];
+    for(const f of FIELDS){
+      const z = obj['z_' + f];
+      if(z !== undefined){
+        delete obj['z_' + f];
+        if(z && typeof z.toUint8Array === 'function'){
+          if(!cache){ cache = {}; textCache.set(snap, cache); }
+          let txt = cache[f];
+          if(txt === undefined){
+            const u8 = z.toUint8Array(), raw = gunzip(u8);
+            txt = cache[f] = dec.decode(raw);
+            R.ratio[path + '|' + f] = u8.length / Math.max(1, raw.length);
+          }
+          const packed = JSON.parse(txt);
+          // A plain copy next to the compressed one can only come from a browser still running the
+          // previous version of the app (a tab left open across an update). Keep both rather than drop
+          // either: same id -> the plain (newer) copy wins; anything only in one of them is kept.
+          // The next save from this version stores the merged list compressed and clears the plain one.
+          if(isArr(obj[f]) && isArr(packed)){ obj[f] = mergeLists(packed, obj[f], path, f); plainHere.push(f); }
+          else obj[f] = packed;
+        }
+      } else if(Array.isArray(obj[f]) && obj[f].length) plainHere.push(f);
+    }
+    if(plainHere.length) R.plain[path] = plainHere; else delete R.plain[path];
+    return obj;
+  }
+  function mergeLists(packed, plain, path, f){
+    const key = x => x && typeof x === 'object' && x.id != null ? 'id:' + x.id : 'j:' + JSON.stringify(x);
+    const out = packed.slice(), at = new Map();
+    out.forEach((x, i) => at.set(key(x), i));
+    for(const x of plain){ const k = key(x); if(at.has(k)) out[at.get(k)] = x; else { at.set(k, out.length); out.push(x); } }
+    (R.mixed = R.mixed || {})[path] = (R.mixed[path] || []).concat(f);
+    console.warn('Storage: merged a plain and a compressed copy of', f, 'on', path);
+    return out;
+  }
+  for(const C of [FS.DocumentSnapshot, FS.QueryDocumentSnapshot]){
+    if(!C || !C.prototype || !Object.prototype.hasOwnProperty.call(C.prototype, 'data')) continue;
+    const orig = C.prototype.data;
+    C.prototype.data = function(){ return expand(this, orig.apply(this, arguments)); };
+  }
+
+  // ---- writing: compress the big lists, in order, per document ----
+  const queues = new Map(); // path -> { tail: Promise, n: pending count }
+  function isArr(v){ return Array.isArray(v); }
+  function touches(data){ if(!data || typeof data !== 'object') return false; for(const f of FIELDS) if(f in data || ('z_' + f) in data) return true; return false; }
+  async function pack(path, data, merge, texts){
+    const out = {};
+    for(const k of Object.keys(data)){
+      if(k.startsWith('z_') && FSET.has(k.slice(2))) continue; // never let the app write z_ fields directly
+      if(!FSET.has(k)){ out[k] = data[k]; continue; }
+      const v = data[k];
+      if(R.enabled && isArr(v)){
+        const txt = texts[k], u8 = await gzip(txt);
+        out['z_' + k] = FS.Blob.fromUint8Array(u8);
+        if(merge) out[k] = FS.FieldValue.delete();
+        R.ratio[path + '|' + k] = u8.length / Math.max(1, new Blob([txt]).size);
+      } else {
+        out[k] = v;
+        if(merge) out['z_' + k] = FS.FieldValue.delete();
+        if(isArr(v)) delete R.ratio[path + '|' + k];
+      }
+    }
+    return out;
+  }
+  function run(ref, path, fn){
+    let q = queues.get(path); if(!q){ q = { tail: Promise.resolve(), n: 0 }; queues.set(path, q); }
+    q.n++;
+    // The chain carries { p } so it moves on as soon as the write is handed to Firestore, not when the
+    // server confirms it — offline, confirmations can take hours and later saves must not wait.
+    const issued = q.tail.then(fn);
+    q.tail = issued.then(()=>{}, ()=>{}).then(()=>{ if(--q.n === 0 && queues.get(path) === q) queues.delete(path); });
+    return issued.then(x => x.p);
+  }
+  function watch(path, p){
+    return p.then(v => { R.afterWrite(path); return v; }, err => {
+      const m = String(err && (err.message || err));
+      if(/maximum allowed size|exceeds the maximum|too large/i.test(m)) R.onTooBig(path, err);
+      throw err;
+    });
+  }
+  const origSet = FS.DocumentReference.prototype.set;
+  FS.DocumentReference.prototype.set = function(data, opts){
+    const path = this.path;
+    if(!PATH_RE.test(path) || (opts && opts.mergeFields)) return origSet.apply(this, arguments);
+    const q = queues.get(path);
+    if(!touches(data)){
+      if(!q) return watch(path, origSet.apply(this, arguments));
+      return watch(path, run(this, path, () => ({ p: origSet.call(this, data, opts) })));
+    }
+    const merge = !!(opts && opts.merge);
+    // Take the JSON now, so edits the app makes to these arrays after calling set() don't leak in.
+    const texts = {};
+    if(R.enabled) for(const f of FIELDS) if(isArr(data[f])) texts[f] = JSON.stringify(data[f]);
+    return watch(path, run(this, path, async () => {
+      const packed = await pack(path, data, merge, texts);
+      return { p: opts === undefined ? origSet.call(this, packed) : origSet.call(this, packed, opts) };
+    }));
+  };
+  const origUpdate = FS.DocumentReference.prototype.update;
+  FS.DocumentReference.prototype.update = function(data){
+    const path = this.path;
+    if(!PATH_RE.test(path) || arguments.length !== 1 || !touches(data)){
+      if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(this, path, () => ({ p: origUpdate.apply(this, a) }))); }
+      return origUpdate.apply(this, arguments);
+    }
+    const texts = {};
+    if(R.enabled) for(const f of FIELDS) if(isArr(data[f])) texts[f] = JSON.stringify(data[f]);
+    return watch(path, run(this, path, async () => ({ p: origUpdate.call(this, await pack(path, data, true, texts)) })));
+  };
+  R._rawSet = (ref, d, o) => origSet.call(ref, d, o); // tests only: write exactly as an older app version would
+  R.flush = path => { const q = queues.get(path); return q ? q.tail : Promise.resolve(); };
+
+  // ---- size estimate for the storage meter ----
+  // Plain fields count at their JSON size. Compressed lists count at their JSON size times the ratio
+  // last seen for that list (from the latest read or write), so the meter moves as vouchers are added.
+  R.estimate = function(company){
+    if(!company || typeof company !== 'object') return 0;
+    const path = 'companies/' + company.id;
+    let rest = {}, bytes = 0;
+    for(const k of Object.keys(company)){
+      if(!FSET.has(k) || !isArr(company[k])){ rest[k] = company[k]; continue; }
+      const len = new Blob([JSON.stringify(company[k])]).size;
+      const r = R.ratio[path + '|' + k];
+      bytes += (r === undefined ? len : Math.ceil(len * r)) + k.length + 3;
+    }
+    return bytes + new Blob([JSON.stringify(rest)]).size;
+  };
+  // Re-save a document's plain lists in compressed form. Runs inside the document's write queue and
+  // reads the document first, so it always re-saves what is stored now and any save the app makes
+  // meanwhile is handed to Firestore after it (and so wins).
+  R.migrate = function(ref){
+    const path = ref.path;
+    if(!R.enabled || !PATH_RE.test(path)) return Promise.resolve(false);
+    return run(ref, path, async () => {
+      const snap = await ref.get();
+      const d = snap.exists ? snap.data() : null; // data() is what records which lists are still plain
+      const fields = d ? (R.plain[path] || []) : [];
+      if(!fields.length) return { p: Promise.resolve(false) };
+      const data = {}, texts = {};
+      for(const f of fields) if(isArr(d[f])){ data[f] = d[f]; texts[f] = JSON.stringify(d[f]); }
+      const packed = await pack(path, data, true, texts);
+      return { p: origSet.call(ref, packed, { merge: true }).then(() => { delete R.plain[path]; return true; }) };
+    });
+  };
+  R.afterWrite = function(){}; R.onTooBig = function(){};
+  return R;
+})();
 // Dark mode: declared this early (rather than alongside the other UI state further down) so it can
 // be applied before first paint, with no flash of the wrong palette.
 let darkMode = false;
@@ -12594,9 +12888,11 @@ function companyLastActivity(company){
 // items, etc.) is embedded directly on the doc (see the data-model note near loadAdminPanelData()),
 // so JSON-stringifying the in-memory object is a fair stand-in for what Firestore actually stores;
 // there's no client-readable per-document size API to read the real figure from.
+// Lists kept compressed on the document (see RBZ near the top of this script) are counted at their
+// compressed size, using the ratio last seen for that list.
 function companyStorageBytes(company){
-  try{ return new Blob([JSON.stringify(company)]).size; }
-  catch(e){ return 0; }
+  try{ return RBZ.estimate(company); }
+  catch(e){ try{ return new Blob([JSON.stringify(company)]).size; }catch(_){ return 0; } }
 }
 function fmtBytes(n){
   if(!n) return '0 KB';
@@ -12625,6 +12921,40 @@ function storageUsageSection(){
     <p class="muted" style="font-size:11px;margin:6px 0 0;">This company's ledgers, vouchers, items and every other record are stored in one document, capped at 1 MiB by the database itself — voucher attachments (bills/receipts) are stored separately and don't count against this. ${pct>=70 ? 'Getting close to the limit — consider closing and eventually archiving older financial years.' : 'Plenty of headroom for a typical business.'}</p>
   `;
 }
+// Storage warnings: once per browser session per company at 70% and again at 90% of the 1 MiB
+// record, checked a moment after each save to the open company and once after opening it.
+function rbzStorageCheck(){
+  if(!currentCompany || isReadOnlyMode()) return;
+  const pct = companyStorageBytes({...currentCompany, ...state}) / FIRESTORE_DOC_LIMIT_BYTES * 100;
+  const level = pct >= 90 ? 90 : pct >= 70 ? 70 : 0;
+  if(!level) return;
+  const key = 'rb_storeWarn_' + currentCompany.id;
+  let seen = 0; try{ seen = Number(sessionStorage.getItem(key)) || 0; }catch(e){}
+  if(seen >= level) return;
+  try{ sessionStorage.setItem(key, String(level)); }catch(e){}
+  if(level === 90) toast(`Storage for this company is ${pct.toFixed(0)}% full. Close and 📦 Archive past financial years (Edit Company → Year-End Close) to move their vouchers out, or contact support, before it reaches 100% and saving stops.`, {type:'error'});
+  else toast(`Storage for this company is ${pct.toFixed(0)}% full. You can see it under Edit Company → Storage Usage.`, {type:'info'});
+}
+RBZ.afterWrite = (() => { let t = null; return path => {
+  if(!currentCompany || path !== 'companies/' + currentCompany.id) return;
+  clearTimeout(t); t = setTimeout(() => { try{ rbzStorageCheck(); }catch(e){} }, 2500);
+}; })();
+RBZ.onTooBig = (() => { let last = 0; return () => {
+  if(Date.now() - last < 30000) return; last = Date.now();
+  toast('This company has reached its storage limit, so the last change could not be saved. Close and 📦 Archive past financial years (Edit Company → Year-End Close), or contact support.', {type:'error'});
+}; })();
+// Opening a company stored the old (uncompressed) way compresses it once, for anyone who can edit it.
+enterCompanyApp = (o => async function(){
+  const r = await o.apply(this, arguments);
+  try{
+    const id = currentCompany && currentCompany.id;
+    if(id && RBZ.enabled && RBZ.plain['companies/' + id] && !adminViewOnlyCompanyId && !currentCompany.frozen && !isSharedDemoId(id)){
+      RBZ.migrate(db.collection('companies').doc(id)).catch(e => console.warn('Storage compaction skipped', e));
+    }
+  }catch(e){}
+  setTimeout(() => { try{ rbzStorageCheck(); }catch(e){} }, 4000);
+  return r;
+})(enterCompanyApp);
 function adminFilteredCompanies(){
   const q = adminCompanySearch.trim().toLowerCase();
   if(!q) return companies;
