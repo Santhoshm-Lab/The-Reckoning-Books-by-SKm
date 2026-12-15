@@ -9838,6 +9838,11 @@ const RBZ = (function(){
   const PATH_RE = /^companies\/[^\/]+(\/archives\/[^\/]+)?$/;
   const canZip = typeof CompressionStream === 'function' && typeof TextEncoder === 'function' && typeof Response === 'function';
   const R = { canZip, enabled: typeof TextEncoder === 'function', ratio: {}, plain: {}, man: {}, gcs: {}, seg: {}, segOK: null, PATH_RE, KEEP, MIN_ZIP };
+  // On a preview website (Firebase preview channels have "--" in their address) only companies whose
+  // name starts with "TEST" are converted, because a preview shares the live database with the live
+  // site, which may still be an older version. Everywhere else every company is converted.
+  R.preview = typeof location !== 'undefined' && /--/.test(location.hostname || '');
+  R.names = {};
   const isMeta = k => k === 'zgc' || k.startsWith('z_') || k.startsWith('zs_');
   const zable = (k, v) => Array.isArray(v) && !KEEP.has(k) && !isMeta(k);
 
@@ -9970,6 +9975,12 @@ const RBZ = (function(){
   function idHash(s){ let h = 0x811c9dc5; for(let i=0;i<s.length;i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); return (h ^ (h >>> 15)) >>> 0; }
   const keyOf = path => { const p = path.split('/'); return p.length > 2 ? 'a' + p[3] : 'm'; };
   const coOf = path => path.split('/')[1];
+  function allowed(path, data){
+    if(!R.preview) return true;
+    const n = data && typeof data.name === 'string' && path.split('/').length === 2 ? data.name : R.names[coOf(path)];
+    return /^test/i.test(String(n || '').trim());
+  }
+  R.allowed = allowed;
   const safeF = f => String(f).replace(/[^A-Za-z0-9_]/g, '_');
   const pieceRef = (co, id) => db.collection('companies').doc(co).collection(PIECES).doc(id);
   const tsMs = t => t && typeof t.toMillis === 'function' ? t.toMillis() : Date.now(); // pending server time = now
@@ -10001,6 +10012,7 @@ const RBZ = (function(){
     const man = {};
     for(const k of Object.keys(raw)) if(k.startsWith('zs_') && raw[k] && isArr(raw[k].s)) man[k.slice(3)] = raw[k].s.slice();
     R.man[path] = man; R.gcs[path] = Object.assign({}, raw.zgc || {});
+    if(path.split('/').length === 2 && typeof raw.name === 'string') R.names[coOf(path)] = raw.name;
   }
   async function loadPieces(snap, opts){
     if(!snap.exists) return;
@@ -10115,14 +10127,15 @@ const RBZ = (function(){
   async function gzipText(t){ return canZip ? gzip(t) : gzipStored(t); }
   // Runs synchronously inside set()/update(): takes the JSON of every list now, so edits the app makes
   // to these arrays after calling set() can't leak into the save.
-  function plan(data){
+  function plan(path, data){
     const p = {};
     if(!data || typeof data !== 'object') return p;
+    const ok = allowed(path, data);
     for(const k of Object.keys(data)){
       const v = data[k];
       if(!zable(k, v)) continue;
       const whole = JSON.stringify(v), size = utf8(whole);
-      if(!R.enabled || size < MIN_ZIP) p[k] = { mode: 'plain' };
+      if(!ok || !R.enabled || size < MIN_ZIP) p[k] = { mode: 'plain' };
       else if(size <= (canZip ? INLINE_RAW_MAX : 32 * 1024) || R.segOK === 'denied') p[k] = { mode: 'inline', text: whole, size };
       else p[k] = { mode: 'pieces', text: whole, size, pieces: cut(v) };
     }
@@ -10232,7 +10245,7 @@ const RBZ = (function(){
       if(!queues.get(path)) return watch(path, origSet.apply(this, arguments));
       return watch(path, run(path, () => ({ p: origSet.call(this, data, opts) })));
     }
-    const merge = !!(opts && opts.merge), pl = plan(data);
+    const merge = !!(opts && opts.merge), pl = plan(path, data);
     return watch(path, run(path, async () => {
       const { out, after, forceMerge } = await pack(this, path, data, merge, pl);
       const p = forceMerge ? origSet.call(this, out, { merge: true }) : opts === undefined ? origSet.call(this, out) : origSet.call(this, out, opts);
@@ -10247,7 +10260,7 @@ const RBZ = (function(){
       if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(path, () => ({ p: origUpdate.apply(this, a) }))); }
       return origUpdate.apply(this, arguments);
     }
-    const pl = plan(data);
+    const pl = plan(path, data);
     return watch(path, run(path, async () => {
       const { out, after } = await pack(this, path, data, true, pl);
       if(out.zgc){ for(const id of Object.keys(out.zgc)) out['zgc.' + id] = out.zgc[id]; delete out.zgc; } // update() replaces maps; add keys instead
@@ -10311,7 +10324,7 @@ const RBZ = (function(){
     return bytes + utf8(JSON.stringify(rest));
   };
   // The room one company has: list pieces lift the 1 MiB document limit, unless the rules refuse them.
-  R.limit = () => R.segOK === 'denied' ? 1024 * 1024 : 5 * 1024 * 1024;
+  R.limit = company => R.segOK === 'denied' || (company && company.id && !allowed('companies/' + company.id, company)) ? 1024 * 1024 : 5 * 1024 * 1024;
   // Re-save a document's plain lists in the compact form. Runs inside the document's write queue and
   // reads the document first, so it re-saves what is stored now, and any save the app makes meanwhile
   // is handed to Firestore after it (and so wins).
@@ -10320,12 +10333,13 @@ const RBZ = (function(){
     if(!R.enabled || !PATH_RE.test(path)) return Promise.resolve(false);
     return run(path, async () => {
       const snap = await ref.get();
+      if(!allowed(path)) return { p: Promise.resolve(false) };
       const d = snap.exists ? snap.data() : null; // data() is what records which lists are still plain
       const fields = d ? (R.plain[path] || []) : [];
       if(!fields.length) return { p: Promise.resolve(false) };
       const data = {};
       for(const f of fields) if(isArr(d[f])) data[f] = d[f];
-      const { out, after } = await pack(ref, path, data, true, plan(data));
+      const { out, after } = await pack(ref, path, data, true, plan(path, data));
       const p = origSet.call(ref, out, { merge: true }).then(() => { delete R.plain[path]; return true; });
       after();
       return { p };
@@ -13142,7 +13156,7 @@ function fmtBytes(n){
 const FIRESTORE_DOC_LIMIT_BYTES = 1024*1024;
 function storageUsageSection(){
   const bytes = companyStorageBytes({...currentCompany, ...state});
-  const limit = RBZ.limit(), pct = Math.min(100, bytes/limit*100);
+  const limit = RBZ.limit(currentCompany), pct = Math.min(100, bytes/limit*100);
   const pillClass = pct>=90 ? 'pill neg' : pct>=70 ? 'pill' : 'pill pos';
   const pillStyle = pct>=70 && pct<90 ? ' style="background:var(--border);color:var(--ink-faint);"' : '';
   const barColor = pct>=90 ? 'var(--debit)' : pct>=70 ? 'var(--gold)' : 'var(--credit)';
@@ -13161,7 +13175,7 @@ function storageUsageSection(){
 // record, checked a moment after each save to the open company and once after opening it.
 function rbzStorageCheck(){
   if(!currentCompany || isReadOnlyMode()) return;
-  const pct = companyStorageBytes({...currentCompany, ...state}) / RBZ.limit() * 100;
+  const pct = companyStorageBytes({...currentCompany, ...state}) / RBZ.limit(currentCompany) * 100;
   const level = pct >= 90 ? 90 : pct >= 70 ? 70 : 0;
   if(!level) return;
   const key = 'rb_storeWarn_' + currentCompany.id;
