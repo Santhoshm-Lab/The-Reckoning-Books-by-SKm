@@ -10018,6 +10018,7 @@ const RBZ = (function(){
   const pieceStore = new WeakMap();  // snapshot -> { field: [Uint8Array, ...] }
   const replaced = new WeakMap();    // list snapshot -> fresh snapshot (after a retry)
   const textCache = new WeakMap();   // snapshot -> { field: json text | [texts] }
+  const listOnly = new WeakSet();    // list snapshots whose pieces could not be read -- shown without their big lists
   const dec = typeof TextDecoder === 'function' ? new TextDecoder() : null;
   function noteRaw(path, raw){
     const man = {};
@@ -10062,8 +10063,15 @@ const RBZ = (function(){
     await Promise.all(qs.docs.map(async d => {
       let path = ''; try{ path = d.ref.path; }catch(e){}
       if(!PATH_RE.test(path)) return;
+      // One company whose pieces can't be read (a missing piece, a refused or timed-out read) must never
+      // empty the whole list -- an account that lists many companies would otherwise see none at all.
+      // That company is listed with its details only; opening it reads it again in full.
       try{ await loadPieces(d, opts); }
-      catch(e){ if(!e.rbzMissing) throw e; replaced.set(d, await d.ref.get(opts)); }
+      catch(e){
+        console.warn('Storage: could not read the pieces of', path, e);
+        if(e && e.rbzMissing){ try{ replaced.set(d, await d.ref.get(opts)); return; }catch(e2){ console.warn('Storage: retry failed for', path, e2); } }
+        listOnly.add(d);
+      }
     }));
     return qs;
   };
@@ -10101,6 +10109,7 @@ const RBZ = (function(){
         f = k.slice(3); delete obj[k];
         if(cache[f] === undefined){
           const parts = (pieceStore.get(snap) || {})[f];
+          if(!parts && listOnly.has(snap)) continue;
           if(!parts) throw new Error('rbz: the pieces of ' + f + ' on ' + path + ' were not loaded');
           let zb = 0, rb = 0;
           cache[f] = parts.map(u8 => { const raw = gunzip(u8); zb += u8.length; rb += raw.length; return dec.decode(raw); });
@@ -15989,9 +15998,15 @@ async function loadCompanies(){
   if(!currentUser){ companies = []; return; }
   try{
     if(isFullAdmin()){
-      const snap = await db.collection('companies').get();
-      companies = snap.docs.map(d=>d.data());
-    }else if(isTeamAccessOnlyUser()){
+      // If the full list can't be read, fall back to the same lists every other account loads (own,
+      // group, team and the shared sample companies) rather than showing no companies at all.
+      try{
+        const snap = await db.collection('companies').get();
+        companies = snap.docs.map(d=>d.data());
+        return;
+      }catch(e){ console.error('Could not load the full company list', e); toast('Some companies could not be loaded — showing the ones that could. Refresh to try again.'); }
+    }
+    if(isTeamAccessOnlyUser()){
       // An account that exists solely because it was invited via Company Team Access sees ONLY the
       // company/companies explicitly shared with it -- never the shared sample company (that's for
       // real signups exploring the app, not a scoped teammate credential), never another owner's or
