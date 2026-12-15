@@ -9805,6 +9805,550 @@ firebase.initializeApp(FIREBASE_CONFIG);
 try{ rbAppCheckFor(firebase.app()); }catch(e){}
 const fbAuth = firebase.auth();
 const db = firebase.firestore();
+// ── Compact storage for a company's big lists ─────────────────────────────────────────────────────
+// Every company lives on one Firestore document, which Firestore caps at 1 MiB. To give each company
+// far more room, every large list on a company document (and on its year archives) is stored
+// compressed, away from the plain field:
+// - a list up to INLINE_RAW_MAX of JSON is gzip-compressed into a Blob field "z_<field>" on the
+//   document itself;
+// - a bigger list is cut into pieces of about a thousand records, each gzip-compressed into its own
+//   small document under companies/{id}/rbchunks, and the main document keeps only the ordered list
+//   of piece ids in "zs_<field>". Piece ids come from their content, and where a piece starts depends
+//   only on the records' ids, so adding or editing one voucher re-uploads just the piece it sits in.
+// The rest of the app never sees any of this: get() fetches the pieces, snapshot.data() hands back
+// the plain field, and set()/update() of the plain field are converted on the way out.
+// - Old documents keep working: plain fields are read as before and converted the first time the
+//   company is opened by someone who can edit it.
+// - Pieces are never deleted straight away. A replaced piece is noted in "zgc" and removed a month
+//   later, in a transaction, only if no list points at it (see RBZ.collect), so two people saving
+//   the same company at once can never leave a list pointing at a removed piece.
+// - Browsers without CompressionStream write the same format with the data stored uncompressed.
+//   Reading never needs CompressionStream: the gunzip below is plain JS.
+// - If the database rules don't allow the pieces yet, lists are kept on the document compressed
+//   (up to the 1 MiB document limit), as before.
+// - Writes to one document are handed to Firestore in the order the app made them.
+const RBZ = (function(){
+  const FS = firebase.firestore;
+  const KEEP = new Set(['teamMemberIds']);          // read by the database rules and queries: never move
+  const MIN_ZIP = 2048;                             // lists smaller than this (JSON bytes) stay plain
+  const INLINE_RAW_MAX = 256 * 1024;                // up to this, compressed on the document itself
+  const SEG_AVG = 1024, SEG_MIN = 256, SEG_MAX = 4096, SEG_RAW_MAX = 900 * 1024; // piece sizing
+  const PIECES = 'rbchunks';
+  const DAY = 86400000, FRESH_MS = 20 * DAY, GC_MS = 30 * DAY;
+  const PATH_RE = /^companies\/[^\/]+(\/archives\/[^\/]+)?$/;
+  const canZip = typeof CompressionStream === 'function' && typeof TextEncoder === 'function' && typeof Response === 'function';
+  const R = { canZip, enabled: typeof TextEncoder === 'function', ratio: {}, plain: {}, man: {}, gcs: {}, seg: {}, segOK: null, PATH_RE, KEEP, MIN_ZIP };
+  // On a preview website (Firebase preview channels have "--" in their address) only companies whose
+  // name starts with "TEST" are converted, because a preview shares the live database with the live
+  // site, which may still be an older version. Everywhere else every company is converted.
+  R.preview = typeof location !== 'undefined' && /--/.test(location.hostname || '');
+  R.names = {};
+  const isMeta = k => k === 'zgc' || k.startsWith('z_') || k.startsWith('zs_');
+  const zable = (k, v) => Array.isArray(v) && !KEEP.has(k) && !isMeta(k);
+
+  // ---- gunzip (RFC 1952 wrapper around RFC 1951 inflate), checked with CRC-32 and length ----
+  const LBASE=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LEXT=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DBASE=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DEXT=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const ORDER=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  // Canonical Huffman code as a lookup table: index by the next 'bits' input bits (LSB-first) to get
+  // (symbol << 4) | codeLength. Codes are bit-reversed so the table can be indexed directly.
+  function table(lens, n){
+    let max = 0; const count = new Uint16Array(16);
+    for(let i=0;i<n;i++){ count[lens[i]]++; if(lens[i]>max) max = lens[i]; }
+    count[0] = 0;
+    if(!max) return { bits: 1, t: new Int32Array(2).fill(-1) };
+    let left = 1;
+    for(let l=1;l<16;l++){ left <<= 1; left -= count[l]; if(left < 0) throw new Error('rbz: bad code lengths'); }
+    const next = new Uint16Array(16); let code = 0;
+    for(let l=1;l<16;l++){ code = (code + count[l-1]) << 1; next[l] = code; }
+    const size = 1 << max, t = new Int32Array(size).fill(-1);
+    for(let s=0;s<n;s++){
+      const l = lens[s]; if(!l) continue;
+      let c = next[l]++, r = 0;
+      for(let i=0;i<l;i++){ r = (r << 1) | (c & 1); c >>= 1; }
+      for(let j=r;j<size;j+=(1<<l)) t[j] = (s << 4) | l;
+    }
+    return { bits: max, t };
+  }
+  let FIXED_L = null, FIXED_D = null;
+  function inflateRaw(inp, start){
+    let ip = start, bb = 0, bc = 0, op = 0;
+    let out = new Uint8Array(Math.max(1 << 16, inp.length * 8));
+    const need = n => { if(op + n > out.length){ let m = out.length * 2; while(m < op + n) m *= 2; const o = new Uint8Array(m); o.set(out.subarray(0, op)); out = o; } };
+    const fill = n => { while(bc < n){ if(ip >= inp.length) throw new Error('rbz: truncated data'); bb |= inp[ip++] << bc; bc += 8; } };
+    const bits = n => { if(!n) return 0; fill(n); const v = bb & ((1 << n) - 1); bb >>>= n; bc -= n; return v; };
+    const sym = h => {
+      // Peek up to h.bits bits; near the end of input there may be fewer, which is fine for short codes.
+      while(bc < h.bits && ip < inp.length){ bb |= inp[ip++] << bc; bc += 8; }
+      const e = h.t[bb & ((1 << h.bits) - 1)];
+      if(e < 0 || (e & 15) > bc) throw new Error('rbz: bad code');
+      bb >>>= (e & 15); bc -= (e & 15); return e >> 4;
+    };
+    let last = 0;
+    while(!last){
+      last = bits(1); const type = bits(2);
+      if(type === 0){
+        ip -= bc >> 3; bb = 0; bc = 0; // drop the partial byte; give back whole bytes read ahead
+        if(ip + 4 > inp.length) throw new Error('rbz: truncated data');
+        const len = inp[ip] | (inp[ip+1] << 8), nlen = inp[ip+2] | (inp[ip+3] << 8); ip += 4;
+        if(len !== (~nlen & 0xffff)) throw new Error('rbz: bad stored block');
+        if(ip + len > inp.length) throw new Error('rbz: truncated data');
+        need(len); out.set(inp.subarray(ip, ip + len), op); ip += len; op += len;
+        continue;
+      }
+      let lt, dt;
+      if(type === 1){
+        if(!FIXED_L){
+          const l = new Uint8Array(288); l.fill(8,0,144); l.fill(9,144,256); l.fill(7,256,280); l.fill(8,280,288);
+          FIXED_L = table(l, 288); FIXED_D = table(new Uint8Array(30).fill(5), 30);
+        }
+        lt = FIXED_L; dt = FIXED_D;
+      } else if(type === 2){
+        const nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+        if(nlen > 286 || ndist > 30) throw new Error('rbz: bad counts');
+        const cl = new Uint8Array(19);
+        for(let i=0;i<ncode;i++) cl[ORDER[i]] = bits(3);
+        const ct = table(cl, 19), lens = new Uint8Array(nlen + ndist);
+        for(let i=0;i<nlen+ndist;){
+          const s = sym(ct);
+          if(s < 16){ lens[i++] = s; continue; }
+          let rep, val = 0;
+          if(s === 16){ if(!i) throw new Error('rbz: bad repeat'); val = lens[i-1]; rep = 3 + bits(2); }
+          else if(s === 17) rep = 3 + bits(3);
+          else rep = 11 + bits(7);
+          if(i + rep > nlen + ndist) throw new Error('rbz: bad repeat');
+          while(rep--) lens[i++] = val;
+        }
+        if(!lens[256]) throw new Error('rbz: no end code');
+        lt = table(lens.subarray(0, nlen), nlen); dt = table(lens.subarray(nlen), ndist);
+      } else throw new Error('rbz: bad block type');
+      for(;;){
+        const s = sym(lt);
+        if(s < 256){ need(1); out[op++] = s; continue; }
+        if(s === 256) break;
+        const li = s - 257; if(li >= 29) throw new Error('rbz: bad length');
+        const len = LBASE[li] + bits(LEXT[li]);
+        const ds = sym(dt); if(ds >= 30) throw new Error('rbz: bad distance');
+        const dist = DBASE[ds] + bits(DEXT[ds]);
+        if(dist > op) throw new Error('rbz: distance too far');
+        need(len);
+        for(let k=0;k<len;k++){ out[op] = out[op - dist]; op++; }
+      }
+    }
+    return { out: out.subarray(0, op), end: ip - (bc >> 3) };
+  }
+  let CRC = null;
+  function crc32(u8){
+    if(!CRC){ CRC = new Int32Array(256); for(let n=0;n<256;n++){ let c = n; for(let k=0;k<8;k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c; } }
+    let c = -1; for(let i=0;i<u8.length;i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
+  function gunzip(u8){
+    if(u8.length < 18 || u8[0] !== 0x1f || u8[1] !== 0x8b || u8[2] !== 8) throw new Error('rbz: not gzip');
+    const flg = u8[3]; let p = 10;
+    if(flg & 4){ p += 2 + (u8[p] | (u8[p+1] << 8)); }
+    if(flg & 8){ while(u8[p++]); }
+    if(flg & 16){ while(u8[p++]); }
+    if(flg & 2) p += 2;
+    const { out, end } = inflateRaw(u8, p);
+    const crc = (u8[end] | (u8[end+1] << 8) | (u8[end+2] << 16) | (u8[end+3] << 24)) >>> 0;
+    const isize = (u8[end+4] | (u8[end+5] << 8) | (u8[end+6] << 16) | (u8[end+7] << 24)) >>> 0;
+    if(isize !== (out.length >>> 0) || crc !== crc32(out)) throw new Error('rbz: checksum mismatch');
+    return out;
+  }
+  async function gzip(str){
+    const stream = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  R.gunzip = gunzip; R.gzip = gzip; R.crc32 = crc32;
+
+  // ---- small helpers ----
+  function isArr(v){ return Array.isArray(v); }
+  const utf8 = s => typeof TextEncoder === 'function' ? new TextEncoder().encode(s).length : s.length;
+  function hashText(s){ // two independent 32-bit hashes + length: the id of a piece's content
+    let a = 0x811c9dc5, b = 0x9747b28c;
+    for(let i=0;i<s.length;i++){ const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 0x5bd1e995); b ^= b >>> 15; }
+    return (a >>> 0).toString(36) + (b >>> 0).toString(36) + s.length.toString(36);
+  }
+  function idHash(s){ let h = 0x811c9dc5; for(let i=0;i<s.length;i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); return (h ^ (h >>> 15)) >>> 0; }
+  const keyOf = path => { const p = path.split('/'); return p.length > 2 ? 'a' + p[3] : 'm'; };
+  const coOf = path => path.split('/')[1];
+  function allowed(path, data){
+    if(!R.preview) return true;
+    const n = data && typeof data.name === 'string' && path.split('/').length === 2 ? data.name : R.names[coOf(path)];
+    return /^test/i.test(String(n || '').trim());
+  }
+  R.allowed = allowed;
+  const safeF = f => String(f).replace(/[^A-Za-z0-9_]/g, '_');
+  const pieceRef = (co, id) => db.collection('companies').doc(co).collection(PIECES).doc(id);
+  const tsMs = t => t && typeof t.toMillis === 'function' ? t.toMillis() : Date.now(); // pending server time = now
+  // Cut a list into pieces. A piece ends after a record whose id hashes to 0 mod SEG_AVG (bounded by
+  // SEG_MIN/SEG_MAX records and SEG_RAW_MAX bytes), so boundaries move only around changed records.
+  function cut(arr){
+    const pieces = []; let cur = [], bytes = 2;
+    for(const it of arr){
+      const t = it === undefined || typeof it === 'function' ? 'null' : JSON.stringify(it);
+      if(cur.length && bytes + t.length + 1 > SEG_RAW_MAX){ pieces.push(cur); cur = []; bytes = 2; }
+      cur.push(t); bytes += t.length + 1;
+      const id = it && typeof it === 'object' && it.id != null ? String(it.id) : t;
+      if(cur.length >= SEG_MAX || (cur.length >= SEG_MIN && idHash(id) % SEG_AVG === 0)){ pieces.push(cur); cur = []; bytes = 2; }
+    }
+    if(cur.length) pieces.push(cur);
+    return pieces.map(p => '[' + p.join(',') + ']');
+  }
+
+  // ---- reading ----
+  const QDS = FS.QueryDocumentSnapshot, DS = FS.DocumentSnapshot;
+  const origDsData = DS.prototype.data;
+  const origQdsData = QDS && Object.prototype.hasOwnProperty.call(QDS.prototype, 'data') ? QDS.prototype.data : origDsData;
+  const rawData = snap => (QDS && snap instanceof QDS ? origQdsData : origDsData).call(snap);
+  const pieceStore = new WeakMap();  // snapshot -> { field: [Uint8Array, ...] }
+  const replaced = new WeakMap();    // list snapshot -> fresh snapshot (after a retry)
+  const textCache = new WeakMap();   // snapshot -> { field: json text | [texts] }
+  const dec = typeof TextDecoder === 'function' ? new TextDecoder() : null;
+  function noteRaw(path, raw){
+    const man = {};
+    for(const k of Object.keys(raw)) if(k.startsWith('zs_') && raw[k] && isArr(raw[k].s)) man[k.slice(3)] = raw[k].s.slice();
+    R.man[path] = man; R.gcs[path] = Object.assign({}, raw.zgc || {});
+    if(path.split('/').length === 2 && typeof raw.name === 'string') R.names[coOf(path)] = raw.name;
+  }
+  async function loadPieces(snap, opts){
+    if(!snap.exists) return;
+    const path = snap.ref.path; if(!PATH_RE.test(path)) return;
+    const raw = rawData(snap); if(!raw) return;
+    noteRaw(path, raw);
+    const fields = Object.keys(raw).filter(k => k.startsWith('zs_'));
+    if(!fields.length) return;
+    const co = coOf(path), got = {}, seen = R.seg[path] = R.seg[path] || {};
+    await Promise.all(fields.map(async k => {
+      const ids = (raw[k] && raw[k].s) || [];
+      got[k.slice(3)] = await Promise.all(ids.map(async id => {
+        const p = await pieceRef(co, id).get(opts);
+        const b = p.exists ? p.data().b : null;
+        if(!b || typeof b.toUint8Array !== 'function') throw Object.assign(new Error('rbz: missing piece ' + id + ' of ' + path), { rbzMissing: true });
+        const u8 = b.toUint8Array();
+        seen[id] = { t: tsMs(p.data().t), at: Date.now(), size: u8.length };
+        return u8;
+      }));
+    }));
+    pieceStore.set(snap, got);
+  }
+  const origDocGet = FS.DocumentReference.prototype.get;
+  FS.DocumentReference.prototype.get = async function(opts){
+    const path = this.path;
+    if(!PATH_RE.test(path)) return origDocGet.apply(this, arguments);
+    for(let tries = 0;; tries++){
+      const snap = await origDocGet.apply(this, arguments);
+      try{ await loadPieces(snap, opts); return snap; }
+      catch(e){ if(!e.rbzMissing || tries >= 2) throw e; await new Promise(r => setTimeout(r, 400 * (tries + 1))); }
+    }
+  };
+  const origQueryGet = FS.Query.prototype.get;
+  FS.Query.prototype.get = async function(opts){
+    const qs = await origQueryGet.apply(this, arguments);
+    await Promise.all(qs.docs.map(async d => {
+      let path = ''; try{ path = d.ref.path; }catch(e){}
+      if(!PATH_RE.test(path)) return;
+      try{ await loadPieces(d, opts); }
+      catch(e){ if(!e.rbzMissing) throw e; replaced.set(d, await d.ref.get(opts)); }
+    }));
+    return qs;
+  };
+  function mergeLists(packed, plain, path, f){
+    // A plain copy next to the compressed one can only come from a browser still running an older
+    // version of the app (a tab left open across an update). Keep both rather than drop either:
+    // same id -> the plain (newer) copy wins; anything only in one of them is kept.
+    const key = x => x && typeof x === 'object' && x.id != null ? 'id:' + x.id : 'j:' + JSON.stringify(x);
+    const out = packed.slice(), at = new Map();
+    out.forEach((x, i) => at.set(key(x), i));
+    for(const x of plain){ const k = key(x); if(at.has(k)) out[at.get(k)] = x; else { at.set(k, out.length); out.push(x); } }
+    (R.mixed = R.mixed || {})[path] = (R.mixed[path] || []).concat(f);
+    console.warn('Storage: merged a plain and a compressed copy of', f, 'on', path);
+    return out;
+  }
+  function expand(snap, obj){
+    if(!obj || typeof obj !== 'object') return obj;
+    let path = ''; try{ path = snap.ref.path; }catch(e){}
+    if(!PATH_RE.test(path)) return obj;
+    if(replaced.has(snap)) return replaced.get(snap).data();
+    let cache = textCache.get(snap); if(!cache){ cache = {}; textCache.set(snap, cache); }
+    const plainHere = [], done = new Set();
+    delete obj.zgc;
+    for(const k of Object.keys(obj)){
+      let f, packed;
+      if(k.startsWith('z_')){
+        f = k.slice(2); const z = obj[k]; delete obj[k];
+        if(!z || typeof z.toUint8Array !== 'function') continue;
+        if(cache[f] === undefined){
+          const u8 = z.toUint8Array(), raw = gunzip(u8);
+          cache[f] = dec.decode(raw); R.ratio[path + '|' + f] = u8.length / Math.max(1, raw.length);
+        }
+        packed = JSON.parse(cache[f]);
+      } else if(k.startsWith('zs_')){
+        f = k.slice(3); delete obj[k];
+        if(cache[f] === undefined){
+          const parts = (pieceStore.get(snap) || {})[f];
+          if(!parts) throw new Error('rbz: the pieces of ' + f + ' on ' + path + ' were not loaded');
+          let zb = 0, rb = 0;
+          cache[f] = parts.map(u8 => { const raw = gunzip(u8); zb += u8.length; rb += raw.length; return dec.decode(raw); });
+          R.ratio[path + '|' + f] = zb / Math.max(1, rb);
+        }
+        packed = [].concat(...cache[f].map(t => JSON.parse(t)));
+      } else continue;
+      done.add(f);
+      if(isArr(obj[f]) && isArr(packed)){ obj[f] = mergeLists(packed, obj[f], path, f); plainHere.push(f); }
+      else obj[f] = packed;
+    }
+    for(const k of Object.keys(obj)) if(!done.has(k) && zable(k, obj[k]) && obj[k].length && utf8(JSON.stringify(obj[k])) >= MIN_ZIP) plainHere.push(k);
+    if(plainHere.length) R.plain[path] = plainHere; else delete R.plain[path];
+    return obj;
+  }
+  DS.prototype.data = function(){ return expand(this, origDsData.apply(this, arguments)); };
+  if(QDS && origQdsData !== origDsData) QDS.prototype.data = function(){ return expand(this, origQdsData.apply(this, arguments)); };
+
+  // ---- writing ----
+  // Browsers without CompressionStream (e.g. Safari before 16.4) still get pieces: same gzip format,
+  // just stored uncompressed, so their saves aren't held to the 1 MiB document limit either.
+  function gzipStored(t){
+    const d = new TextEncoder().encode(t), nb = Math.max(1, Math.ceil(d.length / 65535));
+    const out = new Uint8Array(10 + d.length + nb * 5 + 8); let o = 0;
+    out.set([0x1f,0x8b,8,0,0,0,0,0,0,255], 0); o = 10;
+    for(let i=0;i<nb;i++){
+      const a = i * 65535, n = Math.min(65535, d.length - a);
+      out[o++] = i === nb - 1 ? 1 : 0; out[o++] = n & 255; out[o++] = n >> 8; out[o++] = ~n & 255; out[o++] = (~n >> 8) & 255;
+      out.set(d.subarray(a, a + n), o); o += n;
+    }
+    const c = crc32(d), L = d.length >>> 0;
+    out.set([c & 255, (c >>> 8) & 255, (c >>> 16) & 255, c >>> 24, L & 255, (L >>> 8) & 255, (L >>> 16) & 255, L >>> 24], o);
+    return out;
+  }
+  async function gzipText(t){ return canZip ? gzip(t) : gzipStored(t); }
+  // Runs synchronously inside set()/update(): takes the JSON of every list now, so edits the app makes
+  // to these arrays after calling set() can't leak into the save.
+  function plan(path, data){
+    const p = {};
+    if(!data || typeof data !== 'object') return p;
+    const ok = allowed(path, data);
+    for(const k of Object.keys(data)){
+      const v = data[k];
+      if(!zable(k, v)) continue;
+      const whole = JSON.stringify(v), size = utf8(whole);
+      if(!ok || !R.enabled || size < MIN_ZIP) p[k] = { mode: 'plain' };
+      else if(size <= (canZip ? INLINE_RAW_MAX : 32 * 1024) || R.segOK === 'denied') p[k] = { mode: 'inline', text: whole, size };
+      else p[k] = { mode: 'pieces', text: whole, size, pieces: cut(v) };
+    }
+    return p;
+  }
+  const isDenied = e => /permission|insufficient/i.test(String(e && (e.code || '') + ' ' + (e.message || e)));
+  // Builds the document write, writes any new pieces first, and returns what to hand to set()/update().
+  async function pack(ref, path, data, merge, pl){
+    const out = {}, del = FS.FieldValue.delete(), co = coOf(path), key = keyOf(path);
+    const gcAdd = {}, oldMan = R.man[path] || {}, newMan = Object.assign({}, merge ? oldMan : {});
+    const pieceWrites = [], seen = R.seg[path] = R.seg[path] || {};
+    const retire = (f, keepIds) => { for(const id of (oldMan[f] || [])) if(!keepIds || !keepIds.has(id)) gcAdd[id] = Date.now(); };
+    for(const k of Object.keys(data)){
+      if(isMeta(k)) continue; // never let the app write the storage fields directly
+      const v = data[k], p = pl[k];
+      if(!p){ out[k] = v; continue; }
+      if(p.mode === 'plain'){
+        out[k] = v; if(merge){ out['z_' + k] = del; out['zs_' + k] = del; }
+        retire(k); delete newMan[k]; if(isArr(v)) delete R.ratio[path + '|' + k];
+        continue;
+      }
+      if(p.mode === 'pieces' && R.segOK !== 'denied'){
+        const ids = [], seenIds = new Set(); let zb = 0;
+        for(const t of p.pieces){
+          const id = safeF(k) + '-' + key + '-' + hashText(t);
+          ids.push(id);
+          const s = seen[id];
+          if(seenIds.has(id) || (s && Date.now() - s.t < FRESH_MS)){ zb += s ? s.size : 0; seenIds.add(id); continue; }
+          seenIds.add(id);
+          const u8 = await gzipText(t); zb += u8.length;
+          pieceWrites.push({ id, u8, path, f: k });
+        }
+        out['zs_' + k] = { s: ids, n: isArr(v) ? v.length : 0, b: zb };
+        if(merge){ out[k] = del; out['z_' + k] = del; }
+        retire(k, seenIds); newMan[k] = ids;
+        R.ratio[path + '|' + k] = zb / Math.max(1, p.size);
+        continue;
+      }
+      const u8 = await gzipText(p.text);
+      out['z_' + k] = FS.Blob.fromUint8Array(u8);
+      if(merge){ out[k] = del; out['zs_' + k] = del; }
+      retire(k); delete newMan[k];
+      R.ratio[path + '|' + k] = u8.length / Math.max(1, p.size);
+    }
+    if(!merge){ for(const f of Object.keys(oldMan)) if(!(('zs_' + f) in out)) retire(f); }
+    // Write the new pieces before the document that points at them. Until the rules are known to
+    // allow pieces, wait for the server to accept them; if it refuses, keep the lists on the document.
+    let forceMerge = false;
+    if(pieceWrites.length){
+      const writeAll = () => pieceWrites.map(w => origSet.call(pieceRef(co, w.id), { b: FS.Blob.fromUint8Array(w.u8), t: FS.FieldValue.serverTimestamp(), p: w.path, f: w.f }));
+      const ps = writeAll();
+      if(R.segOK !== true){
+        try{ await Promise.all(ps); R.segOK = true; }
+        catch(e){
+          if(!isDenied(e)) throw e;
+          // The rules check the company document, so a company that doesn't exist yet (just being
+          // created, e.g. an import) can't have pieces. Create it first without those lists, then
+          // add the pieces and point at them (the final write merges, as the document now exists).
+          let ok = false;
+          // (Reading a company that doesn't exist is itself refused by the rules, so treat that as "new".)
+          const exists = await origDocGet.call(ref).then(d => d.exists, e2 => { if(isDenied(e2)) return false; throw e2; });
+          if(!exists){
+            const first = {};
+            for(const k of Object.keys(out)) if(!k.startsWith('zs_') && k !== 'zgc') first[k] = out[k];
+            await (merge ? origSet.call(ref, first, { merge: true }) : origSet.call(ref, first));
+            try{ await Promise.all(writeAll()); ok = true; R.segOK = true; forceMerge = true; }catch(e2){ if(!isDenied(e2)) throw e2; }
+          }
+          if(!ok){
+            R.segOK = 'denied';
+            console.warn('Storage: the database rules do not allow list pieces yet; keeping lists on the document.');
+            for(const k of Object.keys(pl)) if(pl[k].mode === 'pieces') pl[k].mode = 'inline';
+            return pack(ref, path, data, merge, pl);
+          }
+        }
+      } else ps.forEach(p => p.catch(e => console.warn('Storage: a list piece failed to save', e)));
+      for(const w of pieceWrites) seen[w.id] = { t: Date.now(), at: Date.now(), size: w.u8.length };
+    }
+    if(Object.keys(gcAdd).length){
+      if(merge) out.zgc = gcAdd;  // set(..., {merge:true}) adds these keys to the map
+      else out.zgc = Object.assign({}, R.gcs[path] || {}, gcAdd);
+    } else if(!merge && R.gcs[path] && Object.keys(R.gcs[path]).length) out.zgc = Object.assign({}, R.gcs[path]);
+    return { out, forceMerge, after: () => { R.man[path] = newMan; if(out.zgc) R.gcs[path] = Object.assign(merge ? (R.gcs[path] || {}) : {}, out.zgc); } };
+  }
+  const queues = new Map(); // path -> { tail: Promise, n: pending count }
+  function run(path, fn){
+    let q = queues.get(path); if(!q){ q = { tail: Promise.resolve(), n: 0 }; queues.set(path, q); }
+    q.n++;
+    // The chain carries { p } so it moves on as soon as the write is handed to Firestore, not when the
+    // server confirms it — offline, confirmations can take hours and later saves must not wait.
+    const issued = q.tail.then(fn);
+    q.tail = issued.then(()=>{}, ()=>{}).then(()=>{ if(--q.n === 0 && queues.get(path) === q) queues.delete(path); });
+    return issued.then(x => x.p);
+  }
+  function watch(path, p){
+    return p.then(v => { R.afterWrite(path); return v; }, err => {
+      const m = String(err && (err.message || err));
+      if(/maximum allowed size|exceeds the maximum|too large/i.test(m)) R.onTooBig(path, err);
+      throw err;
+    });
+  }
+  function touches(data){ if(!data || typeof data !== 'object') return false; for(const k of Object.keys(data)) if(zable(k, data[k]) || isMeta(k)) return true; return false; }
+  const origSet = FS.DocumentReference.prototype.set;
+  FS.DocumentReference.prototype.set = function(data, opts){
+    const path = this.path;
+    if(!PATH_RE.test(path) || (opts && opts.mergeFields)) return origSet.apply(this, arguments);
+    if(!touches(data)){
+      if(!queues.get(path)) return watch(path, origSet.apply(this, arguments));
+      return watch(path, run(path, () => ({ p: origSet.call(this, data, opts) })));
+    }
+    const merge = !!(opts && opts.merge), pl = plan(path, data);
+    return watch(path, run(path, async () => {
+      const { out, after, forceMerge } = await pack(this, path, data, merge, pl);
+      const p = forceMerge ? origSet.call(this, out, { merge: true }) : opts === undefined ? origSet.call(this, out) : origSet.call(this, out, opts);
+      after();
+      return { p };
+    }));
+  };
+  const origUpdate = FS.DocumentReference.prototype.update;
+  FS.DocumentReference.prototype.update = function(data){
+    const path = this.path;
+    if(!PATH_RE.test(path) || arguments.length !== 1 || !touches(data)){
+      if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(path, () => ({ p: origUpdate.apply(this, a) }))); }
+      return origUpdate.apply(this, arguments);
+    }
+    const pl = plan(path, data);
+    return watch(path, run(path, async () => {
+      const { out, after } = await pack(this, path, data, true, pl);
+      if(out.zgc){ for(const id of Object.keys(out.zgc)) out['zgc.' + id] = out.zgc[id]; delete out.zgc; } // update() replaces maps; add keys instead
+      const p = origUpdate.call(this, out); after(); return { p };
+    }));
+  };
+  // Deleting a company also deletes its list pieces (first: the rules check the company document).
+  const origDelete = FS.DocumentReference.prototype.delete;
+  FS.DocumentReference.prototype.delete = function(){
+    const path = this.path;
+    if(!/^companies\/[^\/]+$/.test(path)) return origDelete.apply(this, arguments);
+    return run(path, async () => {
+      try{
+        const qs = await origQueryGet.call(this.collection(PIECES));
+        await Promise.all(qs.docs.map(d => origDelete.call(d.ref)));
+      }catch(e){ if(!isDenied(e)) console.warn('Storage: could not remove list pieces', e); }
+      return { p: origDelete.call(this) };
+    });
+  };
+  R._rawSet = (ref, d, o) => origSet.call(ref, d, o); // tests only: write exactly as an older app version would
+  R._raw = rawData;
+  R.flush = path => { const q = queues.get(path); return q ? q.tail : Promise.resolve(); };
+
+  // ---- tidy-up of replaced pieces (online, editors, at most daily per document) ----
+  // A piece is removed only if, inside one transaction, no list on the document points at it and it
+  // was last written more than GC_MS ago. A save reuses a piece without rewriting it only if that piece
+  // was written less than FRESH_MS ago (else it writes it again), so the two can never meet.
+  R.collect = async function(ref){
+    const path = ref.path, co = coOf(path);
+    const ids = Object.keys(R.gcs[path] || {}).filter(id => Date.now() - R.gcs[path][id] > GC_MS).slice(0, 50);
+    let removed = 0;
+    for(const id of ids){
+      const pref = pieceRef(co, id);
+      await db.runTransaction(async tx => {
+        const doc = await tx.get(ref), piece = await tx.get(pref);
+        const raw = doc.exists ? rawData(doc) : {};
+        const used = Object.keys(raw).some(k => k.startsWith('zs_') && raw[k] && isArr(raw[k].s) && raw[k].s.includes(id));
+        const old = piece.exists && Date.now() - tsMs(rawData(piece).t) > GC_MS;
+        if(!used && old){ tx.delete(pref); removed++; }
+        // Drop the note once the piece is gone, or in use again (a later replacement notes it afresh).
+        if(doc.exists && (used || old || !piece.exists)) tx.update(ref, new FS.FieldPath('zgc', id), FS.FieldValue.delete());
+      });
+      delete R.gcs[path][id];
+    }
+    return removed;
+  };
+
+  // ---- size estimate for the storage meter ----
+  // Lists count at their JSON size times the compression ratio last seen for them (from the latest
+  // read or write), so the meter moves as vouchers are added; everything else at its JSON size.
+  R.estimate = function(company){
+    if(!company || typeof company !== 'object') return 0;
+    const path = 'companies/' + company.id;
+    let rest = {}, bytes = 0;
+    for(const k of Object.keys(company)){
+      if(!zable(k, company[k])){ rest[k] = company[k]; continue; }
+      const len = utf8(JSON.stringify(company[k]));
+      const r = R.ratio[path + '|' + k];
+      bytes += (r === undefined || len < MIN_ZIP ? len : Math.ceil(len * r)) + k.length + 3;
+    }
+    return bytes + utf8(JSON.stringify(rest));
+  };
+  // The room one company has: list pieces lift the 1 MiB document limit, unless the rules refuse them.
+  R.limit = company => R.segOK === 'denied' || (company && company.id && !allowed('companies/' + company.id, company)) ? 1024 * 1024 : 5 * 1024 * 1024;
+  // Re-save a document's plain lists in the compact form. Runs inside the document's write queue and
+  // reads the document first, so it re-saves what is stored now, and any save the app makes meanwhile
+  // is handed to Firestore after it (and so wins).
+  R.migrate = function(ref){
+    const path = ref.path;
+    if(!R.enabled || !PATH_RE.test(path)) return Promise.resolve(false);
+    return run(path, async () => {
+      const snap = await ref.get();
+      if(!allowed(path)) return { p: Promise.resolve(false) };
+      const d = snap.exists ? snap.data() : null; // data() is what records which lists are still plain
+      const fields = d ? (R.plain[path] || []) : [];
+      if(!fields.length) return { p: Promise.resolve(false) };
+      const data = {};
+      for(const f of fields) if(isArr(d[f])) data[f] = d[f];
+      const { out, after } = await pack(ref, path, data, true, plan(path, data));
+      const p = origSet.call(ref, out, { merge: true }).then(() => { delete R.plain[path]; return true; });
+      after();
+      return { p };
+    });
+  };
+  R.afterWrite = function(){}; R.onTooBig = function(){};
+  R.gzip = gzip; R.gzipStored = gzipStored; R.gunzip = gunzip; R.crc32 = crc32; R.cut = cut;
+  return R;
+})();
 // Dark mode: declared this early (rather than alongside the other UI state further down) so it can
 // be applied before first paint, with no flash of the wrong palette.
 let darkMode = false;
@@ -12594,9 +13138,11 @@ function companyLastActivity(company){
 // items, etc.) is embedded directly on the doc (see the data-model note near loadAdminPanelData()),
 // so JSON-stringifying the in-memory object is a fair stand-in for what Firestore actually stores;
 // there's no client-readable per-document size API to read the real figure from.
+// Lists kept compressed on the document (see RBZ near the top of this script) are counted at their
+// compressed size, using the ratio last seen for that list.
 function companyStorageBytes(company){
-  try{ return new Blob([JSON.stringify(company)]).size; }
-  catch(e){ return 0; }
+  try{ return RBZ.estimate(company); }
+  catch(e){ try{ return new Blob([JSON.stringify(company)]).size; }catch(_){ return 0; } }
 }
 function fmtBytes(n){
   if(!n) return '0 KB';
@@ -12610,21 +13156,61 @@ function fmtBytes(n){
 const FIRESTORE_DOC_LIMIT_BYTES = 1024*1024;
 function storageUsageSection(){
   const bytes = companyStorageBytes({...currentCompany, ...state});
-  const pct = Math.min(100, bytes/FIRESTORE_DOC_LIMIT_BYTES*100);
+  const limit = RBZ.limit(currentCompany), pct = Math.min(100, bytes/limit*100);
   const pillClass = pct>=90 ? 'pill neg' : pct>=70 ? 'pill' : 'pill pos';
   const pillStyle = pct>=70 && pct<90 ? ' style="background:var(--border);color:var(--ink-faint);"' : '';
   const barColor = pct>=90 ? 'var(--debit)' : pct>=70 ? 'var(--gold)' : 'var(--credit)';
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-      <span style="font-size:12.5px;font-weight:600;color:var(--ink);">${fmtBytes(bytes)} of ${fmtBytes(FIRESTORE_DOC_LIMIT_BYTES)} used</span>
+      <span style="font-size:12.5px;font-weight:600;color:var(--ink);">${fmtBytes(bytes)} of ${fmtBytes(limit)} used</span>
       <span class="${pillClass}"${pillStyle}>${pct.toFixed(1)}%</span>
     </div>
     <div style="height:8px;border-radius:5px;background:var(--surface-strong);overflow:hidden;">
       <div style="height:100%;width:${pct.toFixed(2)}%;background:${barColor};border-radius:5px;"></div>
     </div>
-    <p class="muted" style="font-size:11px;margin:6px 0 0;">This company's ledgers, vouchers, items and every other record are stored in one document, capped at 1 MiB by the database itself — voucher attachments (bills/receipts) are stored separately and don't count against this. ${pct>=70 ? 'Getting close to the limit — consider closing and eventually archiving older financial years.' : 'Plenty of headroom for a typical business.'}</p>
+    <p class="muted" style="font-size:11px;margin:6px 0 0;">This company's ledgers, vouchers, items and every other record are stored compressed, with room for ${fmtBytes(limit)} — voucher attachments (bills/receipts) are stored separately and don't count against this. ${pct>=70 ? 'Getting close to the limit — consider closing and eventually archiving older financial years.' : 'Plenty of headroom for a typical business.'}</p>
   `;
 }
+// Storage warnings: once per browser session per company at 70% and again at 90% of the 1 MiB
+// record, checked a moment after each save to the open company and once after opening it.
+function rbzStorageCheck(){
+  if(!currentCompany || isReadOnlyMode()) return;
+  const pct = companyStorageBytes({...currentCompany, ...state}) / RBZ.limit(currentCompany) * 100;
+  const level = pct >= 90 ? 90 : pct >= 70 ? 70 : 0;
+  if(!level) return;
+  const key = 'rb_storeWarn_' + currentCompany.id;
+  let seen = 0; try{ seen = Number(sessionStorage.getItem(key)) || 0; }catch(e){}
+  if(seen >= level) return;
+  try{ sessionStorage.setItem(key, String(level)); }catch(e){}
+  if(level === 90) toast(`Storage for this company is ${pct.toFixed(0)}% full. Close and 📦 Archive past financial years (Edit Company → Year-End Close) to move their vouchers out, or contact support, before it reaches 100% and saving stops.`, {type:'error'});
+  else toast(`Storage for this company is ${pct.toFixed(0)}% full. You can see it under Edit Company → Storage Usage.`, {type:'info'});
+}
+RBZ.afterWrite = (() => { let t = null; return path => {
+  if(!currentCompany || path !== 'companies/' + currentCompany.id) return;
+  clearTimeout(t); t = setTimeout(() => { try{ rbzStorageCheck(); }catch(e){} }, 2500);
+}; })();
+RBZ.onTooBig = (() => { let last = 0; return () => {
+  if(Date.now() - last < 30000) return; last = Date.now();
+  toast('This company has reached its storage limit, so the last change could not be saved. Close and 📦 Archive past financial years (Edit Company → Year-End Close), or contact support.', {type:'error'});
+}; })();
+// Opening a company stored the old (uncompressed) way compresses it once, for anyone who can edit it.
+enterCompanyApp = (o => async function(){
+  const r = await o.apply(this, arguments);
+  try{
+    const id = currentCompany && currentCompany.id;
+    if(id && RBZ.enabled && RBZ.plain['companies/' + id] && !adminViewOnlyCompanyId && !currentCompany.frozen && !isSharedDemoId(id)){
+      RBZ.migrate(db.collection('companies').doc(id)).catch(e => console.warn('Storage compaction skipped', e));
+    }
+    // Once a day per company, quietly remove list pieces that were replaced more than a month ago.
+    let stamp = 0; try{ stamp = Number(localStorage.getItem('rb_rbzGc_' + id)) || 0; }catch(e){}
+    if(id && navigator.onLine !== false && Date.now() - stamp > 86400000 && !adminViewOnlyCompanyId && !currentCompany.frozen && !isSharedDemoId(id)){
+      try{ localStorage.setItem('rb_rbzGc_' + id, String(Date.now())); }catch(e){}
+      setTimeout(() => RBZ.collect(db.collection('companies').doc(id)).catch(e => console.warn('Storage tidy-up skipped', e)), 15000);
+    }
+  }catch(e){}
+  setTimeout(() => { try{ rbzStorageCheck(); }catch(e){} }, 4000);
+  return r;
+})(enterCompanyApp);
 function adminFilteredCompanies(){
   const q = adminCompanySearch.trim().toLowerCase();
   if(!q) return companies;
@@ -36731,6 +37317,25 @@ service cloud.firestore {
       );
       // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
       // and nobody but the Administrator writes to a frozen company.
+      allow create, update, delete: if isSignedIn() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+        companyDoc().ownerId == request.auth.uid ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
+      )));
+    }
+    match /companies/{companyId}/rbchunks/{pieceId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function isTeamMember() { return 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      // Compact storage (Dec 2026) -- a company's big lists (vouchers, payroll, ...) are kept compressed
+      // in pieces here, so the company is no longer limited by the 1 MiB cap on its own document (see
+      // RBZ in the app). Same visibility/write shape as the archives above; the shared demo companies'
+      // pieces are readable by every signed-in user, like the demo company documents themselves.
+      allow get, list: if isSignedIn() && (
+        companyId in ['co_demo','co_skdemo','co_uaedemo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo'] ||
+        companyDoc().ownerId == request.auth.uid || isAdmin() ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
+        isTeamMember()
+      );
       allow create, update, delete: if isSignedIn() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
         companyDoc().ownerId == request.auth.uid ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
