@@ -1,0 +1,36 @@
+// Loads an index.html under http://rb.test with Firebase replaced by mock-firebase.js and other CDNs stubbed.
+const { chromium } = require('playwright'); const fs = require('fs'), path = require('path');
+const MOCK = fs.readFileSync(path.join(__dirname, 'mock-firebase.js'), 'utf8');
+async function open(file, opts = {}) {
+  const browser = opts.browser || await chromium.launch();
+  const ctx = await browser.newContext({ viewport: opts.viewport || { width: 1366, height: 900 }, colorScheme: opts.dark ? 'dark' : 'light', ...(opts.ctx || {}) });
+  const page = await ctx.newPage(); const errors = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('console', m => { if (m.type() === 'error' && !/ERR_|net::|integrity|Failed to load resource|favicon|service-worker|ServiceWorker/i.test(m.text())) errors.push('console: ' + m.text()); });
+  page.on('dialog', d => d.accept(opts.promptValue));
+  await ctx.route('**/*', async (route) => {
+    const u = route.request().url();
+    if (/^https?:\/\/rb\.test\//.test(u)) {
+      const p = u.replace(/^https?:\/\/rb\.test\//, '').split('?')[0] || 'index.html';
+      if (p === 'index.html') return route.fulfill({ status: 200, contentType: 'text/html', body: fs.readFileSync(file) });
+      const f = path.join('/home/claude/repo', p);
+      if (fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
+      return route.fulfill({ status: 404, body: '' });
+    }
+    if (opts.realJs) for (const [re, f] of opts.realJs) if (re.test(u)) return route.fulfill({ status: 200, contentType: 'application/javascript', body: fs.readFileSync(f) });  // a real library instead of the stub
+    if (/gstatic\.com\/firebasejs\/.*firebase-app-compat/.test(u)) return route.fulfill({ status: 200, contentType: 'application/javascript', body: MOCK });
+    if (/\.js(\?|$)/.test(u)) return route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* stub */' });
+    if (opts.allowFonts && /fonts\.(googleapis|gstatic)\.com/.test(u)) return route.continue();
+    return route.abort();
+  });
+  await page.addInitScript(() => { try { navigator.serviceWorker && (navigator.serviceWorker.register = () => Promise.resolve({})); } catch (e) {} });
+  if (!opts.coLang) await page.addInitScript(() => { try { if (localStorage.getItem('rb_co_lang') === null) localStorage.setItem('rb_co_lang', 'off'); } catch (e) {} });
+  if (opts.initScript) await page.addInitScript(opts.initScript, opts.initArg);
+  await page.goto((opts.secure ? 'https' : 'http') + '://rb.test/index.html'+(opts.query||''), { waitUntil: 'domcontentloaded' });
+  // Storage compression (RBZ) is tested on its own (opts.rbz); everywhere else lists are kept plain so tests can read the store directly.
+  if (!opts.rbz) await page.evaluate(() => { try { if (typeof RBZ !== 'undefined') RBZ.enabled = false; } catch (e) {} }).catch(() => {});
+  if (opts.waitFor) { await page.waitForFunction(opts.waitFor, null, { timeout: 30000 }); return { browser, ctx, page, errors }; }
+  try { await page.waitForFunction(() => typeof renderGateway === 'function' && typeof screen !== 'undefined' && screen !== 'loading', null, { timeout: 30000 }); } catch (e) { console.log('LOAD FAIL', errors.slice(0, 8), await page.evaluate(() => [typeof renderGateway, String(typeof screen === 'string' ? screen : 'obj')]).catch(x => x.message)); throw e; }
+  return { browser, ctx, page, errors };
+}
+module.exports = { open };
