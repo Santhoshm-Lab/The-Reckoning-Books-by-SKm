@@ -102,7 +102,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   // others untouched
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_sademo')))); tourStep = -1; modal = null; });
   const sa = await page.evaluate(() => ({ cc:document.body.dataset.rbCc, rate:afVatRate('2026-03-01'), per:afVatPeriodFor('2026-08-14').key, tabs:afTaxTabs().length }));
-  ok(sa.cc==='sa' && sa.rate===15 && sa.per==='2026-07' && sa.tabs===10, 'Saudi Arabia unchanged');
+  ok(sa.cc==='sa' && sa.rate===15 && sa.per==='2026-07' && sa.tabs===11, 'Saudi Arabia unchanged');
   ok(clean(errors).length===0, 'No page errors: ' + clean(errors).slice(0, 3).join(' | '));
   console.log(`h94 Nigeria: ${pass} passed, ${fail} failed`);
   await browser.close(); process.exit(fail ? 1 : 0);

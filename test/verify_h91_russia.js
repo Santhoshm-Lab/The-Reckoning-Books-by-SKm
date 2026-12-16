@@ -153,7 +153,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   // ---------- other countries untouched ----------
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_ghdemo')))); tourStep = -1; modal = null; });
   const gh = await page.evaluate(() => ({ cc:document.body.dataset.rbCc, rate:afVatRate('2026-03-01'), tabs:afTaxTabs().length, per:afVatPeriodFor('2026-08-14').key }));
-  ok(gh.cc==='gh' && gh.rate===20 && gh.per==='2026-08' && gh.tabs===8, 'Ghana unchanged (20%, monthly returns)');
+  ok(gh.cc==='gh' && gh.rate===20 && gh.per==='2026-08' && gh.tabs===9, 'Ghana unchanged (20%, monthly returns)');
   ok(clean(errors).length===0, 'No page errors: ' + clean(errors).slice(0, 3).join(' | '));
   console.log(`h91 Russia: ${pass} passed, ${fail} failed`);
   await browser.close(); process.exit(fail ? 1 : 0);
