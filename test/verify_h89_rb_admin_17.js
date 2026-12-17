@@ -23,7 +23,7 @@ const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + '
   ok(L.css, 'the new look loads after the RB Admin style sheet');
   ok(/gradient/.test(L.hero) && /31, 39, 34|18, 23, 20|11, 14, 12/.test(L.hero), 'home hero is black with the emerald glow: ' + L.hero.slice(0, 80));
   ok(/251, 241, 212/.test(L.pill), 'open tab has the gold pill: ' + L.pill);
-  ok(L.latest === '1.7' && /^h(89|9\d)/.test(L.build) && !L.upd, 'app 1.7 is the latest — no update card');
+  ok(L.latest === '1.7' && /^h(89|9\d|1\d\d)/.test(L.build) && !L.upd, 'app 1.7 is the latest — no update card');
   ok(L.theme === 'light', 'Auto + phone in light mode → light');
   // phone switches to dark: the app tells the page
   await page.evaluate(() => { window.__dark = true; window.__calls = []; window.rbNativeTheme(true); }); await page.waitForTimeout(250);

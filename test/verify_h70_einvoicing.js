@@ -125,7 +125,7 @@ const IRN = 'a'.repeat(32) + '0123456789abcdef0123456789abcdef';
   await page.waitForTimeout(400);
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the hub fits a phone screen');
   await page.screenshot({ path:`${OUT}/t_ghana_phone.png` });
-  ok(await page.evaluate(() => /^h(7\d|[89]\d)/.test(RB_BUILD)), 'build label h70 or later');
+  ok(await page.evaluate(() => (/^h(7\d|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h70 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h70 e-invoicing hub: ${pass} passed, ${fail} failed`);

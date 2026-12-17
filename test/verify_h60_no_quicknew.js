@@ -14,7 +14,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     await page.screenshot({ path: `${OUT}/${tag}_sidebar.png`, clip:{ x:0, y:90, width:250, height:300 } });
     if(tag==='after'){
       ok(await page.evaluate(() => !document.getElementById('sidebarQuickNewBtn') && !document.querySelector('.sidebar-quicknew-wrap')), 'sidebar has no “+ New” button');
-      ok(await page.evaluate(() => /h[6-9]\d/.test(RB_BUILD)), 'version h60');
+      ok(await page.evaluate(() => /h[6-9]\d|h1\d\d/.test(RB_BUILD)), 'version h60');
       await page.evaluate(() => document.querySelector('#appSidebar .navtab[data-tab="voucher"]')?.click() || (view='voucher', render())); await page.waitForTimeout(300);
       ok(await page.evaluate(() => view==='voucher' && !!document.getElementById('saveVoucher')), 'Voucher module still opens for new entries');
       await page.setViewportSize({ width:390, height:844 }); await page.evaluate(() => { view='dashboard'; render(); }); await page.waitForTimeout(300);

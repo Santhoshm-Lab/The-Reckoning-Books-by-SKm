@@ -19,9 +19,9 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   ok(cols.every(c => c === 'rgb(255, 255, 255)'), 'a clicked filter chip shows its white label from the first frame (no fade) ' + [...new Set(cols)].join(','));
   const tp = await page.evaluate(() => getComputedStyle(document.querySelector('.navtab')).transitionProperty);
   ok(!/color|background|all/.test(tp.replace(/border-color/g,'')), 'menu tabs do not fade their colours: ' + tp);
-  ok(await page.evaluate(() => typeof RB_BUILD === 'string' && /h5[4-9]|h[6-9]\d/.test(RB_BUILD)), 'the build version is set');
+  ok(await page.evaluate(() => typeof RB_BUILD === 'string' && /h5[4-9]|h[6-9]\d|h1\d\d/.test(RB_BUILD)), 'the build version is set');
   await page.evaluate(() => document.getElementById('sidebarUserCardBtn').click()); await page.waitForTimeout(300);
-  ok(await page.evaluate(() => [...document.querySelectorAll('.rb-ver')].some(e => /Version h(5[4-9]|[6-9]\d)/.test(e.textContent))), 'the version shows in the side panel');
+  ok(await page.evaluate(() => [...document.querySelectorAll('.rb-ver')].some(e => /Version h(5[4-9]|[6-9]\d|1\d\d)/.test(e.textContent))), 'the version shows in the side panel');
   ok(errors.length === 0, 'no errors ' + errors.join(' | '));
   await browser.close();
   const fb = fs.existsSync('/home/claude/rb/deliver54/firebase.json') && JSON.parse(fs.readFileSync('/home/claude/rb/deliver54/firebase.json', 'utf8'));

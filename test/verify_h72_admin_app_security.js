@@ -113,7 +113,7 @@ const seed = () => {
   ok(await page.evaluate(() => !!document.getElementById('rbaShield')), 'going to the background covers the screen');
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable:true, get:() => false }); document.dispatchEvent(new Event('visibilitychange')); }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => !document.getElementById('rbaShield')), 'and uncovers it on return (the MPIN lock follows the auto-lock setting)');
-  ok(await page.evaluate(() => /^h(7[2-9]|[89]\d)/.test(RB_BUILD)), 'build label h72 or later');
+  ok(await page.evaluate(() => (/^h(7[2-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h72 or later');
   const errs = [...errs1, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h72 admin + app security: ${pass} passed, ${fail} failed`);

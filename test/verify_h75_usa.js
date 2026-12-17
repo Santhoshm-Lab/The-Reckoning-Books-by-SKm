@@ -77,7 +77,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const ev = await page.evaluate(() => ({ reg:einvRegime(einvHub()), file:einvFile(state.vouchers.find(v => v.type === 'Sales')) }));
   ok(!ev.reg.req && /UBL|Invoice/.test(ev.file.text) && /SALES TAX/.test(ev.file.text), 'E-Invoicing: no US mandate; voluntary UBL XML with the state sales tax');
   ok(await page.evaluate(() => RB_DEMO_COS.length >= 6 && RB_DEMO_COS.some(x => x.co === 'us')), 'Try Demo offers the USA Model as a sixth sample company');
-  ok(await page.evaluate(() => /^h(7[5-9]|[89]\d)/.test(RB_BUILD)), 'build label h75');
+  ok(await page.evaluate(() => (/^h(7[5-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h75');
   const e1 = clean(errors); await browser.close();
   // ---- create a US company in the wizard
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:1366, height:900 } }));

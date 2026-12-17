@@ -125,7 +125,7 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     return { xss:window.__xss, imgs:document.querySelectorAll('img[src="x"]').length, shown:document.body.textContent.includes('onerror') };
   }, XSS);
   ok(xd.xss===undefined && xd.imgs===0 && xd.shown, 'the desktop Admin Panel (users, audit log) shows it as plain text too');
-  ok(await page.evaluate(() => /^h(6[8-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h68 or later');
+  ok(await page.evaluate(() => (/^h(6[8-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h68 or later');
   const errs = [...errs1, ...errs2, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h68 demo security: ${pass} passed, ${fail} failed`);

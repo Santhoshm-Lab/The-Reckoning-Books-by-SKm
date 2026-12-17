@@ -8,7 +8,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } });
   await page.evaluate(async () => { try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); }catch(e){}
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
-  ok(await page.evaluate(() => /^h9[7-9]/.test(RB_BUILD)), 'Build h97');
+  ok(await page.evaluate(() => (/^h9[7-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'Build h97');
   const side = () => page.evaluate(() => { const nav = document.getElementById('appSidebar'); const tabs = [...nav.querySelectorAll('button.navtab[data-tab]')].map(b => b.dataset.tab);
     const inGroup = !!nav.querySelector('.nav-section-group [data-tab="ai"]'); const vg = nav.querySelector('[data-drop-group="vouchers"]');
     return { first: tabs.slice(0, 2).join(','), inGroup, vouchers: vg ? [...vg.querySelectorAll('[data-tab]')].map(b => b.dataset.tab).join(',') : '', ai: tabs.filter(t => t==='ai').length }; });

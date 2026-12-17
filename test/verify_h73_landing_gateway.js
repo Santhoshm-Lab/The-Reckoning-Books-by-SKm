@@ -106,7 +106,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   // opening a demo card from the shelf still works
   await page.evaluate(() => document.querySelector('[data-select-co="co_kedemo"]').click()); await page.waitForTimeout(800);
   ok(await page.evaluate(() => screen === 'app' && currentCompany && currentCompany.id === 'co_kedemo'), 'a sample company in the shelf opens as before');
-  ok(await page.evaluate(() => /^h(7[3-9]|[89]\d)/.test(RB_BUILD)), 'build label h73 or later');
+  ok(await page.evaluate(() => (/^h(7[3-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h73 or later');
   ok(clean(errors).length === 0, 'gateway: no errors ' + clean(errors).slice(0, 2).join(' | '));
   // phone
   await page.setViewportSize({ width:390, height:844 });

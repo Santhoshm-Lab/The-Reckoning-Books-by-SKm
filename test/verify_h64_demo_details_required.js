@@ -50,7 +50,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     waitFor:() => typeof screen!=='undefined' && (screen==='gateway' || !!document.getElementById('rbDemoAsk')) }));
   await page.waitForTimeout(400);
   ok(await page.evaluate(() => screen==='gateway' && isDemoUser && !document.getElementById('rbDemoAsk')), 'a demo session that has name and email is restored normally');
-  ok(await page.evaluate(() => /^h(6[4-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h64 or later');
+  ok(await page.evaluate(() => (/^h(6[4-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h64 or later');
   const errs = [...errs1, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h64 demo details required: ${pass} passed, ${fail} failed`);

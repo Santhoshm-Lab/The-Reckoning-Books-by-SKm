@@ -74,7 +74,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.fill('#rbaDemoQ', 'rahul'); await page.waitForTimeout(300);
   ok(await page.evaluate(() => document.querySelectorAll('.rba .ra-card .ra-row').length===1 && document.activeElement && document.activeElement.id==='rbaDemoQ'), 'search filters the list and keeps the cursor in the box');
   ok(await page.evaluate(() => rbaAuditLabel('demo_login')==='Opened the demo'), 'the audit log names the event “Opened the demo”');
-  ok(await page.evaluate(() => /^h(6[3-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h63 or later');
+  ok(await page.evaluate(() => (/^h(6[3-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h63 or later');
   const errs = [...errs1, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h63 demo visitor: ${pass} passed, ${fail} failed`);

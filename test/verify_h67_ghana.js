@@ -110,7 +110,7 @@ const strip = h => (h || '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[
     await page.evaluate(fn); await page.waitForTimeout(250);
     ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `no sideways scroll on a phone (Ghana ${lab})`);
   }
-  ok(await page.evaluate(() => /^h(6[7-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h67');
+  ok(await page.evaluate(() => (/^h(6[7-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h67');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h67 Ghana: ${pass} passed, ${fail} failed`);

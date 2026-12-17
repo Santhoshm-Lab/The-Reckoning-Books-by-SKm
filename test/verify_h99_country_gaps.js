@@ -13,7 +13,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
   const go = id => page.evaluate(async id => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id===id)))); tourStep = -1; modal = null; window.__x99Today = '2026-12-16'; }, id);
   const panelText = sel => page.evaluate(sel => (document.querySelector(sel) || {}).innerText || '', sel);
-  ok(await page.evaluate(() => /^h99/.test(RB_BUILD) && typeof x99TaxView==='function' && typeof x99PayrollPanel==='function'), 'Build h99');
+  ok(await page.evaluate(() => (/^h99/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) && typeof x99TaxView==='function' && typeof x99PayrollPanel==='function'), 'Build h99');
 
   /* ================= KENYA ================= */
   await go('co_kedemo');

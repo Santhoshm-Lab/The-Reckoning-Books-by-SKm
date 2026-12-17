@@ -105,7 +105,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     return { more: more && getComputedStyle(more).display, short: short && getComputedStyle(short).display, over: document.documentElement.scrollWidth > innerWidth + 1 }; });
   ok(ph.more === 'none' && ph.short === 'inline' && !ph.over, 'on a phone the demo banner is one short line and nothing overflows');
   await page.screenshot({ path: OUT + '/t_phone.png' });
-  ok(await page.evaluate(() => /^h(7[1-9]|[89]\d)/.test(RB_BUILD)), 'build label h71 or later');
+  ok(await page.evaluate(() => (/^h(7[1-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h71 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h71 rules & UI: ${pass} passed, ${fail} failed`);

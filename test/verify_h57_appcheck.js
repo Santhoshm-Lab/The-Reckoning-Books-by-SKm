@@ -17,7 +17,7 @@ ok(/script-src[^;]*https:\/\/www\.google\.com/.test(html) && /script-src[^;]*htt
   ok(r.ai, 'the AI Accountant now allows the Gemini switch');
   const r2 = await page.evaluate(() => { delete firebase.appCheck.ReCaptchaEnterpriseProvider; return rbAppCheckFor({ appCheck: () => ({ activate: () => { throw new Error('should not run'); } }) }); });
   ok(r2 === false, 'if the provider is missing, the app carries on without App Check (no crash)');
-  ok(await page.evaluate(() => /h5[7-9]|h[6-9]\d/.test(RB_BUILD)), 'version h57 or later');
+  ok(await page.evaluate(() => /h5[7-9]|h[6-9]\d|h1\d\d/.test(RB_BUILD)), 'version h57 or later');
   ok(errors.length === 0, 'no errors ' + errors.join(' | '));
   await browser.close();
   console.log(`h57 App Check: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

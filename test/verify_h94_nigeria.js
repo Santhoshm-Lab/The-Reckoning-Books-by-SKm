@@ -9,7 +9,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } });
   await page.evaluate(async () => { try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); }catch(e){}
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
-  ok(await page.evaluate(() => companies.some(c => c.id==='co_ngdemo') && /^h9[4-9]/.test(RB_BUILD)), 'Build h94; Nigeria Model demo company is created');
+  ok(await page.evaluate(() => companies.some(c => c.id==='co_ngdemo') && (/^h9[4-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'Build h94; Nigeria Model demo company is created');
   const idc = await page.evaluate(() => ({ t1:ngTinOk('12345678-0001'), t2:ngTinOk('1234567890123'), bad:ngTinOk('1234'), rc:ngRcOk('RC 1234567'), bn:ngRcOk('BN 345678'), nuban:ngNubanOk('0123456789'), states:AF_CFG[RB_NG].regions.length,
     cc:rbCcOf('Nigeria'), flag:rbFlagOf('Nigeria'), lx:LX_COUNTRIES.some(c => c.k==='ng'), gw:!!GW_CC['Nigeria'], rules:!!RB_CO_RULES['Nigeria'], demo:RB_DEMO_COS.some(d => d.co==='ng'), fx:RB_FX_DEFAULTS.NGN.usd > 1000, einv:!!EINV_REGS['Nigeria'], sym:AF_CFG[RB_NG].sym }));
   ok(idc.t1 && idc.t2 && !idc.bad && idc.rc && idc.bn && idc.nuban, 'Tax ID (8+4 or 10–13 digits), CAC RC / BN and NUBAN checks');

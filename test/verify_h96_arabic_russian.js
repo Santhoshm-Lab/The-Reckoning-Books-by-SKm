@@ -9,7 +9,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 }, coLang:true });
   await page.evaluate(async () => { try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); localStorage.removeItem('rb_co_lang'); }catch(e){}
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
-  ok(await page.evaluate(() => /^h9[6-9]/.test(RB_BUILD) && RB_I18N_DATA.length > 4000), 'Build h96; Arabic / Russian wording loaded');
+  ok(await page.evaluate(() => (/^h9[6-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) && RB_I18N_DATA.length > 4000), 'Build h96; Arabic / Russian wording loaded');
   // ---- the engine ----
   const eng = await page.evaluate(() => ({
     ar1: rbI18nOne('Dashboard', 'ar'), ru1: rbI18nOne('Dashboard', 'ru'),

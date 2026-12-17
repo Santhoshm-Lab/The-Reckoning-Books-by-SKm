@@ -14,7 +14,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_skdemo')))); tourStep = -1; modal = null;
     Object.assign(currentCompany, { state:'Maharashtra', pincode:'400001', city:'Mumbai', address:'1 Marine Drive' });
     gstFilingPeriodKey = '2026-09'; });
-  ok(await page.evaluate(() => /^h9[8-9]/.test(RB_BUILD) && typeof i98GstPanel==='function'), 'Build h98');
+  ok(await page.evaluate(() => (/^h9[8-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) && typeof i98GstPanel==='function'), 'Build h98');
   // a registered customer in Karnataka on one September sale
   const base = await page.evaluate(() => {
     const per = gstPeriodFromKey('2026-09'), exact = x => { const t = gstVoucherTax(x), tot = voucherAmount(x), tx = tot - t.outTot; return t.outTot > 0 && Math.abs(t.out.i) < 0.01 && Math.abs(tx * 0.18 - t.outTot) <= 1; };

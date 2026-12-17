@@ -11,7 +11,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_sademo')))); tourStep = -1; modal = null; });
   const viewTxt = (v, sub) => page.evaluate(([v, sub]) => { view = v; if(v==='aftax') afUi.vt = sub; if(v==='afcorp') afUi.cc = sub; if(v==='payroll'){ payrollSubTab = 'statutory'; AF_PAY.tab = sub || 'returns'; } render(); return document.getElementById('app').textContent.replace(/\s+/g, ' '); }, [v, sub]);
-  ok(await page.evaluate(() => currentCompany.demoVersion===2 && /^h9[3-9]/.test(RB_BUILD)), 'Build h93 and Saudi demo version 2');
+  ok(await page.evaluate(() => currentCompany.demoVersion===2 && (/^h9[3-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'Build h93 and Saudi demo version 2');
   // Hijri
   const hj = await page.evaluate(() => { const a = saHijri('2025-06-26'), b = saHijriBounds(1447), ar = ['2024-03-11','2025-06-26','2026-12-11'].map(d => { const x = saHijri(d), y = saHijriArith(d); return Math.abs((x.y * 354 + x.m * 29.5 + x.d) - (y.y * 354 + y.m * 29.5 + y.d)) <= 2; }); return { a, b, ar, s:saHijriStr('2026-12-11') }; });
   ok(hj.a.y===1447 && hj.a.m===1 && hj.a.d===1 && hj.b.start==='2025-06-26' && hj.b.end > '2026-06-10' && hj.b.end < '2026-06-20', `Umm al-Qura: 1 Muharram 1447 = 26 Jun 2025; 1447 AH ends ${hj.b.end}`);

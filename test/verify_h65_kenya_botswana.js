@@ -150,7 +150,7 @@ const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 
     ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `no sideways scroll on a phone (Kenya ${lab})`);
     await page.screenshot({ path: `${OUT}/t_phone_${lab}.png` });
   }
-  ok(await page.evaluate(() => /^h(6[5-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h65 or later');
+  ok(await page.evaluate(() => (/^h(6[5-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h65 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h65 Kenya / Botswana / UAE: ${pass} passed, ${fail} failed`);

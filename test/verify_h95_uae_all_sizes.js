@@ -10,7 +10,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } });
   await page.evaluate(async () => { try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); }catch(e){}
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
-  ok(await page.evaluate(() => /^h9[5-9]/.test(RB_BUILD) && companies.some(c => c.id==='co_demo')), 'Build h95; UAE Model demo present');
+  ok(await page.evaluate(() => (/^h9[5-9]/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) && companies.some(c => c.id==='co_demo')), 'Build h95; UAE Model demo present');
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_demo')))); tourStep = -1; modal = null; });
   const viewTxt = (v, sub) => page.evaluate(([v, sub]) => { view = v; if(v==='vat') uaeUi.vt = sub; if(v==='uaecorp') uaeUi.cc = sub; if(v==='payroll'){ payrollSubTab = 'statutory'; UAE_PAY.tab = sub; } render(); return document.getElementById('app').textContent.replace(/\s+/g, ' '); }, [v, sub]);
   // ---------- VAT ----------

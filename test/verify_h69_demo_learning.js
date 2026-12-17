@@ -96,7 +96,7 @@ const ALL_PAID = () => { const f = {}; Object.keys(DEFAULT_FEATURE_FLAGS).forEac
   });
   ok(!a.ro, 'the Administrator can still edit the demo companies');
   ok(a.saved==='SKm Group of Companies (Indian Model)', 'the Administrator’s login saves the new India name: ' + a.saved);
-  ok(await page.evaluate(() => /^h69/.test(RB_BUILD) || /^h[7-9]/.test(RB_BUILD)), 'build label h69 or later');
+  ok(await page.evaluate(() => (/^h69/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) || /^h[7-9]/.test(RB_BUILD)), 'build label h69 or later');
   const errs = [...errs1, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h69 demo for learning: ${pass} passed, ${fail} failed`);

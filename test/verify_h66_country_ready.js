@@ -112,7 +112,7 @@ const INDIA_RX = /₹|\bGSTIN\b|CGST|SGST|IGST|Rupee|Paise|\d+(\.\d+)? L\b|\d+(\
   await page.setViewportSize({ width:390, height:844 });
   await enter('co_kedemo'); await page.evaluate(() => { view='pos'; pos = null; render(); }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'no sideways scroll on a phone (Kenya POS)');
-  ok(await page.evaluate(() => /^h(6[6-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h66 or later');
+  ok(await page.evaluate(() => (/^h(6[6-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h66 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h66 country-ready: ${pass} passed, ${fail} failed`);

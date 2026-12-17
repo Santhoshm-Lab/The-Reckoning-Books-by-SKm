@@ -147,7 +147,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   ok(await page.evaluate(() => /Schedule III/.test(document.getElementById('app').textContent) && !/Other Comprehensive Income/.test(document.getElementById('app').textContent)), 'Indian company keeps the Schedule III statements');
   await page.evaluate(() => { view='payroll'; payrollSubTab='statutory'; render(); }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => /PF ECR File/.test(document.getElementById('app').textContent) && !/WPS salary file/.test(document.getElementById('app').textContent) && [...document.querySelectorAll('[data-payroll-subtab]')].some(b => /Statutory Files/.test(b.textContent))), 'Indian company keeps the PF/ESI statutory files');
-  ok(await page.evaluate(() => /^h(6[2-9]|[7-9]\d)/.test(RB_BUILD)), 'build label h62 or later');
+  ok(await page.evaluate(() => (/^h(6[2-9]|[7-9]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h62 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));
   console.log(`h62 UAE payroll / IFRS / demo: ${pass} passed, ${fail} failed`);

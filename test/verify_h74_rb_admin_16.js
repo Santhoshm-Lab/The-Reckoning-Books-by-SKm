@@ -95,7 +95,7 @@ const nativeMock = ver => `(() => { window.__calls = []; const c = (n) => (...a)
     el.dispatchEvent(new TouchEvent('touchend', { touches:[], bubbles:true }));
   }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => window.__ref === 1), 'pull down on the home screen refreshes');
-  ok(await page.evaluate(() => /^h(7[4-9]|[89]\d)/.test(RB_BUILD)), 'build label h74 or later');
+  ok(await page.evaluate(() => (/^h(7[4-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h74 or later');
   const errs2 = clean(errors); await browser.close();
 
   // ---- 3. app 1.6 installed: no reminder

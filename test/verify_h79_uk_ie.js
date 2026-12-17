@@ -100,7 +100,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const Q = await page.evaluate(() => ({ chk:rbIntlStatutoryChecks({}).length >= 0, ai1:aiChatAnswer('what is my vat3 this period').text, ai2:aiChatAnswer('corporation tax ct1').text, ai3:aiChatAnswer('when is the cro annual return due').text }));
   ok(/VAT3/.test(Q.ai1) && /CT1/.test(Q.ai2) && /filings/.test(Q.ai3), 'AI accountant answers VAT3, CT1 and CRO questions from the books');
   ok(await page.evaluate(() => RB_DEMO_COS.length === 13 && RB_DEMO_COS.some(x => x.co === 'uk') && RB_DEMO_COS.some(x => x.co === 'ie')), 'Try Demo offers the UK and Ireland Models (8 sample companies)');
-  ok(await page.evaluate(() => /^h(79|[89]\d)/.test(RB_BUILD)), 'build label h79');
+  ok(await page.evaluate(() => (/^h(79|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h79');
   const e1 = clean(errors); await browser.close();
   // ---- Create Company wizard
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:1366, height:900 } }));
