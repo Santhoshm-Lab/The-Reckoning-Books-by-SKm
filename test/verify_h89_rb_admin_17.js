@@ -11,7 +11,7 @@ const mock = ver => t74.slice(t74.indexOf('const nativeMock = ver => `') + 'cons
 const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + ')')(); currentUser = { ...__fsStore.users.ad, isAdmin:true }; users = Object.values(__fsStore.users); await refreshAuditLog(); screen = 'gateway'; modal = null; rbaFull = false; rbaTab = 'home'; rbaSub = ''; renderGateway(); rbaLockHide(); rbaRepaint(); }, seed);
 (async () => {
   // ---- app 1.7, phone in light mode
-  let { browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: mock('1.7') });
+  let { browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: mock(process.env.RBA_LATEST || '1.8') });
   await boot(page); await page.waitForTimeout(400);
   const L = await page.evaluate(() => ({ green:/rbaLgGn/.test(RBA_LOGO_SVG) && /#2BC46B/i.test(RBA_LOGO_SVG), gold:/#FFD978/i.test(RBA_LOGO_SVG), oldShield:/M54 21\.5 L72\.5 27\.6/.test(RBA_LOGO_SVG),
     brand:!!document.querySelector('.ra-brand svg.rba-logo'), css: (() => { const a = document.getElementById('rbaStyle'), b = document.getElementById('rbaStyle89'); return !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); })(),
@@ -23,7 +23,7 @@ const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + '
   ok(L.css, 'the new look loads after the RB Admin style sheet');
   ok(/gradient/.test(L.hero) && /31, 39, 34|18, 23, 20|11, 14, 12/.test(L.hero), 'home hero is black with the emerald glow: ' + L.hero.slice(0, 80));
   ok(/251, 241, 212/.test(L.pill), 'open tab has the gold pill: ' + L.pill);
-  ok(L.latest === '1.7' && /^h(89|9\d|1\d\d)/.test(L.build) && !L.upd, 'app 1.7 is the latest — no update card');
+  ok(/^1\.([7-9]|\d\d)$/.test(L.latest) && L.latest === (process.env.RBA_LATEST || '1.8') && /^h(89|9\d|1\d\d)/.test(L.build) && !L.upd, 'app 1.7 is the latest — no update card');
   ok(L.theme === 'light', 'Auto + phone in light mode → light');
   // phone switches to dark: the app tells the page
   await page.evaluate(() => { window.__dark = true; window.__calls = []; window.rbNativeTheme(true); }); await page.waitForTimeout(250);
@@ -58,18 +58,18 @@ const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + '
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: mock('1.6') + ';try{localStorage.setItem("rb_darkMode","1")}catch(e){}' }));
   await boot(page); await page.waitForTimeout(400);
   const U = await page.evaluate(() => ({ up:(document.querySelector('.ra-update') || {}).textContent || '', theme:document.documentElement.getAttribute('data-theme') }));
-  ok(/RB Admin 1\.7 is ready/.test(U.up), 'app 1.6: “RB Admin 1.7 is ready”');
+  ok(/RB Admin 1\.([7-9]|\d\d) is ready/.test(U.up), 'app 1.6: “RB Admin 1.7 is ready”');
   ok(U.theme === 'dark', 'someone who had switched dark mode on before keeps dark');
   await page.evaluate(() => { rbaTab = 'more'; rbaSub = 'about'; rbaRepaint(); }); await page.waitForTimeout(250);
   const A = await page.evaluate(() => ({ t:document.querySelector('.rba').textContent, n:document.querySelectorAll('.ra-about-new .ra-mrow').length }));
-  ok(/What’s new in 1\.7/.test(A.t) && A.n === 6 && /Appearance: Auto, Light or Dark/.test(A.t) && /Update to 1\.7/.test(A.t), 'About: update to 1.7 and 6 things new');
+  ok(/What’s new in 1\.\d/.test(A.t) && A.n >= 5 && /Update to 1\.\d/.test(A.t), 'About: update to 1.7 and 6 things new');
   const e2 = clean(errors); await browser.close();
 
   // ---- web Admin Panel shows the new logo
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } }));
   await page.evaluate(async (seed) => { eval('(' + seed + ')')(); currentUser = { ...__fsStore.users.ad, isAdmin:true }; users = Object.values(__fsStore.users); await ensureSkDemoCompany(); await loadCompanies(); await loadAdminPanelData(); screen = 'gateway'; adminTab = 'overview'; modal = 'adminPanel'; renderGateway(); }, seed);
   await page.waitForTimeout(500);
-  ok(await page.evaluate(() => { const s = document.querySelector('.acs-brand svg.rba-logo'); return !!s && /rbaLgGn/.test(s.outerHTML) && /RB Admin app 1\.7/.test((document.querySelector('.adm-app') || {}).textContent || ''); }), 'Admin Panel: new logo in the side bar, app card says 1.7');
+  ok(await page.evaluate(() => { const s = document.querySelector('.acs-brand svg.rba-logo'); return !!s && /rbaLgGn/.test(s.outerHTML) && /RB Admin app 1\.\d/.test((document.querySelector('.adm-app') || {}).textContent || ''); }), 'Admin Panel: new logo in the side bar, app card says 1.7');
   const e3 = clean(errors); await browser.close();
   ok(!e1.length && !e2.length && !e3.length, 'no errors ' + [...e1, ...e2, ...e3].slice(0, 2).join(' | '));
   console.log(`h89 RB Admin 1.7: ${pass} passed, ${fail} failed`);

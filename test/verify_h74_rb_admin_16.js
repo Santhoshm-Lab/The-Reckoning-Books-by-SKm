@@ -99,7 +99,7 @@ const nativeMock = ver => `(() => { window.__calls = []; const c = (n) => (...a)
   const errs2 = clean(errors); await browser.close();
 
   // ---- 3. app 1.6 installed: no reminder
-  ({ browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: nativeMock(process.env.RBA_LATEST || '1.7') }));
+  ({ browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: nativeMock(process.env.RBA_LATEST || '1.8') }));
   await page.evaluate(async (seed) => { eval('(' + seed + ')')(); currentUser = { ...__fsStore.users.ad, isAdmin:true }; users = Object.values(__fsStore.users); screen = 'gateway'; modal = null; rbaFull = false; rbaTab = 'home'; rbaSub = ''; renderGateway(); rbaLockHide(); rbaRepaint(); }, seed);
   await page.waitForTimeout(400);
   ok(await page.evaluate(() => !document.querySelector('.ra-update')), 'app 1.6: no update reminder');
