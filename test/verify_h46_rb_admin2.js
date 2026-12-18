@@ -90,6 +90,8 @@ const shot = async (page, n) => { await page.evaluate(()=>{ toastStack.splice(0)
   await page.evaluate(()=>window.rbBack()); await page.evaluate(()=>window.rbBack()); await wait(page);
   // new chat with someone who has never written
   await page.click('.ra-fab'); await wait(page);
+  // h103: “New chat” lists everyone; the Support filter shows every Support admin
+  await page.evaluate(()=>RBA_ACT.dlFilter('support')); await wait(page, 200);
   ok((await page.$$('.ra-sheet .ra-chatrow')).length===3, 'new chat (+) lists every Support admin');
   await page.click('.ra-sheet [data-v="sup3"]'); await wait(page, 500);
   await page.fill('#rbaChatInput', 'Hello Fathima, welcome to Pro!'); await page.click('[data-rba="sendChat"]'); await wait(page, 800);
