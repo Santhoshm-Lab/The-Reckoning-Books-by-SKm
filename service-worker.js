@@ -1,11 +1,10 @@
 // The Reckoning Books by SKm — service worker
-// Two jobs: (1) basic app-shell caching so the PWA has something to show offline-ish, with a
-// network-first strategy for the HTML document itself so a fresh deploy is never masked by a stale
-// cache; (2) the PWA Share Target handler, so "The Reckoning Books" can appear as a destination when
+// Two jobs: (1) app-shell caching: the app page opens at once from the saved copy and updates itself
+// in the background (stale-while-revalidate, Dec 2026), and works offline; (2) the PWA Share Target handler, so "The Reckoning Books" can appear as a destination when
 // someone shares a photo (e.g. a receipt from WhatsApp) from their phone's share sheet — see
 // manifest.json's share_target block and index.html's openSharedReceiptIntoScan().
 
-const CACHE_NAME = 'rb-shell-v4'; // bump this string on any future shell-asset change to bust old caches
+const CACHE_NAME = 'rb-shell-v5'; // bump this string on any future shell-asset change to bust old caches
 const SHARE_CACHE_NAME = 'rb-share-target';
 const SHELL_ASSETS = [
   './',
@@ -76,23 +75,43 @@ self.addEventListener('fetch', event => {
 
   if(event.request.method !== 'GET') return; // let everything else (Firestore, Google Fonts, etc.) go straight to the network, untouched
 
-  // Network-first for the HTML document itself, so a redeploy is live immediately rather than
-  // masked by a stale cached shell; falls back to the cached copy only when offline.
-  if(event.request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname === scopePath){
-    event.respondWith(
-      // 'no-cache': always ask the server whether the page changed, so a new upload is live at once
-      fetch(event.request, { cache: 'no-cache' })
-        .then(resp => {
-          // Only a genuine, successful same-origin page may become the offline copy -- never an
-          // error page, an opaque/redirected response or anything from another origin.
-          if(resp && resp.ok && resp.type === 'basic'){
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put('./index.html', copy)).catch(()=>{});
+  // The app page itself (/, /index.html, /?app=play …): show the saved copy at once and fetch the
+  // latest in the background (stale-while-revalidate, Dec 2026). Opening the app no longer waits for
+  // the network; when the background fetch brings a newer version, it is saved for the next opening
+  // and the open page is told so it can offer "Reload". With no saved copy yet (first visit) it waits
+  // for the network as before. Other pages (privacy.html, terms.html, admin.html, .well-known …) are
+  // never answered from this cache and never saved as the app page.
+  const isAppPage = event.request.mode === 'navigate'
+    ? (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
+    : url.pathname.endsWith('/index.html');
+  if(isAppPage && !url.searchParams.has('shared-receipt')){
+    let finished; event.waitUntil(new Promise(r => { finished = r; })); // keep the worker alive for the background update
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match('./index.html');
+      const network = fetch(event.request, { cache: 'no-cache' }).then(async resp => {
+        // only a genuine, successful same-origin page may become the saved copy
+        if(resp && resp.ok && resp.type === 'basic' && (resp.headers.get('content-type') || '').includes('text/html')){
+          const sig = r => r ? (r.headers.get('etag') || r.headers.get('last-modified') || r.headers.get('content-length') || '') : '';
+          const changed = cached && sig(cached) && sig(resp) && sig(cached) !== sig(resp);
+          await cache.put('./index.html', resp.clone());
+          if(changed){
+            const list = await self.clients.matchAll({ type: 'window' });
+            list.forEach(c => c.postMessage({ type: 'rb-sw-updated' }));
           }
-          return resp;
-        })
-        .catch(() => caches.match('./index.html'))
-    );
+        }
+        return resp;
+      }).catch(() => null);
+      network.then(() => finished(), () => finished());
+      if(cached) return cached;
+      const fresh = await network;
+      return fresh || Response.error();
+    })().catch(err => { finished(); throw err; }));
+    return;
+  }
+  // Any other page: straight to the network, falling back to the saved app page only when offline.
+  if(event.request.mode === 'navigate'){
+    event.respondWith(fetch(event.request).catch(() => caches.match('./index.html')));
     return;
   }
 
