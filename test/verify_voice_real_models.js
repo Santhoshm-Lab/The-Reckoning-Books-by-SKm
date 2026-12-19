@@ -2,6 +2,7 @@
 // huggingface.co / *.hf.co; downloads about 63 + 90 + 80 MB). The other voice test uses stand-ins, so run this one
 // whenever a library or model version changes: it catches CDN version drift and Content-Security-Policy breaks.
 // Usage: node test/verify_voice_real_models.js [piper] [kokoro] [whisper]   (default: all three)
+// RB_PIPER_LANGS=ta,ur limits the Piper check to some voices (all nine download about 650 MB).
 // Behind a proxy, set HTTPS_PROXY and the browser uses it.
 const { chromium } = require('playwright'); const http = require('http'); const fs = require('fs'); const path = require('path');
 const ROOT = path.join(__dirname, '..'); const FILE = process.env.RB_FILE || path.join(ROOT, 'index.html');
@@ -28,14 +29,20 @@ let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log(
 
   if (want.includes('piper')) {
     console.log('Piper (natural voices for other languages)');
-    const r = await page.evaluate(async () => { try{ const out = {};
-      for (const l of Object.keys(RBV_PIPER_VOICES)) {
-        const sess = await rbvPiperLoad(l); const b = await sess.predict({ ru: 'Добрый день! У вас пять тысяч рублей.', fr: 'Bonjour ! Vous avez cinq mille euros.', es: '¡Buenos días! Tiene cinco mil euros.' }[l] || 'Hello');
+    const only = (process.env.RB_PIPER_LANGS || '').split(',').filter(Boolean);
+    const r = await page.evaluate(async only => { try{ const out = {}, seen = [];
+      const SAY = { ru: 'Добрый день! У вас пять тысяч рублей.', fr: 'Bonjour ! Vous avez cinq mille euros.', es: '¡Buenos días! Tiene cinco mil euros.',
+        ta: 'வணக்கம்! உங்களிடம் பத்தாயிரம் ரூபாய் உள்ளது.', ml: 'നമസ്കാരം! നിങ്ങളുടെ കയ്യിൽ അയ്യായിരം രൂപയുണ്ട്.', te: 'నమస్కారం! మీ దగ్గర ఐదు వేల రూపాయలు ఉన్నాయి.',
+        kn: 'ನಮಸ್ಕಾರ! ನಿಮ್ಮ ಬಳಿ ಐದು ಸಾವಿರ ರೂಪಾಯಿ ಇದೆ.', bn: 'নমস্কার! আপনার কাছে পাঁচ হাজার টাকা আছে।', ur: 'السلام علیکم! آپ کے پاس پانچ ہزار روپے ہیں۔' };
+      for (const l of Object.keys(RBV_PIPER_VOICES).filter(l => !only.length || only.includes(l))) {
+        const sess = await rbvPiperLoad(l); const b = await sess.predict(SAY[l] || 'Hello');
         const d = new DataView(await b.arrayBuffer()); let s = 0, n = 0; for (let i = 44; i + 1 < d.byteLength; i += 2) { const v = d.getInt16(i, true) / 32768; s += v * v; n++; }
-        out[l] = { status: rbvPip[l].status, bytes: b.size, rms: Math.sqrt(s / n) }; }
-      return out; }catch(e){ return { err: String(e && e.stack || e).slice(0, 400) }; } });
+        out[l] = { status: rbvPip[l].status, bytes: b.size, rms: Math.sqrt(s / n), own: !seen.includes(sess), voice: sess.voiceId || '', want: RBV_PIPER_VOICES[l][0] }; seen.push(sess); }
+      return out; }catch(e){ return { err: String(e && e.stack || e).slice(0, 400) }; } }, only);
     if (r.err) ok(false, 'Piper failed: ' + r.err);
-    else for (const [l, x] of Object.entries(r)) ok(x.status === 'ready' && x.bytes > 20000 && x.rms > 0.02, `${l}: ready, ${x.bytes} bytes of audible speech (rms ${x.rms.toFixed(3)})`);
+    else for (const [l, x] of Object.entries(r)) {
+      ok(x.status === 'ready' && x.bytes > 20000 && x.rms > 0.02, `${l}: ready, ${x.bytes} bytes of audible speech (rms ${x.rms.toFixed(3)})`);
+      ok(x.own && (!x.voice || x.voice === x.want), `${l}: its own voice model${x.voice ? ' (' + x.voice + ')' : ''}, not the one loaded before it`); }
   }
   if (want.includes('kokoro') || want.includes('whisper')) {
     console.log('Kokoro (natural English voice)');
