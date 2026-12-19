@@ -1,7 +1,7 @@
 // Loads the REAL on-device voice models inside the real app page (needs network to cdn.jsdelivr.net and
 // huggingface.co / *.hf.co; downloads about 63 + 90 + 80 MB). The other voice test uses stand-ins, so run this one
 // whenever a library or model version changes: it catches CDN version drift and Content-Security-Policy breaks.
-// Usage: node test/verify_voice_real_models.js [piper] [kokoro] [whisper]   (default: all three)
+// Usage: node test/verify_voice_real_models.js [piper] [kokoro] [whisper]   (default: all three; whisper also checks the Hindi voice)
 // RB_PIPER_LANGS=ta,ur limits the Piper check to some voices (all nine download about 650 MB).
 // Behind a proxy, set HTTPS_PROXY and the browser uses it.
 const { chromium } = require('playwright'); const http = require('http'); const fs = require('fs'); const path = require('path');
@@ -58,6 +58,18 @@ let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log(
       const asr = await rbvWhLoad(); const o = await asr(x, { language: 'english', task: 'transcribe' }); view = 'dashboard'; rbvHandle(o.text); return { status: rbvWh.status, text: o.text, view }; }catch(e){ return { err: String(e && e.stack || e).slice(0, 400) }; } });
     if (r.err) ok(false, 'Whisper failed: ' + r.err);
     else ok(r.status === 'ready' && /day ?book/i.test(r.text) && r.view === 'daybook', `heard “${r.text.trim()}” and opened the ${r.view}`);
+  }
+  if (want.includes('whisper')) {
+    console.log('Kokoro Hindi (natural Hindi voice, heard back by Whisper; spoken Hindi and Urdu sound alike, so either script counts)');
+    const r = await page.evaluate(async () => { try{ const tts = await rbvNatLoad(); const out = [];
+      for (const txt of ['आज की बिक्री 10,000 रुपये है।', 'बैंक में 20,000 रुपये जमा हैं।']) {
+        const ph = rbvHiG2P(rbvHiNums(txt)); const { input_ids } = tts.tokenizer(ph, { truncation: true });
+        const a = await tts.generate_from_ids(input_ids, { voice: 'hf_beta', speed: 1 });
+        const k = a.sampling_rate / 16000, n = Math.floor(a.audio.length / k), x = new Float32Array(n); for (let i = 0; i < n; i++) x[i] = a.audio[Math.floor(i * k)];
+        const asr = await rbvWhLoad(); const o = await asr(x, { language: 'hindi', task: 'transcribe' }); out.push({ txt, ph, heard: o.text, secs: a.audio.length / a.sampling_rate }); }
+      return out; }catch(e){ return { err: String(e && e.stack || e).slice(0, 400) }; } });
+    if (r.err) ok(false, 'Kokoro Hindi failed: ' + r.err);
+    else for (const x of r) ok(x.secs > 1 && /(बिक्री|बैंक|بکری|بینک)/.test(x.heard) && /(हज़ार|हजार|ہزار|000)/.test(x.heard), `said “${x.txt}”, Whisper heard “${x.heard.trim()}”`);
   }
   ok(csp.length === 0, 'No Content-Security-Policy blocks' + (csp.length ? ': ' + csp[0] : ''));
   console.log(`Real voice models: ${pass} passed, ${fail} failed`); await browser.close(); srv.close(); process.exit(fail ? 1 : 0);
