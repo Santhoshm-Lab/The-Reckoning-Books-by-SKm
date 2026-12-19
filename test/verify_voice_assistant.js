@@ -83,7 +83,7 @@ const FAKE = () => {
   // ---------- an entry by voice, saved only on "save" ----------
   await page.evaluate(() => { window.__ro = window.isReadOnlyMode; window.isReadOnlyMode = () => false; }); // the shared demo books are read-only
   const before = await page.evaluate(() => state.vouchers.length);
-  n = await nSaid(); await say('Paid 5000 rent by bank');
+  n = await nSaid(); await say('Paid 5000 by bank');
   ok(await waitSaid(n), 'Recording a payment gets a reply');
   const d1 = await page.evaluate(() => ({ view, type: vform && vform.type, amt: vform && vform.entries.map(e => e.dr + e.cr), draft: rbv.draft, qa: qaOpen, n: state.vouchers.length }));
   ok(d1.view === 'voucher' && d1.type === 'Payment' && d1.amt.join() === '5000,5000' && d1.draft, 'It opens the voucher form filled in: ' + JSON.stringify(d1));
@@ -106,7 +106,9 @@ const FAKE = () => {
   ok(/^Paid to: Emirates Trading Supplies LLC\.$/.test(await lastSaid()), '“The first one” picks it: ' + await lastSaid());
   n = await nSaid(); await say('To office rent'); await waitSaid(n);
   n = await nSaid(); await say('To flux capacitor'); await waitSaid(n);
-  ok(/couldn’t find an account called “flux capacitor”/.test(await lastSaid()), 'An unknown name changes nothing and says so');
+  ok(/^There’s no account called “Flux Capacitor”\. Shall I create it under Indirect Expenses\?/.test(await lastSaid()) && await page.evaluate(() => !state.ledgers.some(l => /flux/i.test(l.name))), 'An unknown name offers to create the account (an expense, as it is a payment) and creates nothing yet: ' + await lastSaid());
+  n = await nSaid(); await say('no'); await waitSaid(n);
+  ok(/haven’t created it/.test(await lastSaid()) && await page.evaluate(() => !state.ledgers.some(l => /flux/i.test(l.name)) && rbv.create === null), '“No” creates nothing');
   n = await nSaid(); await say('Amount 6,000'); await waitSaid(n);
   ok(await page.evaluate(() => vform.entries.map(e => e.dr + e.cr).join() === '6000,6000'), '“Amount 6,000” changes both lines');
   ok(/Amount set to 6,000/.test(await lastSaid()), 'and reads it back: ' + await lastSaid());
@@ -233,7 +235,7 @@ const FAKE = () => {
   ok(g.every(x => x.voice === 'bf_emma' && x.speed === 1.15) && /^Hi!/.test(g[0].t), 'using the chosen voice and speed: ' + JSON.stringify(g[0]));
   ok(await wait(() => rbv.st === 'idle'), 'The sample doesn’t start listening by itself');
   const pt = await page.evaluate(() => document.querySelector('.rbv-set').textContent);
-  ok(!/Arabic —/.test(pt) && /Russian — Denis/.test(pt) && /French — Siwis/.test(pt) && /Spanish — Davefx/.test(pt) && /Download \(63 MB\)/.test(pt) && /Other languages use your device’s voices/.test(pt) && /CC-BY 4\.0/.test(pt), 'Natural voices for Russian, French and Spanish are offered (licence-clean, French credited), each downloaded only on request');
+  ok(!/Arabic —/.test(pt) && /Russian — Denis/.test(pt) && /French — Siwis/.test(pt) && /Spanish — Davefx/.test(pt) && /Download \(63 MB\)/.test(pt) && /Hindi, Arabic and other languages use your device’s voices/.test(pt) && /CC-BY 4\.0/.test(pt), 'Natural voices for Russian, French and Spanish are offered (licence-clean, French credited), each downloaded only on request');
   await page.evaluate(() => { window.__pp = []; window.__rbvPiper = async (id, prog) => { window.__pv = id; prog({ url: 'voice.onnx', loaded: 20e6, total: 63e6 }); await new Promise(r => setTimeout(r, 200));
     return { predict: async t => { window.__pp.push(t); return new Blob([new Uint8Array(64)], { type: 'audio/wav' }); } }; }; });
   await page.click('[data-rbv="piper:ru"]');
