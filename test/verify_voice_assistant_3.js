@@ -175,7 +175,7 @@ const FAKE = () => {
   await page.check('input[data-rbv-pref="voice"][value="natural"]').catch(() => {});
   await page.evaluate(() => { window.__rbvKokoro = async () => ({ generate: async () => ({ audio: new Float32Array(10), sampling_rate: 24000 }) }); rbvPaint(); });
   const pt = await page.evaluate(() => document.querySelector('.rbv-set').textContent);
-  ok(['Russian — Denis', 'French — Siwis', 'Spanish — Davefx', 'Tamil', 'Malayalam', 'Telugu — Padmavathi', 'Kannada', 'Bengali', 'Urdu — Fasih'].every(x => pt.includes(x)) && /Download \(77 MB\)/.test(pt) && /Hindi, Arabic and other languages use your device’s voices/.test(pt), 'Natural voices are offered for Russian, French, Spanish, Tamil, Malayalam, Telugu, Kannada, Bengali and Urdu');
+  ok(['Russian — Denis', 'French — Siwis', 'Spanish — Davefx', 'Tamil', 'Malayalam', 'Telugu — Padmavathi', 'Kannada', 'Bengali', 'Urdu — Fasih'].every(x => pt.includes(x)) && /Download \(77 MB\)/.test(pt) && /Arabic and other languages use your device’s voices/.test(pt), 'Natural voices are offered for Russian, French, Spanish, Tamil, Malayalam, Telugu, Kannada, Bengali and Urdu');
   ok(/CC-BY-SA 4\.0/.test(pt) && /IndicVoices-R/.test(pt) && /SIWIS/.test(pt) && /MIT/.test(pt), 'Each voice’s data is credited');
   await page.evaluate(() => { window.__pp = []; window.__rbvPiper = async (id, prog) => { window.__pv = id; prog({ url: 'v.onnx', loaded: 10, total: 77 }); return { predict: async t => { window.__pp.push(t); return new Blob([new Uint8Array(64)], { type: 'audio/wav' }); } }; }; });
   await page.click('[data-rbv="piper:ta"]');

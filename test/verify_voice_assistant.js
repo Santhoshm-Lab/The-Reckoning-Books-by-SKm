@@ -235,7 +235,7 @@ const FAKE = () => {
   ok(g.every(x => x.voice === 'bf_emma' && x.speed === 1.15) && /^Hi!/.test(g[0].t), 'using the chosen voice and speed: ' + JSON.stringify(g[0]));
   ok(await wait(() => rbv.st === 'idle'), 'The sample doesn’t start listening by itself');
   const pt = await page.evaluate(() => document.querySelector('.rbv-set').textContent);
-  ok(!/Arabic —/.test(pt) && /Russian — Denis/.test(pt) && /French — Siwis/.test(pt) && /Spanish — Davefx/.test(pt) && /Download \(63 MB\)/.test(pt) && /Hindi, Arabic and other languages use your device’s voices/.test(pt) && /CC-BY 4\.0/.test(pt), 'Natural voices for Russian, French and Spanish are offered (licence-clean, French credited), each downloaded only on request');
+  ok(!/Arabic —/.test(pt) && /Russian — Denis/.test(pt) && /French — Siwis/.test(pt) && /Spanish — Davefx/.test(pt) && /Download \(63 MB\)/.test(pt) && /Arabic and other languages use your device’s voices/.test(pt) && /CC-BY 4\.0/.test(pt), 'Natural voices for Russian, French and Spanish are offered (licence-clean, French credited), each downloaded only on request');
   await page.evaluate(() => { window.__pp = []; window.__rbvPiper = async (id, prog) => { window.__pv = id; prog({ url: 'voice.onnx', loaded: 20e6, total: 63e6 }); await new Promise(r => setTimeout(r, 200));
     return { predict: async t => { window.__pp.push(t); return new Blob([new Uint8Array(64)], { type: 'audio/wav' }); } }; }; });
   await page.click('[data-rbv="piper:ru"]');

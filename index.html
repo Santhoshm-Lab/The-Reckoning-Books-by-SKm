@@ -7450,6 +7450,8 @@ html.rb-opening body::before{content:"";position:fixed;left:0;top:0;height:3px;w
   .rbv-model{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 6px 26px;} .rbv-prog{flex:1 1 100%;height:6px;border-radius:4px;background:rgba(123,92,214,.15);overflow:hidden;} .rbv-prog i{display:block;height:100%;background:#7B5CD6;transition:width .3s;}
   .rbv-mstate{font-size:11.5px;color:var(--muted,#6B7A72);}
   .rbv-wrow{display:flex;align-items:center;gap:8px;font-size:12.5px;padding:5px 0;border-top:1px dashed var(--border,#E1E7E3);} .rbv-wrow span{flex:1;min-width:0;overflow-wrap:anywhere;} .rbv-x{border:0;background:transparent;color:var(--muted,#6B7A72);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px;} .rbv-x:hover{background:var(--surface-strong,#EEF2EF);}
+  .rbv-spot{outline:3px solid #8E5CF0 !important;outline-offset:3px;border-radius:8px;box-shadow:0 0 0 8px rgba(142,92,240,.18) !important;animation:rbvSpot 1.4s ease-in-out infinite;} @keyframes rbvSpot{50%{box-shadow:0 0 0 14px rgba(142,92,240,.06) !important;}} @media (prefers-reduced-motion: reduce){.rbv-spot{animation:none;}}
+  .rbv-notes .panel-body{display:flex;flex-direction:column;gap:4px;background:rgba(242,169,0,.08);border-radius:10px;} .rbv-note-row{display:flex;gap:8px;align-items:center;font-size:13px;} .rbv-note-row em{color:var(--muted,#6B7A72);font-size:11px;font-style:normal;margin-left:auto;white-space:nowrap;} .rbv-priv{font-size:11px;background:rgba(142,92,240,.14);color:#6B3FD0;border-radius:999px;padding:1px 8px;margin-left:6px;}
   .rbv-me{max-height:34vh;overflow-y:auto;} .rbv-big .rbv-me{font-size:19px;line-height:1.5;} .rbv-big .rbv-you,.rbv-big .rbv-st{font-size:17px;} .rbv-big .rbv-try{font-size:15px;} .rbv-big .rbv-h b{font-size:17px;}
   .rbv-pip{flex-direction:column;align-items:stretch;} .rbv-prow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 0;border-top:1px dashed var(--border,#E1E7E3);} .rbv-pn{flex:1;font-size:12.5px;font-weight:600;min-width:120px;} .rbv-mini{font-size:11px;color:var(--muted,#6B7A72);margin-top:8px;line-height:1.4;}
   @media (max-width:960px){ .rbv-bar,body:has(#qaPanel) .rbv-bar{right:16px;left:auto;bottom:86px;width:min(440px,calc(100vw - 32px));} }
@@ -26987,6 +26989,13 @@ function abResolve(raw, ctx){
     const follow = AB_FOLLOW_RE.test(q) || (S.drill && !S.entity && !S.period) || (S.payMode && short && !S.entity && !fresh) || (intent === 'explain' && !S.metric && !S.period) || (intent === 'forecast' && !S.metric && /\b(it|that|this)\b/.test(q)) || (short && onlyModifiers && !fresh && (S.period || S.entity || S.chart || S.byMonth || S.by || S.n || S.wantsCmp || /^(why|how come|explain( that| it| this)?|break( it)? down|more|show more|details|as a chart|in a chart|chart it|graph it)\b/.test(q)));
     if(follow){
       S.followUp = true;
+      // "compare with last year" after a month / quarter / week: the same dates a year earlier, not the whole of last year
+      if(ctx.period && !['fy', 'fyfull'].includes(ctx.period.kind) && /^(?:and |but |now |ok so )?(?:compare(?:d)?(?: (?:it|that|this|them))?|vs\.?|versus|against|how does (?:it|that|this) compare)\s+(?:with |to |against )?(?:the )?(?:same (?:month|quarter|week|period|time|days) )?last year$|^(?:and |what about |how about )?(?:the )?same (?:month|quarter|week|period|time|days) last year$/.test(q)){
+        const back = d => { const x = `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`; return x.slice(5) === '02-29' ? x.slice(0, 5) + '02-28' : x; };
+        const P0 = ctx.period, f = back(P0.from), t = P0.to === abMEnd(P0.to) ? abMEnd(back(P0.to)) : back(P0.to);
+        S.period = P0; S.cmp = { from: f, to: t, label: P0.kind === 'month' && P0.from.slice(8) === '01' && P0.to === abMEnd(P0.from) ? abMonLab(f) : abRangeLab(f, t) }; S.wantsCmp = true;
+        if(!S.metric) S.metric = ctx.metric; intent = ['metric', 'explain', 'top', 'party'].includes(ctx.intent) ? ctx.intent : 'metric';
+      }
       if(!S.period && ctx.period && /\b(month|quarter|year|week|period|one) before\b|\bbefore that\b|\bprevious one\b|\bprior (month|quarter|period)\b/.test(q)){
         const c = abCmpFor(ctx.period);
         if(c){ const k = ctx.period.kind; S.period = { from: c.from, to: c.to, kind: k, label: k === 'month' && c.to === abMEnd(c.from) ? abMonLab(c.from) : k === 'fyfull' ? `FY ${abFY(c.from).name}` : k === 'fy' ? `FY ${abFY(c.from).name} (same days)` : abRangeLab(c.from, c.to) }; }
@@ -27938,7 +27947,7 @@ function abHGreet(){
 }
 function abHThanks(){ return abAns({ kind: 'greet', title: 'You’re welcome!', value: '', text: 'Ask another question whenever you like.', followups: ['Anything unusual this month?', 'Will I run out of cash?'] }); }
 function abHCapabilities(){
-  return abAns({ kind: 'greet', title: 'What I can do', value: '', text: '**Numbers** — sales, expenses, profit, margin, purchases for any period (“this quarter”, “last 6 months”, “March”, “FY 2025-26”), compared with the period before.\n**Why** — what drove a change, ledger by ledger and customer by customer.\n**People** — who owes you, who you owe, overdue invoices, everything about one customer or supplier.\n**Cash** — position, cash flow, and a 90-day outlook.\n**Forecasts** — the next months of sales, expenses or profit.\n**Find** — the largest or latest payments, receipts or invoices, with filters.\n**Stock, GST, ratios, balance sheet**, **unusual items**, **how-to help**, and **tax terms** explained for your country (“what is VAT?”, “what is reverse charge?”).\n**Plan** — “can I afford to hire someone at 30,000 a month?”, price changes, cost cuts, break-even, and goals you set.\n**Do** — draft a payment reminder, check if your books are ready to close, compare two customers or items side by side, see what changed since your last visit.\n**Your words and languages** — teach me shortcuts (“when I say GP I mean gross profit”), ask in Hinglish, Hindi, Tamil, Malayalam, Telugu, Kannada, Bengali, Urdu, Arabic, Russian, French or Spanish, tap 🔊 to hear an answer, or go 🎧 hands-free.\n**Collect & tax** — when each customer is likely to pay you, and your next GST/VAT return’s estimated amount and due date.\n**Stock & pricing** — what to reorder from your sales rate, items sold below cost and the lowest price that still makes a profit.\n**Do** — “Record 25,000 received from Sharma Traders” opens a filled-in voucher for you to check and save; the books check links each problem to its fix; tap a chart column to see its entries; 📤 share any answer as an image.\n**Pay & protect** — which bills to pay first this week without running cash too low, which customers to stop giving credit to, and watches (“tell me when cash drops below ' + abLocalQ('5,00,000') + '”) that alert you on the Dashboard and here.\n**Costs, profit & close** — expenses creeping up, repeating payments you may have forgotten, how this year could end, profit by customer, supplier price rises, a check before you file your return, and a one-PDF month-end pack. Tap ✨ Ask on a Dashboard tile or report to ask about that figure; if a name could mean two parties I’ll ask which one.\nI work entirely on this device, so nothing leaves your browser — and I never change your books.\n**New ✨** — 📷 snap a bill and I’ll draft the purchase entry; type “Invoice <customer> 10 <item>” for a sales invoice; 🏦 send a bank statement and I’ll match it; 🎲 the chance you run low on cash (1,000 simulated futures); ✅ close your month in one go; 📊 any report by asking (“expenses by category as a pie chart”); 🕵️ a fraud & error radar; 🕰️ your books on any past date; 🎓 short lessons and quizzes with your own figures; 🧠 optional Deep mode — a small AI model that runs on this device.\n**🎙️ Voice assistant** — tap the 🎙️ button on any screen (or press Ctrl+Shift+Space) and just talk: I answer out loud, open screens (“open the balance sheet”) and fill in entries (“record 5,000 rent paid by bank”). It reads entries back before saving (“shall I save it?”), picks accounts by name (“paid to office rent”) and creates missing ones, undoes the last entry (“undo that”), takes several entries in one sentence, sets reminders (“remind me to call Al Noor on Monday”), drafts payment reminders, reads scanned bills back to you, understands entries in Hinglish, Hindi, Tamil and Arabic (“5000 rent diya bank se”), learns your words and shortcuts, reads the screen (“what am I looking at?”) and tables (“read me the top 5”), gives a daily briefing, and you can hold the button to talk or say “speak slower”. Choose natural voices (English, Russian, French, Spanish, Tamil, Malayalam, Telugu, Kannada, Bengali, Urdu) and private listening that stay on this device in its ⚙️ settings.',
+  return abAns({ kind: 'greet', title: 'What I can do', value: '', text: '**Numbers** — sales, expenses, profit, margin, purchases for any period (“this quarter”, “last 6 months”, “March”, “FY 2025-26”), compared with the period before.\n**Why** — what drove a change, ledger by ledger and customer by customer.\n**People** — who owes you, who you owe, overdue invoices, everything about one customer or supplier.\n**Cash** — position, cash flow, and a 90-day outlook.\n**Forecasts** — the next months of sales, expenses or profit.\n**Find** — the largest or latest payments, receipts or invoices, with filters.\n**Stock, GST, ratios, balance sheet**, **unusual items**, **how-to help**, and **tax terms** explained for your country (“what is VAT?”, “what is reverse charge?”).\n**Plan** — “can I afford to hire someone at 30,000 a month?”, price changes, cost cuts, break-even, and goals you set.\n**Do** — draft a payment reminder, check if your books are ready to close, compare two customers or items side by side, see what changed since your last visit.\n**Your words and languages** — teach me shortcuts (“when I say GP I mean gross profit”), ask in Hinglish, Hindi, Tamil, Malayalam, Telugu, Kannada, Bengali, Urdu, Arabic, Russian, French or Spanish, tap 🔊 to hear an answer, or go 🎧 hands-free.\n**Collect & tax** — when each customer is likely to pay you, and your next GST/VAT return’s estimated amount and due date.\n**Stock & pricing** — what to reorder from your sales rate, items sold below cost and the lowest price that still makes a profit.\n**Do** — “Record 25,000 received from Sharma Traders” opens a filled-in voucher for you to check and save; the books check links each problem to its fix; tap a chart column to see its entries; 📤 share any answer as an image.\n**Pay & protect** — which bills to pay first this week without running cash too low, which customers to stop giving credit to, and watches (“tell me when cash drops below ' + abLocalQ('5,00,000') + '”) that alert you on the Dashboard and here.\n**Costs, profit & close** — expenses creeping up, repeating payments you may have forgotten, how this year could end, profit by customer, supplier price rises, a check before you file your return, and a one-PDF month-end pack. Tap ✨ Ask on a Dashboard tile or report to ask about that figure; if a name could mean two parties I’ll ask which one.\nI work entirely on this device, so nothing leaves your browser — and I never change your books.\n**New ✨** — 📷 snap a bill and I’ll draft the purchase entry; type “Invoice <customer> 10 <item>” for a sales invoice; 🏦 send a bank statement and I’ll match it; 🎲 the chance you run low on cash (1,000 simulated futures); ✅ close your month in one go; 📊 any report by asking (“expenses by category as a pie chart”); 🕵️ a fraud & error radar; 🕰️ your books on any past date; 🎓 short lessons and quizzes with your own figures; 🧠 optional Deep mode — a small AI model that runs on this device.\n**🎙️ Voice assistant** — tap the 🎙️ button on any screen (or press Ctrl+Shift+Space) and just talk: I answer out loud, open screens (“open the balance sheet”) and fill in entries (“record 5,000 rent paid by bank”). It reads entries back before saving (“shall I save it?”), picks accounts by name (“paid to office rent”) and creates missing ones, undoes the last entry (“undo that”), takes several entries in one sentence, sets reminders (“remind me to call Al Noor on Monday”), drafts payment reminders, reads scanned bills back to you, understands entries in Hinglish, Hindi, Tamil and Arabic (“5000 rent diya bank se”), learns your words and shortcuts — and the corrections you make — reads the screen (“what am I looking at?”) and tables (“read me the top 5”), gives a daily briefing and an end-of-day recap (“how did today go?”), finds entries (“find the 4,500 invoice from last week”), keeps notes on customers, sends statements, records cheques, sets up repeating entries, does quick sums (“5% VAT on 12,400”), rings up quick sales, runs a stock count, walks you through bank lines and the month-end close, teaches you step by step on the real screens (“teach me how to record a purchase”), types what you say into any box, has a private mode that doesn’t say amounts out loud, and you can hold the button to talk or say “speak slower”. Choose natural voices (English, Hindi, Russian, French, Spanish, Tamil, Malayalam, Telugu, Kannada, Bengali, Urdu) and private listening that stay on this device in its ⚙️ settings.',
     followups: ['How is my business doing?', 'Why did profit change?', 'Top customers this year'] });
 }
 const AB_SUGGEST = ['How is my business doing?', 'What is my cash position?', 'Will I run out of cash?', 'Who owes me the most?', 'Who paid me last week?', 'Who did I pay this month?', 'Which invoices are over 60 days?', 'What bills are due this week?', 'Revenue this year vs last year', 'Profit last month', 'Why did profit change?', 'Top 5 expenses this quarter', 'Top customers this year', 'Revenue by month', 'Expenses by category this year', 'Forecast revenue for the next 3 months', 'Anything unusual this month?', 'Largest payments this year', 'Show the latest receipts', 'What is my GST position?', 'What is my current ratio?', 'Show all my ratios', 'What is my DSO?', 'What is my stock worth?', 'Which items are running low?', 'Which items are not moving?', 'Cash flow this year', 'Total assets', 'What is my net margin?', 'How many vouchers this month?', 'How do I reconcile my bank?', 'How do I file GSTR-1?', 'What is input tax credit?', 'Can I afford to hire someone at 30,000 a month?', 'What if sales drop 20%?', 'What if I raise prices by 5%?', 'What is my break-even point?', 'Draft a payment reminder', 'Are my books ready to close?', 'What changed since my last visit?', 'Set a goal of 50 lakh sales this quarter', 'How am I doing on my goals?', 'Sales and expenses last month', 'Revenue, expenses and profit this year', 'Diwali sales', 'Show my words', 'When I say GP I mean gross profit', 'When will I get paid?', 'How much tax do I owe this period?', 'Anything odd in my books this month?', 'Any duplicate bills this year?', 'Round figure cash payments this year', 'What should I reorder?', 'Which items lose money?', 'What stock has not moved in 90 days?', 'Show my weekly brief', 'Record 5,000 paid for electricity by bank', 'What can you do?'];
@@ -30328,6 +30337,7 @@ function abR7ReconFromLines(lines, bankId, name){
   let verdict = '';
   if(brs && brs.stmt != null) verdict = Math.abs(brs.diff) < 0.01 ? ` After these, your books **agree with the statement** at ${abFull(brs.stmt)} ✅.` : ` After these, there is still an **unexplained difference of ${abFull(Math.abs(brs.diff))}** against the statement balance of ${abFull(brs.stmt)} — check the lines below.`;
   const parts = [{ label: 'Matched', v: nM, color: 'var(--accent1,#2CA01C)' }, { label: 'Bank charges / small differences', v: res.near.length, color: '#F2A900' }, { label: 'New to your books', v: res.fresh.length, color: '#3F72A0' }];
+  try{ if(typeof rbv !== 'undefined' && rbv.on) setTimeout(() => rbvReconOffer(bankId), 600); }catch(e){}
   return abAns({ kind: 'recon', title: `Bank reconciliation: ${bank.name}`, value: `${nM} of ${lines.length} matched`, sub: `${name} · ${abFmtD(from)} – ${abFmtD(to)}`, noPin: true, tone: res.fresh.length || res.near.length ? null : 'pos',
     text: `I read **${lines.length}** lines from **${name}** on your device. **${nM}** match entries already in your books${sure ? ` (**${sure}** are certain — same amount, date or reference)` : ''}${res.groups.length ? `, including **${res.groups.length}** bank line${res.groups.length === 1 ? '' : 's'} that each cover several entries` : ''}.${res.near.length ? ` **${res.near.length}** nearly match — the bank took a small charge.` : ''}${res.fresh.length ? ` **${res.fresh.length}** are **new to your books** (${fin.length} in, ${fout.length} out) — I’ve suggested where each one goes.` : ''}${res.transit.length ? ` **${res.transit.length}** of your entries haven’t reached the bank yet (cheques not presented or deposits in transit).` : ''}${verdict} Press **Review & tick off** to approve them — nothing changes until you do.`,
     facts: [{ k: 'Matched', v: String(nM), tone: 'pos' }, { k: 'Small differences', v: String(res.near.length) }, { k: 'New to your books', v: String(res.fresh.length), tone: res.fresh.length ? 'neg' : null }, { k: 'In books, not in bank', v: String(res.transit.length) }].concat(brs && brs.stmt != null ? [{ k: 'Statement balance', v: abFull(brs.stmt) }, { k: 'Difference', v: abFull(Math.abs(brs.diff)), tone: Math.abs(brs.diff) < 0.01 ? 'pos' : 'neg' }] : []),
@@ -30509,6 +30519,7 @@ function abHClose(S){
   return abAns({ kind: 'close', noPin: true, title: `Close ${label}`, value: `${done} of ${checks.length} done`, tone: done === checks.length ? 'pos' : null, sub: done === checks.length ? 'ready to lock' : `${todo.length} step${todo.length === 1 ? '' : 's'} left`,
     text: done === checks.length ? `Everything for **${label}** is done ✅. Build the month-end pack for your records, then lock the month.` : `I ran the whole close for **${label}** in one go: **${done} of ${checks.length}** steps are done. ${next ? `Start with **${next.label.toLowerCase()}** — ${next.detail}.` : ''} Each step has a button below; nothing is posted or locked until you approve it.`,
     fixes: todo.map(s => ({ label: `${s.icon} ${s.btn}`, sub: s.label, act: s.act, arg: s.arg })),
+    vsteps: todo.map(s => ({ label: s.label, detail: s.detail, act: s.act, arg: s.arg, btn: s.btn })),
     table: abTable(['', 'Step', 'Status'], steps.map(s => ({ attr: s.act === 'ask' ? abAskAttr(s.arg) : '', cells: [s.ok === null ? s.icon : s.ok ? '✅' : '⚠', `${s.icon} ${s.label}`, s.detail] })), { align: [0, 0, 0] }),
     facts: [{ k: 'Month', v: label }, { k: 'Done', v: `${done}/${checks.length}`, tone: done === checks.length ? 'pos' : null }, { k: 'Books check', v: bc ? bc.value : '—' }, { k: 'Locked', v: locked ? 'yes' : 'no', tone: locked ? 'pos' : null }],
     actions: [next ? { label: `${next.icon} ${next.btn}`, act: next.act, arg: next.arg, primary: true } : { label: '📄 Build the pack (PDF)', act: 'pack', arg: { from, to, label, audit: false }, primary: true }, { label: 'Open Month-End Close', act: 'closelist', arg: mk }],
@@ -31458,7 +31469,7 @@ let rbvNat = { key: 'nat', status: 'off', progress: 0, tts: null, loading: null,
 let rbvWh = { key: 'wh', status: 'off', progress: 0, asr: null, loading: null, note: '' };
 const rbvPip = {}; // per language: { key, status, progress, sess, loading, note }
 
-function rbvPrefs(){ const d = { voice: 'device', natVoice: 'af_heart', listen: 'browser', lang: 'auto', speed: 1, barge: false, piper: {}, big: false, sr: false }; try{ const p = JSON.parse(localStorage.getItem('rb_voice') || 'null'); return p && typeof p === 'object' ? Object.assign(d, p) : d; }catch(e){ return d; } }
+function rbvPrefs(){ const d = { voice: 'device', natVoice: 'af_heart', listen: 'browser', lang: 'auto', speed: 1, barge: false, piper: {}, big: false, sr: false, priv: false, hiNat: false }; try{ const p = JSON.parse(localStorage.getItem('rb_voice') || 'null'); return p && typeof p === 'object' ? Object.assign(d, p) : d; }catch(e){ return d; } }
 function rbvSetPref(k, v){ const p = rbvPrefs(); p[k] = v; try{ localStorage.setItem('rb_voice', JSON.stringify(p)); }catch(e){} }
 function rbvShown(){ try{ return screen === 'app' && !!currentCompany && !!currentUser; }catch(e){ return false; } }
 // Many browsers expose navigator.gpu without a usable graphics adapter, so ask for one before choosing WebGPU,
@@ -31487,6 +31498,7 @@ function rbvStart(opts = {}){
   render();
   if(rbvPrefs().voice === 'natural' && rbvNat.status === 'off') rbvNatLoad().catch(() => {});
   if(rbvMode() === 'device' && rbvWh.status === 'off') rbvWhLoad().catch(() => {});
+  const dm = rbvDictStart(); if(dm){ rbv.greeted = true; if(opts.hold){ rbvSet({ said: dm }); rbvListen(); } else rbvSay(dm, 'en'); return; }
   if(opts.hold){ rbv.greeted = true; rbvListen(); return; }
   if(!rbv.greeted){ rbv.greeted = true; rbvGreet(); } else rbvListen();
 }
@@ -31500,6 +31512,7 @@ function rbvGreet(){
   rbvSay(`Hi${nm ? ' ' + nm : ''}! What can I do for you?`, 'en');
 }
 function rbvEnd(){
+  try{ rbv4Reset(); }catch(e){}
   rbv.gen++;
   rbvStopAudio(); rbvStopRec();
   rbv = Object.assign(rbv, { on: false, st: 'idle', settings: false, consent: false, draft: false, interim: '', confirm: false, pick: null, table: null, offerBrief: false, hold: false, create: null, spell: false, del: null, remQ: null, scan: null, msg: null, queue: [], prefix: '', suffix: '', batch: null, rateMul: 1 });
@@ -31687,13 +31700,16 @@ function rbvSay(text, lang, after){
   if(rbvMode() === 'device' && rbvPrefs().barge && after !== 'end')
     rbvVad(g, take => { if(g !== rbv.gen){ try{ take && take.cap.close(); }catch(e){} return; } rbv.vad = null; rbv.gen++; rbvStopAudio(); rbvListen(take || undefined); })
       .then(v => { if(g === rbv.gen) rbv.vad = v; else v.stop(); }).catch(() => {});
-  rbvSpeakImpl(rbvPron(text), lang || 'en', g).then(next, next);
+  rbvSpeakImpl(rbvPron(rbvPrivOn() ? rbvPrivate(text) : text), lang || 'en', g).then(next, next);
 }
 async function rbvSpeakImpl(text, lang, g){
   if(window.__rbvTts) return window.__rbvTts(text, lang);
   const p = rbvPrefs();
   if(p.voice === 'natural' && lang === 'en'){
     try{ const tts = rbvNat.status === 'ready' ? rbvNat.tts : null; if(tts) return await rbvSpeakNatural(tts, text, g); else rbvNatLoad().catch(() => {}); }catch(e){ console.warn('Voice', e); }
+  }
+  if(lang === 'hi' && p.hiNat){
+    try{ const tts = rbvNat.status === 'ready' ? rbvNat.tts : null; if(tts && tts.generate_from_ids) return await rbvSpeakHindi(tts, text, g); if(!tts) rbvNatLoad().catch(() => {}); }catch(e){ console.warn('Voice', e); }
   }
   if(p.voice === 'natural' && RBV_PIPER_VOICES[lang] && (p.piper || {})[lang]){
     try{ const s = rbvPip[lang]; if(s && s.status === 'ready') return await rbvSpeakPiper(s.sess, text, g); rbvPiperLoad(lang).catch(() => {}); }catch(e){ console.warn('Voice', e); }
@@ -31884,7 +31900,7 @@ function rbvSetLedger(kw, l){
 function rbvEntryAmount(){ return (vform.entries || []).reduce((s, e) => s + (e.dr || 0), 0); }
 // What the entry will say when saved, read out before saving.
 function rbvReadback(){
-  const es = vform.entries || [], T = vform.type, amt = rbvEntryAmount(), money = abFull(amt);
+  const es = vform.entries || [], T = vform.type, amt = rbvEntryAmount(), money = rbvExact(amt);
   const dr = es.filter(e => (e.dr || 0) > 0 && e.ledgerId).map(e => rbvLedgerName(e.ledgerId)), cr = es.filter(e => (e.cr || 0) > 0 && e.ledgerId).map(e => rbvLedgerName(e.ledgerId));
   let s;
   if(T === 'Payment' && es.length === 2) s = `A payment of ${money} from ${cr[0] || 'the bank'} to ${dr[0] || 'the account'}`;
@@ -31903,6 +31919,8 @@ function rbvDoSave(){
     const ok = !!nv || !!edited;
     if(ok){ rbv.draft = false; rbv.invQ = ''; rbv.lastSaved = nv ? nv.id : editId; rbv.restore = null; }
     if(ok && rbvNextQueued(edited && !nv ? 'Changes saved.' : 'Saved.')) return;
+    const im = ok && nv ? rbvInvoiceMsg(nv) : null;
+    if(im){ rbv.msgGen = rbv.gen; rbv.msg = { text: im.text, phone: im.phone, email: im.email, subject: im.subject }; rbvSay(`Saved. Say “send it on WhatsApp” or “open email” to share the invoice with ${im.name} — nothing is sent until you press send yourself. Or say “undo that” if it was a mistake.`, 'en'); return; }
     rbvSay(ok ? (edited && !nv ? 'Changes saved. What next?' : 'Saved. Say “undo that” if it was a mistake. What next?') : 'It isn’t saved yet — something on the form still needs filling in. I’ve put the cursor there.', 'en'); }, 900);
 }
 // Changes to the voucher form that is open on screen. Returns what to say, '' when already handled, or null when it isn't about the form.
@@ -32046,6 +32064,7 @@ function rbvBrief(){
   try{ abWatchHits().slice(0, 2).forEach(h => out.push(`Watch alert: ${h.e.msg || abWatchLabel(h.w)}.`)); }catch(e){}
   if(B) out.push(B.odd ? `I spotted ${B.odd} unusual entr${B.odd === 1 ? 'y' : 'ies'} this week.` : 'Nothing unusual this week.');
   try{ const r = rbvRemsDue(0); if(r.length) out.push(`Your reminder${r.length > 1 ? 's' : ''}: ${r.slice(0, 3).map(rbvRemSay).join('; ')}.`); }catch(e){}
+  try{ const n = rbvNotesDue(); if(n.length) out.push(`From your notes: ${n.slice(0, 3).map(x => `${rbvLedgerName(x.lid)} — ${x.text.replace(/^\w/, c => c.toLowerCase())}`).join('; ')}.`); }catch(e){}
   out.push('Ask me about any of these.');
   return out.join(' ');
 }
@@ -32068,10 +32087,11 @@ function rbvAmbiguous(raw, alts){
   return null;
 }
 function rbvHandle(raw, alts, opts = {}){
-  raw = String(raw); if(!/^\s*(?:please\s+)?(?:forget|(?:when|whenever|if) i say|say\s|pronounce\s)/i.test(raw)) raw = rbvApplyAlias(raw); // teaching sentences keep the words as said
-  let t = String(raw).toLowerCase().replace(/[.!?。]+$/g, '').replace(/^(hey|ok|okay),? (books|assistant)\s*,?\s*/, '').replace(/\s+/g, ' ').trim();
+  raw = String(raw); if(!rbv.dict && !/^\s*(?:please\s+)?(?:forget|(?:when|whenever|if) i say|say\s|pronounce\s)/i.test(raw)) raw = rbvApplyAlias(raw); // teaching sentences keep the words as said
+  let t = String(raw).toLowerCase().replace(/[’‘]/g, "'").replace(/[.!?。]+$/g, '').replace(/^(hey|ok|okay),? (books|assistant)\s*,?\s*/, '').replace(/\s+/g, ' ').trim();
   if(!opts.inner){ rbv.heard = raw; rbv.interim = ''; }
   if(/^(stop|stop listening|cancel voice|exit|quit|goodbye|good bye|bye|that'?s all|that is all|thanks,? that'?s all|close voice|turn off voice|nothing|never mind)$/.test(t) && !(rbv.scan && /^never mind$/.test(t))){ rbvSay('Okay. Tap the microphone whenever you need me.', 'en', 'end'); return; }
+  if(rbv4Pending(t, raw)) return;
   // answers to a question it just asked
   if(rbv.spell && rbv.create){
     rbv.spell = false; const nm = rbvLetters(t);
@@ -32156,6 +32176,7 @@ function rbvHandle(raw, alts, opts = {}){
   if(/^((give me |read me |what'?s |what is )?(my |the |today'?s )?(daily |morning )?(briefing|brief|update|summary)( for today| please)?|brief me|good morning|what'?s (new|happening) today|how'?s my day( looking)?)$/.test(t) && !/^(weekly|month)/.test(t)){ rbvSay(rbvBrief(), 'en'); return; }
   if(/^(what am i looking at|what('?s| is) (on )?(this|the) (screen|page)|read (me )?(this|the) (screen|page)|describe (this|the) (screen|page)|where am i|what('?s| is) this (screen|page))$/.test(t)){ rbvSay(rbvScreen(), 'en'); return; }
   if((m = t.match(/^read (?:me |out )?(?:the |this )?(?:(?:top|first) (\d+|three|five|ten|twenty)(?: \w+)?|table|list|rows|answer'?s? table)$/))){ const n = m[1] ? (RBV_NUMW[m[1]] || Number(m[1]) || 5) : 5; rbvSay(rbvReadTable(Math.min(n, 20), false), 'en'); return; }
+  if(rbv4Cmd(t, raw, opts)) return;
   // entries said in another language become an English sentence Ask Your Books understands
   const xl = rbvEntryXlate(raw); if(xl){ raw = xl; t = xl.toLowerCase(); alts = null; }
   if(!opts.queued){
@@ -32195,12 +32216,12 @@ function rbvAfterAnswer(mi){
       qaOpen = false; rbv.draft = true; rbv.invQ = d.act === 'invdraft' ? rbv.lastQ : ''; render();
       const missing = (vform.entries || []).some(e => !e.ledgerId);
       const more = (rbv.queue || []).length;
-      rbvSay(`${rbvSummary(a).replace(/[^.]*(couldn’t tell|pick it in the form)[^.]*\.\s*/gi, '')} I’ve filled in the form — check it on screen.${missing ? ' One account is still empty — say “to …” or “from …” with its name.' : ''} Say “save” when it’s right, or tell me what to change${d.act === 'invdraft' ? ', like “add 5 LED panels”' : ', like “amount 6,000”'}.${more ? ` ${more} more entr${more === 1 ? 'y' : 'ies'} after this one — say “skip” to leave this one out.` : ''}`, lang);
+      rbvSay(`${rbvSummary(Object.assign({}, a, { value: rbvEntryAmount() > 0 ? rbvExact(rbvEntryAmount()) : a.value })).replace(/[^.]*(couldn’t tell|pick it in the form)[^.]*\.\s*/gi, '')} I’ve filled in the form — check it on screen.${missing ? ' One account is still empty — say “to …” or “from …” with its name.' : ''} Say “save” when it’s right, or tell me what to change${d.act === 'invdraft' ? ', like “add 5 LED panels”' : ', like “amount 6,000”'}.${more ? ` ${more} more entr${more === 1 ? 'y' : 'ies'} after this one — say “skip” to leave this one out.` : ''}`, lang);
     }
     else { rbv.queue = []; rbvSay(`${rbvSummary(a)} These books are read-only, so I can’t fill in the entry here.`, lang); }
     return;
   }
-  if(a.draft && a.draft.text){ rbv.msg = a.draft; rbvSay(`${rbvSummary(a)} I’ve drafted the message on screen. Say “open WhatsApp”, “open email” or “copy it” — nothing is sent until you press send yourself.`, lang); return; }
+  if(a.draft && a.draft.text){ rbv.msgGen = rbv.gen; rbv.msg = a.draft; rbvSay(`${rbvSummary(a)} I’ve drafted the message on screen. Say “open WhatsApp”, “open email” or “copy it” — nothing is sent until you press send yourself.`, lang); return; }
   rbvSay(rbvSummary(a), lang);
 }
 
@@ -32456,7 +32477,8 @@ function rbvRemHandle(t, raw){
 // Calendar events for the reminders (the Calendar lists them; dismissing one there hides it on this device)
 function rbvRemEvents(){
   const t = abToday();
-  return rbvRems().map(r => ({ date: r.date, type: 'voiceReminder', severity: r.date < t ? 'overdue' : r.date <= abAdd(t, 3) ? 'dueSoon' : 'upcoming', title: `⏰ ${r.text}`, detail: 'Reminder you added with the voice assistant', remId: r.id }));
+  return rbvRems().map(r => ({ date: r.date, type: 'voiceReminder', severity: r.date < t ? 'overdue' : r.date <= abAdd(t, 3) ? 'dueSoon' : 'upcoming', title: `⏰ ${r.text}`, detail: 'Reminder you added with the voice assistant', remId: r.id }))
+    .concat(rbvNotes().filter(n => n.due).map(n => ({ date: n.due, type: 'voiceReminder', severity: n.due < t ? 'overdue' : n.due <= abAdd(t, 3) ? 'dueSoon' : 'upcoming', title: `📝 ${rbvLedgerName(n.lid)}: ${n.text}`, detail: 'Note you added with the voice assistant', remId: n.id })));
 }
 
 // ---------- payment reminders drafted by Ask Your Books: open WhatsApp or email, or copy ----------
@@ -32597,6 +32619,748 @@ function rbvComfort(t){
 // after opening a screen by voice, move the keyboard focus to its heading so screen readers start there
 function rbvFocusMain(){ setTimeout(() => { try{ const box = document.getElementById('mainContent'), h = box && (box.querySelector('h1, h2') || box); if(h){ if(!h.hasAttribute('tabindex')) h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); } }catch(e){} }, 120); }
 
+/* ---------- round 4: exact amounts, privacy, corrections, downloads, dictation, finding, notes, statements, cheques,
+   repeating entries, sums, day recap, other-language screens, quick sale, stock count, bank lines, month-end close,
+   guided lessons and a natural Hindi voice ---------- */
+
+// ----- amounts read back exactly: "1,250 rupees and 50 paise", "1 lakh 52 thousand 340 rupees" -----
+const RBV_SUB = { rupees: 'paise', dirhams: 'fils', riyals: 'halalas', rials: 'baisa', dinars: 'fils', dollars: 'cents', pounds: 'pence', euros: 'cents', shillings: 'cents', naira: 'kobo', cedis: 'pesewas', pula: 'thebe', rand: 'cents', roubles: 'kopecks' };
+function rbvCode(){ try{ return (typeof rbIntlOn === 'function' && rbIntlOn() && rbCurCode()) || 'INR'; }catch(e){ return 'INR'; } }
+function rbvIndWords(n){
+  const cr = Math.floor(n / 1e7), lk = Math.floor(n % 1e7 / 1e5), th = Math.floor(n % 1e5 / 1e3), r = n % 1000;
+  return [cr ? `${cr.toLocaleString('en-US')} crore` : '', lk ? `${lk} lakh` : '', th ? `${th} thousand` : '', r || !(cr || lk || th) ? String(r) : ''].filter(Boolean).join(' ');
+}
+function rbvExact(n){
+  const code = rbvCode(), word = rbvCurWord(code) || 'rupees', v = Math.abs(Number(n) || 0);
+  let int = Math.floor(v + 1e-9), sub = Math.round((v - int) * 100); if(sub >= 100){ int++; sub = 0; }
+  const ip = code === 'INR' ? rbvIndWords(int) : int.toLocaleString('en-US'), sw = RBV_SUB[word];
+  return `${Number(n) < 0 ? 'minus ' : ''}${ip}${sub && !sw ? '.' + String(sub).padStart(2, '0') : ''} ${word}${sub && sw ? ` and ${sub} ${sw}` : ''}`;
+}
+function rbvNumSay(n){ return Number(n).toLocaleString(rbvCode() === 'INR' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2 }); }
+
+// ----- private mode: amounts and customer / supplier names stay on screen, not spoken -----
+function rbvPrivOn(){ return !!rbvPrefs().priv; }
+function rbvPrivate(s){
+  const cw = [...new Set(Object.values(RBV_CUR_WORDS).concat(Object.values(RBV_SUB)))].join('|');
+  let out = String(s).replace(new RegExp(`(?:minus )?\\d[\\d,.]*(?:\\s(?:crore|lakh|thousand|million|billion|\\d[\\d,.]*))*\\s(?:${cw})(?:\\sand\\s\\d+\\s(?:${cw}))?\\b`, 'gi'), 'an amount');
+  out = out.replace(/(?<![\d/:.-])\d{1,3}(?:,\d{2,3})+(?:\.\d+)?(?![\d/:-])|(?<![\d.])\d{5,}(?:\.\d+)?(?![\d])/g, 'a figure');
+  let parties = []; try{ parties = (state.ledgers || []).filter(l => ['sundeb', 'sundcr'].includes(l.group) || l.partyType).map(l => [rbvLedgerName(l.id), l.group === 'sundcr' || l.partyType === 'supplier' ? 'a supplier' : 'a customer']).filter(x => x[0] && x[0].length >= 3).sort((a, b) => b[0].length - a[0].length); }catch(e){}
+  for(const [nm, w] of parties) out = out.replace(new RegExp(rbvReEsc(nm), 'gi'), w);
+  return out.replace(/\b(an?|the) (an amount|a figure|a customer|a supplier)\b/gi, '$2');
+}
+
+// ----- learning from a correction: heard "Allure", the user says "I meant Al Noor" -----
+function rbvCorrect(t){
+  const C = rbv.create; let m;
+  if(!C || !(m = t.match(/^(?:no,? )?(?:i meant|i mean|i said|i was saying|it'?s|it is|that'?s|that is|it should be|should be)\s+(?:the\s+)?(.+)$/))) return null;
+  const found = rbvFindLedgers(m[1]); if(!found.length) return null;
+  const sc = found.map(l => rbvNameScore(m[1], l.name)); if(sc[0] < 0.7 || (found.length > 1 && sc[1] >= sc[0])) return null;
+  const l = found[0]; rbv.create = null; let msg;
+  if(rbv.scan && rbv.scan.step === 'confirm'){ try{ ocrScanState.extracted.vendorLedgerId = l.id; render(); }catch(e){} msg = rbvScanRead(); }
+  else if(C.kw != null && view === 'voucher' && vform) msg = rbvSetLedger(C.kw, l);
+  else msg = `Okay — ${rbvLedgerName(l.id)}.`;
+  const ph = rbvPhrase(C.name);
+  if(ph && ph.length >= 3 && !rbvWords().alias[ph] && rbvPhrase(rbvLedgerName(l.id)) !== ph){ rbv.learn = { ph, l }; msg += ` Shall I remember that “${ph}” means ${rbvLedgerName(l.id)}, so it doesn’t happen again?`; }
+  return msg;
+}
+
+// ----- downloaded voices: what is on this device, and removing it -----
+let rbvDl = { list: null, busy: false };
+async function rbvDlScan(){
+  rbvDl.busy = true; rbvPaint();
+  const groups = {}, add = (k, label, size, del) => { const g = groups[k] = groups[k] || { k, label, size: 0, dels: [] }; g.size += size || 0; g.dels.push(del); };
+  try{
+    for(const name of await caches.keys()){
+      const c = await caches.open(name);
+      for(const req of await c.keys()){
+        const u = req.url; let k = '', label = '';
+        if(/kokoro/i.test(u)){ k = 'kokoro'; label = 'Natural English and Hindi voice'; }
+        else if(/whisper/i.test(u)){ k = 'whisper'; label = 'Private listening'; }
+        else continue;
+        let size = 0; try{ const r = await c.match(req); size = Number(r.headers.get('content-length')) || (await r.blob()).size; }catch(e){}
+        add(k, label, size, () => c.delete(req));
+      }
+    }
+  }catch(e){}
+  if(Object.keys(rbvPip).length || Object.values(rbvPrefs().piper || {}).some(Boolean)){
+    try{ const P = window.__rbvPiperMod || await import(/* webpackIgnore: true */ RBV_PIPER); const ids = await P.stored();
+      for(const id of ids || []){ const lang = Object.keys(RBV_PIPER_VOICES).find(l => RBV_PIPER_VOICES[l][0] === id); if(lang) add('piper:' + lang, `${RBV_PIPER_VOICES[lang][1]} voice`, RBV_PIPER_VOICES[lang][2] * 1048576, () => P.remove(id)); }
+    }catch(e){}
+  }
+  rbvDl.list = Object.values(groups); rbvDl.busy = false; rbvPaint();
+}
+async function rbvDlRemove(k){
+  const g = (rbvDl.list || []).find(x => x.k === k); if(!g) return;
+  for(const d of g.dels){ try{ await d(); }catch(e){} }
+  if(k === 'kokoro'){ Object.assign(rbvNat, { status: 'off', tts: null, loading: null, progress: 0, note: '' }); if(rbvPrefs().voice === 'natural') rbvSetPref('voice', 'device'); rbvSetPref('hiNat', false); }
+  if(k === 'whisper'){ Object.assign(rbvWh, { status: 'off', asr: null, loading: null, progress: 0, note: '' }); if(rbvPrefs().listen === 'device') rbvSetPref('listen', 'browser'); }
+  if(k.startsWith('piper:')){ const l = k.slice(6); delete rbvPip[l]; rbvSetPref('piper', Object.assign({}, rbvPrefs().piper, { [l]: false })); }
+  rbvDl.list = rbvDl.list.filter(x => x.k !== k); rbvPaint();
+  try{ abToast(`Removed: ${g.label}. It downloads again only if you turn it back on.`); }catch(e){}
+}
+function rbvDlHtml(){
+  const L = rbvDl.list;
+  return `<div class="rbv-gt">💾 Downloaded voices</div>` + (rbvDl.busy ? '<div class="rbv-mini">Checking this device…</div>'
+    : !L ? '<div class="rbv-row"><button type="button" class="ab-btn" data-rbv="dl-scan">See what’s downloaded</button></div>'
+    : !L.length ? '<div class="rbv-mini">No voices or listening models are downloaded on this device.</div>'
+    : L.map(g => `<div class="rbv-wrow"><span>💾 ${abEsc(g.label)} — about ${Math.max(1, Math.round(g.size / 1048576))} MB</span><button type="button" class="ab-btn" data-rbv="dl-rm:${abEsc(g.k)}" aria-label="Remove ${abEsc(g.label)}">Remove</button></div>`).join('') + '<div class="rbv-mini">Removing frees the space; your books aren’t touched.</div>');
+}
+
+// ----- dictation: hold or tap the mic while a text box has the cursor, and what you say is typed there -----
+function rbvEditable(el){
+  if(!el || !el.tagName || el === document.body || (el.closest && el.closest('#rbvHost'))) return false;
+  if(el.disabled || el.readOnly) return false;
+  return el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|email|tel|url)$/i.test(el.type || 'text')) || !!el.isContentEditable;
+}
+function rbvFieldName(el){
+  let s = '';
+  try{ s = (el.labels && el.labels[0] && el.labels[0].textContent) || el.getAttribute('aria-label') || ((el.closest('.field') || {}).querySelector ? (el.closest('.field').querySelector('label') || {}).textContent : '') || el.placeholder || ''; }catch(e){}
+  s = String(s || '').replace(/\s+/g, ' ').replace(/^e\.g\.\s*/i, '').trim();
+  return s && s.length <= 40 ? `the ${s.toLowerCase()} box` : 'that box';
+}
+function rbvDictOn(el){ rbv.dict = el; rbv.dictId = el.id || ''; rbv.dictLast = ''; return `Dictating into ${rbvFieldName(el)}. Speak and I’ll type it. Say “delete that” to remove the last part, and “done” when you’ve finished.`; }
+function rbvDictEl(){ let el = rbv.dict; if(el && !document.contains(el)) el = rbv.dict = (rbv.dictId && document.getElementById(rbv.dictId)) || null; return el; }
+function rbvDictSet(val){
+  const el = rbvDictEl(); if(!el) return;
+  if(el.isContentEditable) el.textContent = val;
+  else { const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val); }
+  el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function rbvDictType(txt){
+  const el = rbvDictEl(); if(!el) return '';
+  let s = String(txt).trim().replace(/\s+(full stop|period)$/i, '.').replace(/\s+comma\b/gi, ',').replace(/\s+question mark$/i, '?').replace(/\s*\bnew line\b\s*/gi, el.tagName === 'TEXTAREA' ? '\n' : ' ').trim(); if(!s) return '';
+  const cur = el.isContentEditable ? el.textContent : el.value, sep = cur && !/\s$/.test(cur) ? ' ' : '';
+  if(!cur.trim() || /[.!?]\s*$/.test(cur)) s = s.replace(/^\p{Ll}/u, c => c.toUpperCase());
+  rbv.dictLast = sep + s; rbvDictSet(cur + sep + s); return s;
+}
+function rbvDictHandle(t, raw){
+  if(!rbv.dict) return false;
+  const el = rbvDictEl();
+  if(!el){ rbv.dict = null; rbvSay('That box isn’t on screen any more, so I’ve stopped typing. What next?', 'en'); return true; }
+  if(/^(done|i'?m done|finished|i'?m finished|that'?s it|stop (dictating|typing)|end dictation|finish dictation)$/.test(t)){ rbv.dict = null; rbvSay('Done typing. What next?', 'en'); return true; }
+  if(/^(delete|undo|remove|scratch|erase) (that|the last (bit|part|words?|sentence))$/.test(t)){ const cur = el.isContentEditable ? el.textContent : el.value; if(rbv.dictLast && cur.endsWith(rbv.dictLast)) rbvDictSet(cur.slice(0, cur.length - rbv.dictLast.length)); rbv.dictLast = ''; rbvSet({ said: 'Removed the last part. Carry on, or say “done”.' }); rbvListen(); return true; }
+  if(/^(clear|empty) (it|the box|the field|everything|all)$/.test(t)){ rbvDictSet(''); rbv.dictLast = ''; rbvSet({ said: 'Cleared. Carry on, or say “done”.' }); rbvListen(); return true; }
+  const s = rbvDictType(raw); rbvSet({ said: s ? `Typed: “${s}”. Carry on, or say “done”.` : 'Carry on, or say “done”.' }); rbvListen(); return true;
+}
+try{
+  document.addEventListener('focusin', e => { if(rbvEditable(e.target)) rbv.field = { el: e.target, t: Date.now() }; }, true);
+  document.addEventListener('pointerdown', e => { const f = e.target && e.target.closest && e.target.closest('#rbvFab'); if(f){ const a = document.activeElement; rbv.dictCand = rbvEditable(a) ? { el: a, t: Date.now() } : null; } }, true);
+}catch(e){}
+function rbvDictStart(){
+  const c = rbv.dictCand; rbv.dictCand = null;
+  if(!c || Date.now() - c.t > 4000 || !document.contains(c.el)) return '';
+  return rbvDictOn(c.el);
+}
+
+// ----- finding entries: "find the 4,500 invoice from last week", "show all payments to DEWA this year" -----
+const RBV_FIND_TYPES = [[/\bcredit notes?\b/, 'Credit Note', 'credit notes'], [/\bdebit notes?\b/, 'Debit Note', 'debit notes'], [/\b(payments?|paid)\b/, 'Payment', 'payments'], [/\b(receipts?|received|collections?)\b/, 'Receipt', 'receipts'],
+  [/\b(invoices?|sales?)\b/, 'Sales', 'sales invoices'], [/\b(bills?|purchases?)\b/, 'Purchase', 'purchase bills'], [/\bjournals?\b/, 'Journal', 'journal entries'], [/\bcontras?\b/, 'Contra', 'contra entries']];
+const RBV_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+function rbvRange(q){
+  const d = abToday(), y = Number(d.slice(0, 4)), ms = d.slice(0, 8) + '01', dow = (new Date(d + 'T00:00:00').getDay() + 6) % 7, ws = abAdd(d, -dow); let m;
+  if(/\btoday\b/.test(q)) return { from: d, to: d, label: 'today', re: /\btoday\b/ };
+  if(/\byesterday\b/.test(q)) return { from: abAdd(d, -1), to: abAdd(d, -1), label: 'yesterday', re: /\byesterday\b/ };
+  if(/\bthis week\b/.test(q)) return { from: ws, to: d, label: 'this week', re: /\bthis week\b/ };
+  if(/\blast week\b/.test(q)) return { from: abAdd(ws, -7), to: abAdd(ws, -1), label: 'last week', re: /\blast week\b/ };
+  if(/\bthis month\b/.test(q)) return { from: ms, to: d, label: 'this month', re: /\bthis month\b/ };
+  if(/\blast month\b/.test(q)){ const f = abAddM(ms, -1); return { from: f, to: abMEnd(f), label: 'last month', re: /\blast month\b/ }; }
+  if(/\bthis year\b/.test(q)) return { from: `${y}-01-01`, to: d, label: 'this year', re: /\bthis year\b/ };
+  if(/\blast year\b/.test(q)) return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31`, label: 'last year', re: /\blast year\b/ };
+  if((m = q.match(new RegExp(`\\b(?:in |for |during )?(${RBV_MONTHS.join('|')})(?: (\\d{4}))?\\b`)))){
+    const mi = RBV_MONTHS.indexOf(m[1]); let yy = m[2] ? Number(m[2]) : y; if(!m[2] && mi + 1 > Number(d.slice(5, 7))) yy--;
+    const f = `${yy}-${String(mi + 1).padStart(2, '0')}-01`; return { from: f, to: abMEnd(f), label: `in ${m[1].replace(/^\w/, c => c.toUpperCase())} ${yy}`, re: new RegExp(m[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) };
+  }
+  return null;
+}
+function rbvVAmt(v){ try{ const a = abVoucherAmount(v); if(a > 0) return a; }catch(e){} return (v.entries || []).reduce((s, e) => s + (Number(e.dr) || 0), 0); }
+function rbvVShort(v){ return `${abFmtD(v.date)}, ${String(v.type || '').toLowerCase()} of ${abFull(rbvVAmt(v))}${(() => { const p = (v.entries || []).map(e => ledgerOf(e.ledgerId)).find(l => l && !rbvIsMoney(l) && !/duties|tax/i.test(l.group || '')); return p ? ` — ${rbvLedgerName(p.id)}` : ''; })()}`; }
+function rbvFind(t){
+  const m = t.match(/^(?:please )?(?:find|search(?: for)?|look for|look up|where(?:'s| is| are)|pull up|show(?: me)?|list)(?: all| every)?(?: (?:the|my))?\s+(.+)$/); if(!m) return null;
+  let q = m[1]; const R = rbvRange(q); if(R) q = q.replace(R.re, ' ');
+  const ty = RBV_FIND_TYPES.find(([r]) => r.test(q));
+  let L = null; const pm = q.match(/\b(?:to|from|for|with|of|by|paid to|received from)\s+(?:the\s+)?([a-z][a-z0-9 &.'-]*?)(?=\s+(?:worth|of|for|over|above|from|this|last|in|on)\b|\s*$)/);
+  if(pm){ const f = rbvFindLedgers(pm[1]); if(f.length && rbvNameScore(pm[1], f[0].name) >= 0.7) L = f[0]; }
+  const amts = rbvNums(q.replace(pm && L ? pm[0] : '', ' ')).filter(n => n >= 1);
+  const explicit = /^(find|search|look|where|pull)/.test(t);
+  if(!ty && !amts.length && !(explicit && (L || /\b(entr(y|ies)|transactions?|vouchers?)\b/.test(q)))) return null;
+  if(!explicit && !amts.length && !L) return null; // "show sales last month" stays a question for Ask Your Books
+  const type = ty ? ty[1] : '', a = amts[0];
+  let vs = (state.vouchers || []).filter(v => (!type || v.type === type) && (!R || (v.date >= R.from && v.date <= R.to)) && (!L || (v.entries || []).some(e => e.ledgerId === L.id)));
+  if(a) vs = vs.filter(v => Math.abs(rbvVAmt(v) - a) <= Math.max(1, a * 0.005));
+  vs.sort((x, y) => x.date < y.date ? 1 : x.date > y.date ? -1 : 0);
+  const what = ty ? ty[2] : 'entries', tail = `${L ? ` with ${rbvLedgerName(L.id)}` : ''}${a ? ` of ${rbvExact(a)}` : ''}${R ? ` ${R.label}` : ''}`;
+  rbv.found = vs.slice(0, 10).map(v => v.id); rbv.foundL = L ? L.id : null;
+  if(!vs.length){
+    const last = (state.vouchers || []).reduce((mx, v) => v.date > mx ? v.date : mx, '');
+    let other = '';
+    if(type && (L || R)){ const alt = (state.vouchers || []).filter(v => v.type !== type && (!R || (v.date >= R.from && v.date <= R.to)) && (!L || (v.entries || []).some(e => e.ledgerId === L.id)) && (!a || Math.abs(rbvVAmt(v) - a) <= Math.max(1, a * 0.005)));
+      if(alt.length){ const by = {}; alt.forEach(v => { by[v.type] = (by[v.type] || 0) + 1; }); const top = Object.entries(by).sort((x, y) => y[1] - x[1])[0]; const tw = (RBV_FIND_TYPES.find(f => f[1] === top[0]) || [0, 0, top[0].toLowerCase() + ' entries'])[2];
+        rbv.found = alt.sort((x, y) => x.date < y.date ? 1 : -1).slice(0, 10).map(v => v.id); other = ` But there ${top[1] === 1 ? 'is' : 'are'} ${top[1]} ${top[1] === 1 ? tw.replace(/s$/, '').replace(/ie$/, 'y') : tw}${tail} — the latest ${rbvVShort(alt[0])}. Say “open the first one” to see it.`; } }
+    return `I found no ${what}${tail}.${other}${!other && R && last && last < R.from ? ` Your latest entry is on ${abFmtD(last)}.` : ''}${L ? ' Say “open the account” to see everything with them.' : ''}`;
+  }
+  if(vs.length === 1) return `I found one: ${rbvVShort(vs[0])}. Say “open it” to see it.`;
+  const tot = vs.reduce((s, v) => s + rbvVAmt(v), 0);
+  return `I found ${vs.length} ${what}${tail}, ${abFull(tot)} in total. The latest: ${vs.slice(0, 3).map(rbvVShort).join('; ')}. Say “open the first one”${L ? ', or “open the account” to see them all' : ''}.`;
+}
+function rbvFoundHandle(t){
+  let m;
+  if(rbv.foundL && /^(open|show)( me)? (the |their |his |her )?(account|ledger|statement)$/.test(t)){ const id = rbv.foundL; try{ if(window.innerWidth < 700) qaOpen = false; window._selectedLedger = id; modal = null; goToTab('ledgers'); render(); }catch(e){} rbvFocusMain(); return `Opening ${rbvLedgerName(id)}.`; }
+  if(!rbv.found || !rbv.found.length || !(m = t.match(/^(?:open|show)(?: me)? (it|that( one)?|this( one)?|the (first|second|third|1st|2nd|3rd|last|latest|top) one|number (\d+|one|two|three))$/))) return null;
+  const w = m[4] || m[6] || '', i = /second|2nd|^2$|two/.test(w) ? 1 : /third|3rd|^3$|three/.test(w) ? 2 : /^\d+$/.test(w) ? Number(w) - 1 : 0;
+  const id = rbv.found[i]; if(!id) return `I only found ${rbv.found.length}.`;
+  try{ if(window.innerWidth < 700) qaOpen = false; modal = null; openVoucherForEditing(id); }catch(e){ return 'I couldn’t open it.'; }
+  const v = (state.vouchers || []).find(x => x.id === id);
+  return `Opened ${v ? rbvVoucherSay(v) : 'it'}. It’s open for changes — say “cancel” if you only wanted to look.`;
+}
+
+// ----- notes on customers, suppliers and other accounts -----
+function rbvNotesKey(){ try{ return abCoKey('rb_voice_notes_'); }catch(e){ return 'rb_voice_notes_'; } }
+function rbvNotes(){ try{ const r = JSON.parse(localStorage.getItem(rbvNotesKey()) || '[]'); return Array.isArray(r) ? r : []; }catch(e){ return []; } }
+function rbvSaveNotes(r){ try{ localStorage.setItem(rbvNotesKey(), JSON.stringify(r.slice(-300))); }catch(e){} }
+function rbvLeadName(s){ // the longest run of leading words that names one account
+  const ws = String(s).trim().split(/\s+/);
+  for(let k = Math.min(6, ws.length - 1); k >= 1; k--){
+    const nm = ws.slice(0, k).join(' ').replace(/[:,;–-]+$/, ''), f = rbvFindLedgers(nm); if(!f.length) continue;
+    const a = rbvNameScore(nm, f[0].name), b = f[1] ? rbvNameScore(nm, f[1].name) : 0;
+    if(a >= 0.7 && a > b) return { l: f[0], rest: ws.slice(k).join(' ') };
+  }
+  return null;
+}
+function rbvDayDate(s){ // "by the 25th" → the next 25th
+  const m = String(s).match(/\b(?:by|on|before|until|till)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?[a-z]{3})/i); if(!m) return null;
+  const t = abToday(), day = Number(m[1]); if(day < 1 || day > 31) return null;
+  let d = `${t.slice(0, 8)}${String(day).padStart(2, '0')}`; if(d < t) d = `${abAddM(t.slice(0, 8) + '01', 1).slice(0, 8)}${String(day).padStart(2, '0')}`;
+  return d.slice(8) > abMEnd(d.slice(0, 8) + '01').slice(8) ? abMEnd(d.slice(0, 8) + '01') : d;
+}
+function rbvNoteHandle(t, raw){
+  let m;
+  if((m = raw.trim().replace(/[.!]+$/, '').match(/^(?:please\s+)?(?:add|make|take|write|save|put)?\s*(?:a\s+)?note\s+(?:on|for|about|to|against)\s+(.+)$/i))){
+    let body = m[1], hit = null; const c = body.match(/^(.+?)\s*[:–—]\s*(.+)$/) || body.match(/^(.+?),\s*(.+)$/);
+    if(c){ const f = rbvFindLedgers(c[1]); if(f.length && rbvNameScore(c[1], f[0].name) >= 0.7) hit = { l: f[0], rest: c[2] }; }
+    if(!hit) hit = rbvLeadName(body);
+    if(!hit) return 'Which account is the note for? Say it like “note on Al Noor: promised to pay by the 25th”.';
+    const text = hit.rest.replace(/^(that|saying|says?)\s+/i, '').trim(); if(!text) return `What should the note on ${rbvLedgerName(hit.l.id)} say?`;
+    let due = rbvDayDate(text); if(!due){ const p = rbvRemParse(`remind me to ${text}`); if(p && p.date) due = p.date; }
+    const r = rbvNotes(); r.push({ id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), lid: hit.l.id, text: text.replace(/^\w/, x => x.toUpperCase()), due: due || '', at: abToday() }); rbvSaveNotes(r);
+    try{ render(); }catch(e){}
+    return `Noted on ${rbvLedgerName(hit.l.id)}: “${text}”.${due ? ` I’ll bring it up in your briefing on ${abFmtD(due)}.` : ''} You’ll see it on their account page.`;
+  }
+  if((m = t.match(/^(?:read|what are|show|any|do i have any)(?: me)?(?: my| the)? notes?(?: (?:on|for|about) (.+))?$/))){
+    const all = rbvNotes(); if(!all.length) return 'You haven’t made any notes yet. Try “note on Al Noor: promised to pay by the 25th”.';
+    let list = all, who = '';
+    if(m[1]){ const f = rbvFindLedgers(m[1]); if(!f.length) return `I couldn’t find an account called “${m[1]}”.`; list = all.filter(n => n.lid === f[0].id); who = rbvLedgerName(f[0].id); if(!list.length) return `You have no notes on ${who}.`; }
+    return `${list.length} note${list.length > 1 ? 's' : ''}${who ? ` on ${who}` : ''}: ${list.slice(-5).reverse().map(n => `${who ? '' : rbvLedgerName(n.lid) + ': '}${n.text}${n.due ? ` (by ${abFmtD(n.due)})` : ''}`).join('; ')}.`;
+  }
+  if((m = t.match(/^(?:delete|remove|clear) (?:the |my |all )?notes? (?:on|for|about) (.+)$/))){
+    const f = rbvFindLedgers(m[1]); if(!f.length) return `I couldn’t find an account called “${m[1]}”.`;
+    const all = rbvNotes(), keep = all.filter(n => n.lid !== f[0].id); if(keep.length === all.length) return `You have no notes on ${rbvLedgerName(f[0].id)}.`;
+    rbvSaveNotes(keep); try{ render(); }catch(e){} return `Removed ${all.length - keep.length} note${all.length - keep.length > 1 ? 's' : ''} on ${rbvLedgerName(f[0].id)}.`;
+  }
+  return null;
+}
+function rbvNotesHtml(lid){
+  const list = rbvNotes().filter(n => n.lid === lid); if(!list.length) return '';
+  return `<div class="panel rbv-notes"><div class="panel-body"><b>📝 Your notes</b>${list.slice(-5).reverse().map(n => `<div class="rbv-note-row"><span>${abEsc(n.text)}</span><em>${abFmtD(n.at)}${n.due ? ` · by ${abFmtD(n.due)}` : ''}</em><button type="button" class="rbv-x" data-rbv-note-del="${abEsc(n.id)}" aria-label="Remove this note">✕</button></div>`).join('')}<div class="muted" style="font-size:11px;margin-top:4px;">Saved on this device. Add one by voice: “note on ${abEsc(rbvLedgerName(lid))}: …”.</div></div></div>`;
+}
+try{ document.addEventListener('click', e => { const b = e.target && e.target.closest && e.target.closest('[data-rbv-note-del]'); if(!b) return; rbvSaveNotes(rbvNotes().filter(n => n.id !== b.dataset.rbvNoteDel)); try{ render(); }catch(x){} }); }catch(e){}
+function rbvNotesDue(){ const t = abToday(); return rbvNotes().filter(n => n.due && n.due <= t); }
+
+// ----- statements and cheques -----
+function rbvMoneyTxt(n){ try{ return `${rbSym()}${fmt(n)}`; }catch(e){ return abFull(n); } }
+function rbvStatement(l){
+  const rows = []; (state.vouchers || []).forEach(v => (v.entries || []).forEach(e => { if(e.ledgerId === l.id) rows.push({ d: v.date, p: String(v.narration || v.type || '').slice(0, 48), dr: Number(e.dr) || 0, cr: Number(e.cr) || 0 }); }));
+  rows.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
+  const bal = ledgerBalance(l.id), co = (currentCompany && currentCompany.name) || 'us', name = rbvLedgerName(l.id), supp = l.group === 'sundcr' || l.partyType === 'supplier', last = rows.slice(-8);
+  const owe = supp ? -bal : bal;
+  const text = [`Dear ${name},`, '', `Here is your statement of account with ${co} as of ${abFmtD(abToday())}.`, '',
+    ...last.map(r => `${abFmtD(r.d)} · ${r.p} · ${r.dr ? 'Debit ' + rbvMoneyTxt(r.dr) : 'Credit ' + rbvMoneyTxt(r.cr)}`),
+    rows.length > 8 ? `(The last 8 of ${rows.length} entries.)` : '', '',
+    Math.abs(owe) < 0.005 ? 'Your account is fully settled.' : supp ? (owe > 0 ? `Balance we owe you: ${rbvMoneyTxt(owe)}` : `Balance you owe us: ${rbvMoneyTxt(-owe)}`) : (owe > 0 ? `Balance due: ${rbvMoneyTxt(owe)}` : `Balance in your favour: ${rbvMoneyTxt(-owe)}`),
+    '', 'Thank you.'].filter((x, i, a) => !(x === '' && a[i - 1] === '')).join('\n');
+  return { text, phone: String(l.mobile || l.phone || '').replace(/[^\d]/g, ''), email: String(l.email || '').trim(), subject: `Statement of account — ${co}`, rows: rows.length, owe, supp };
+}
+function rbvStatementHandle(t){
+  const m = t.match(/^(?:please )?(?:send|share|make|prepare|create|draft|get|give)(?: me)?(?: (?:a|the))? (.+?)(?:'s|s'|’s)? (?:account )?statement(?: of account)?(?: to them)?$/) || t.match(/^(?:please )?(?:send|share|make|prepare|draft)(?: (?:a|the))? (?:account )?statement(?: of account)? (?:to|for) (.+)$/) || t.match(/^(?:send|share) (.+?) (?:their|his|her|its|the) (?:account )?statement$/);
+  if(!m) return null;
+  const nm = m[1].replace(/^(to|for)\s+/, '').replace(/\s+(their|his|her|its)$/, ''), f = rbvFindLedgers(nm);
+  if(!f.length || rbvNameScore(nm, f[0].name) < 0.7) return `I couldn’t find an account called “${nm}”.`;
+  const l = f[0], S = rbvStatement(l);
+  rbv.msgGen = rbv.gen; rbv.msg = { text: S.text, phone: S.phone, email: S.email, subject: S.subject };
+  try{ if(window.innerWidth < 700) qaOpen = false; window._selectedLedger = l.id; modal = null; goToTab('ledgers'); render(); }catch(e){}
+  const bal = Math.abs(S.owe) < 0.005 ? 'fully settled' : S.supp ? (S.owe > 0 ? `you owe them ${rbvExact(S.owe)}` : `they owe you ${rbvExact(-S.owe)}`) : (S.owe > 0 ? `${rbvExact(S.owe)} due` : `${rbvExact(-S.owe)} in their favour`);
+  return `I’ve made ${rbvLedgerName(l.id)}’s statement: ${S.rows} entr${S.rows === 1 ? 'y' : 'ies'}, ${bal}. Their account is on screen. Say “open WhatsApp”, “open email” or “copy it” — nothing is sent until you press send yourself.${S.phone || S.email ? '' : ' I don’t have their phone or email, so you’ll pick who to send it to.'}`;
+}
+function rbvChequeHandle(t, raw){
+  const m = t.match(/^(?:please )?(?:record|add|enter|log|note|book)?\s*(?:a |an |the )?(?:post-?dated |pdc )?(?:cheque|check)\s+(from|to|for)\s+(.+)$/) || t.match(/^(?:i |we )?(?:got|received|have received|collected|took|gave|issued|wrote|sent|handed)\s+(?:a |an )?(?:post-?dated )?(?:cheque|check)\s+(from|to|for)\s+(.+)$/);
+  if(!m) return null;
+  let ro = false; try{ ro = isReadOnlyMode(); }catch(e){} if(ro) return 'These books are read-only, so I can’t record a cheque here.';
+  const out = m[1] === 'to' || /\b(gave|issued|wrote|sent|handed)\b/.test(t.slice(0, 30)), rest = m[2];
+  let date = null; const dm = rest.match(/,?\s*(?:dated|for|due|on)\s+(?:the\s+)?((?:\d{1,2}(?:st|nd|rd|th)?(?:\s+(?:of\s+)?[a-z]+)?(?:\s+\d{4})?)|today|tomorrow|next week|next month|(?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|[a-z]+ \d{1,2}(?:st|nd|rd|th)?)\s*$/);
+  let body = rest;
+  if(dm){ const s = dm[1]; date = rbvWhen(s) || rbvDayDate(`on the ${s}`) || null; body = rest.slice(0, dm.index); }
+  const nums = rbvNums(body); if(!nums.length) return `How much is the cheque for? Say it again with the amount, like “cheque from Al Noor for 10,000 dated the 30th”.`;
+  const amount = nums[nums.length - 1];
+  const nm = body.replace(/,/g, ' ').replace(/\b(?:for|of|worth|amount)\b/g, ' ').replace(/[\d.]+\s*(?:thousand|lakh|lakhs|crore|k|million)?/gi, ' ').replace(/\b(rupees|dirhams|riyals|dollars|pounds|euros|aed|inr|rs)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const f = rbvFindLedgers(nm); if(!nm || !f.length || rbvNameScore(nm, f[0].name) < 0.7) return `I couldn’t find an account called “${nm || '…'}”. Say the name as it is in your books.`;
+  const L = f[0], bank = (state.ledgers || []).find(l => bucketOf(l) === 'bank'); if(!bank) return 'There’s no bank account in these books for the cheque to go through. Add one first.';
+  const d = date || abToday(), who = rbvLedgerName(L.id), future = d > abToday();
+  const vf0 = vform;
+  try{ abOpenVDraft({ type: out ? 'Payment' : 'Receipt', date: d, amount, counterId: L.id, moneyId: bank.id, narration: `Cheque ${out ? 'to' : 'from'} ${who}${date ? `, dated ${abFmtD(d)}` : ''}` }); }catch(e){ return 'I couldn’t open the entry form.'; }
+  if(!(view === 'voucher' && vform && vform !== vf0)) return 'I couldn’t open the entry form.';
+  if(window.innerWidth < 700) qaOpen = false; rbv.draft = true; rbv.invQ = ''; render();
+  if(future) rbvAddRem(out ? `check the cheque to ${who} for ${abFull(amount)} has cleared` : `deposit ${who}’s cheque for ${abFull(amount)}`, d);
+  return `I’ve filled in a ${out ? 'payment' : 'receipt'} of ${rbvExact(amount)} ${out ? 'to' : 'from'} ${who} through ${rbvLedgerName(bank.id)}, dated ${abFmtD(d)}${date ? ' — the cheque’s date' : ''}.${future ? ` I’ve also set a reminder for ${abFmtD(d)} to ${out ? 'check it has cleared' : 'deposit it'}.` : ''} Say “save” when it’s right, or tell me what to change.`;
+}
+
+// ----- repeating entries: "every month on the 1st, record 5,000 rent by bank" -----
+function rbvRepeatParse(raw){
+  let s = String(raw).trim().replace(/[.!?]+$/, ''); const lo = s.toLowerCase();
+  const fm = lo.match(/\b(?:every|each)\s+(week|month|year)\b|\b(weekly|monthly|yearly|annually)\b/); if(!fm) return null;
+  const unit = fm[1] || { weekly: 'week', monthly: 'month', yearly: 'year', annually: 'year' }[fm[2]];
+  const dm = lo.match(/\bon (?:the )?(\d{1,2})(?:st|nd|rd|th)?(?: of (?:the|each|every) month)?\b/), wm = lo.match(/\bon (?:a |every |each )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/);
+  let ent = s.replace(new RegExp(fm[0], 'i'), ' ');
+  if(dm) ent = ent.replace(new RegExp(dm[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' '); if(wm) ent = ent.replace(new RegExp(wm[0], 'i'), ' ');
+  ent = ent.replace(/^(?:please\s+)?(?:set up|create|make|add)\s+(?:a\s+)?(?:repeating|recurring|regular)\s+(?:entry|payment|receipt)\s*(?:to|that|which|of|for)?\s*/i, '').replace(/^[\s,:]+|[\s,]+$/g, '').replace(/\s+/g, ' ');
+  if(!/^(record|pay|paid|post|enter|add|log|book|receive|received|collect)\b/i.test(ent)) ent = `record ${ent}`;
+  let P = null; try{ P = abVDraftParse({ q: ent.toLowerCase(), raw: ent }); }catch(e){}
+  if(!P || !P.amount || !['Payment', 'Receipt'].includes(P.type)) return { bad: true, unit };
+  const t = abToday(); let next;
+  if(unit === 'month'){ const day = dm ? Math.min(31, Math.max(1, Number(dm[1]))) : Number(t.slice(8)); const fit = ym => { const end = abMEnd(ym + '-01'); return `${ym}-${String(Math.min(day, Number(end.slice(8)))).padStart(2, '0')}`; };
+    next = fit(t.slice(0, 7)); if(next <= t) next = fit(abAddM(t.slice(0, 7) + '-01', 1).slice(0, 7)); }
+  else if(unit === 'week'){ const want = wm ? RBV_DOW.indexOf(wm[1]) : new Date(t + 'T00:00:00').getDay(), cur = new Date(t + 'T00:00:00').getDay(); let dd = (want - cur + 7) % 7; if(dd === 0) dd = 7; next = abAdd(t, dd); }
+  else { next = `${Number(t.slice(0, 4)) + 1}${t.slice(4)}`; }
+  const id = x => x && (x.id || x);
+  return { unit, next, type: P.type, amount: P.amount, counter: id(P.counter), money: id(P.money), narration: P.narration, day: dm ? Number(dm[1]) : null, wday: wm ? wm[1] : null };
+}
+function rbvRepeatHandle(raw){
+  const R = rbvRepeatParse(raw); if(!R) return null;
+  if(R.bad) return `I couldn’t tell the amount and the accounts. Say it like “every ${R.unit} on the 1st, record 5,000 rent paid by bank”.`;
+  if(!R.counter || !R.money) return `I need both accounts — what it’s for and how it’s paid, like “every ${R.unit}, record 5,000 rent paid by bank”.`;
+  let ro = false; try{ ro = isReadOnlyMode(); }catch(e){} if(ro) return 'These books are read-only, so I can’t set up a repeating entry here.';
+  rbv.rep = R;
+  const what = R.type === 'Payment' ? `a payment of ${rbvExact(R.amount)} from ${rbvLedgerName(R.money)} to ${rbvLedgerName(R.counter)}` : `a receipt of ${rbvExact(R.amount)} from ${rbvLedgerName(R.counter)} into ${rbvLedgerName(R.money)}`;
+  return `Every ${R.unit}${R.wday ? ` on ${R.wday}` : ''}, starting ${abFmtD(R.next)}: ${what}. It never posts by itself — each one waits under Recurring Vouchers on the Voucher screen until you press “Generate Due”. Shall I set it up?`;
+}
+async function rbvRepeatSave(R){
+  state.recurringTemplates = state.recurringTemplates || [];
+  state.recurringTemplates.push({ id: uid('rtpl'), name: `${rbvLedgerName(R.counter)} — every ${R.unit}`, type: R.type, ledgerA: R.money, ledgerB: R.counter, amount: Number(R.amount), narration: R.narration || '', frequency: R.unit === 'week' ? 'weekly' : R.unit === 'year' ? 'yearly' : 'monthly', nextDueDate: R.next, lastGeneratedDate: null, active: true, autoPost: false, createdAt: new Date().toISOString(), viaVoice: true });
+  try{ await saveRecurringTemplates(); }catch(e){}
+  try{ render(); }catch(e){}
+  return `Done — it’s set up, first due ${abFmtD(R.next)}. You’ll find it under Recurring Vouchers on the Voucher screen.`;
+}
+
+// ----- quick sums -----
+const RBV_FX_WORDS = { dollars: 'USD', dollar: 'USD', usd: 'USD', euros: 'EUR', euro: 'EUR', eur: 'EUR', pounds: 'GBP', pound: 'GBP', gbp: 'GBP', dirhams: 'AED', dirham: 'AED', aed: 'AED', rupees: 'INR', rupee: 'INR', inr: 'INR', riyals: 'SAR', riyal: 'SAR', sar: 'SAR', naira: 'NGN', cedis: 'GHS', cedi: 'GHS', shillings: 'KES', shilling: 'KES', rand: 'ZAR', pula: 'BWP', roubles: 'RUB', rubles: 'RUB', yen: 'JPY', yuan: 'CNY', dinars: 'KWD', dinar: 'KWD' };
+function rbvEval(expr){ // numbers with + − × ÷, left to right with × ÷ first
+  const toks = expr.match(/\d+(?:\.\d+)?|[-+*/]/g); if(!toks || !/\d/.test(toks[0])) return null;
+  const vals = [Number(toks[0])], ops = [];
+  for(let i = 1; i < toks.length; i += 2){ const op = toks[i], n = Number(toks[i + 1]); if(!op || !isFinite(n)) return null;
+    if(op === '*') vals[vals.length - 1] *= n; else if(op === '/'){ if(n === 0) return null; vals[vals.length - 1] /= n; } else { ops.push(op); vals.push(n); } }
+  return vals.reduce((s, v, i) => i ? (ops[i - 1] === '-' ? s - v : s + v) : v, 0);
+}
+function rbvSum(t){
+  let s = t.replace(/^(?:hey |ok )?(?:what'?s|what is|whats|calculate|work out|how much is|tell me)\s+/, '').replace(/\?$/, '').trim(); let m;
+  const N = x => { const v = rbvNum(String(x).trim()); return v == null || !isFinite(v) ? null : v; };
+  const tax = (() => { try{ return abTax(); }catch(e){ return 'tax'; } })();
+  if((m = s.match(/^(\d+(?:\.\d+)?)\s?(?:%|percent|per cent)\s*(vat|gst|tax|sales tax|discount|off)?\s*(?:of|on|from)\s+(.+)$/))){
+    const p = Number(m[1]), b = N(m[3]); if(b == null) return null; const x = b * p / 100;
+    if(/vat|gst|tax/.test(m[2] || '')) return `${p}% ${String(m[2]).toUpperCase() === 'TAX' ? tax : m[2].toUpperCase()} on ${rbvNumSay(b)} is ${rbvNumSay(x)}, so the total is ${rbvNumSay(b + x)}.`;
+    if(/discount|off/.test(m[2] || '')) return `${p}% off ${rbvNumSay(b)} is ${rbvNumSay(x)} off, leaving ${rbvNumSay(b - x)}.`;
+    return `${p}% of ${rbvNumSay(b)} is ${rbvNumSay(x)}.`;
+  }
+  if((m = s.match(/^(?:the )?(vat|gst|tax) (?:in|inside|included in) (.+?) at (\d+(?:\.\d+)?)\s?(?:%|percent)$/)) || (m = s.match(/^(.+?) (?:including|inclusive of|with) (\d+(?:\.\d+)?)\s?(?:%|percent) (vat|gst|tax)$/))){
+    const [b, p, nm] = m[1] && /^(vat|gst|tax)$/.test(m[1]) ? [N(m[2]), Number(m[3]), m[1]] : [N(m[1]), Number(m[2]), m[3]]; if(b == null) return null;
+    const net = b / (1 + p / 100); return `${rbvNumSay(b)} including ${p}% ${nm.toUpperCase()} is ${rbvNumSay(net)} before tax, plus ${rbvNumSay(b - net)} ${nm.toUpperCase()}.`;
+  }
+  if((m = s.match(/^split (.+?) (?:over|into|across|between|by|among) (\d+|two|three|four|five|six|seven|eight|nine|ten|twelve) ?(months?|weeks?|years?|people|persons|parts|ways|instal?ments|days)?$/))){
+    const b = N(m[1]), k = N(m[2]); if(b == null || !k) return null; const each = Math.floor(b / k * 100) / 100, last = Math.round((b - each * (k - 1)) * 100) / 100, unit = (m[3] || 'parts').replace(/s$/, '');
+    return `${rbvNumSay(b)} over ${k} ${m[3] || 'parts'} is ${rbvNumSay(each)} a ${unit === 'people' || unit === 'person' ? 'person' : unit === 'part' || unit === 'way' ? 'part' : unit}${Math.abs(last - each) >= 0.005 ? `, with ${rbvNumSay(last)} in the last one so it adds up exactly` : ''}.`;
+  }
+  if((m = s.match(/^(?:convert )?(.+?) ([a-z]+) (?:to|in|into) ([a-z]+)$/)) && RBV_FX_WORDS[m[2]] && RBV_FX_WORDS[m[3]]){
+    const b = N(m[1]); if(b == null) return null; const from = RBV_FX_WORDS[m[2]], to = RBV_FX_WORDS[m[3]];
+    let base = 'INR'; try{ base = rbvCode(); }catch(e){}
+    const rateOf = c => { if(c === base) return 1; const x = (state.currencies || []).find(y => String(y.code || '').toUpperCase() === c); const r = x && Number(x.rate || x.fxRate || x.exchangeRate); return r > 0 ? r : null; };
+    const rf = rateOf(from), rt = rateOf(to);
+    if(!rf || !rt) return `I don’t have an exchange rate for ${!rf ? from : to} in your books. Add it under Currencies and I’ll use it — I don’t look rates up online.`;
+    return `${rbvNumSay(b)} ${m[2]} is about ${rbvNumSay(b * rf / rt)} ${m[3]}, using the rate${from !== base && to !== base ? 's' : ''} in your books.`;
+  }
+  const ex = s.replace(/,(?=\d{2,3}\b)/g, '').replace(/\b(plus|and|add)\b/g, '+').replace(/\b(minus|less|take away|subtract)\b/g, '-').replace(/\b(times|multiplied by|into|x)\b/g, '*').replace(/\b(divided by|over|by)\b/g, '/').replace(/×/g, '*').replace(/÷/g, '/').replace(/\s+/g, '');
+  if(/^\d+(?:\.\d+)?(?:[-+*/]\d+(?:\.\d+)?)+$/.test(ex)){ const v = rbvEval(ex); if(v != null && isFinite(v)) return `That’s ${rbvNumSay(v)}.`; }
+  return null;
+}
+
+// ----- end of the day recap -----
+function rbvRecap(){
+  const d = abToday(), vs = (state.vouchers || []).filter(v => v.date === d), out = [];
+  if(vs.length){ const by = {}; vs.forEach(v => { by[v.type] = (by[v.type] || 0) + 1; });
+    out.push(`Today you recorded ${vs.length} entr${vs.length === 1 ? 'y' : 'ies'}: ${Object.entries(by).map(([k, n]) => `${n} ${k.toLowerCase()}${n > 1 && !/s$/.test(k) ? (/sales/i.test(k) ? '' : 's') : ''}`).join(', ')}.`);
+    let inn = 0, outM = 0; vs.filter(v => v.type !== 'Contra').forEach(v => (v.entries || []).forEach(e => { const l = ledgerOf(e.ledgerId); if(l && rbvIsMoney(l)){ inn += Number(e.dr) || 0; outM += Number(e.cr) || 0; } }));
+    if(inn || outM) out.push(`Money in: ${abFull(inn)}. Money out: ${abFull(outM)}.`);
+  } else out.push('You haven’t recorded anything today yet.');
+  try{ const owed = (state.ledgers || []).filter(l => l.group === 'sundeb' || l.partyType === 'customer').reduce((s, l) => { const b = ledgerBalance(l.id); return s + (b > 0 ? b : 0); }, 0); if(owed > 0) out.push(`Customers owe you ${abFull(owed)} in all.`); }catch(e){}
+  const tm = abAdd(d, 1), rems = rbvRems().filter(r => r.date === tm), notes = rbvNotes().filter(n => n.due === tm);
+  out.push(rems.length || notes.length ? `Tomorrow: ${rems.map(r => r.text.replace(/^\w/, c => c.toLowerCase())).concat(notes.map(n => `${rbvLedgerName(n.lid)} — ${n.text.replace(/^\w/, c => c.toLowerCase())}`)).slice(0, 4).join('; ')}.` : 'Nothing is set for tomorrow.');
+  return out.join(' ');
+}
+
+// ----- opening screens in other languages: "day book kholo", "डे बुक खोलो", "افتح التقارير", "டே புக்கை திற" -----
+const RBV_NAV_X = [/^(.+?)\s+(?:kholo|khol do|kholiye|kholna|dikhao|dikhaiye|dikha do|pe chalo|par chalo|pe jao|par jao|open karo|kholo na)$/, /^(.+?)\s*(?:खोलो|खोल दो|खोलिए|खोलें|दिखाओ|दिखाइए|दिखा दो|पर जाओ|पे जाओ|पर चलो)$/,
+  /^(?:افتح|اعرض|اذهب إلى|افتحي)\s+(.+)$/, /^(.+?)\s*(?:کھولو|کھولیں|کھول دو|دکھاؤ|دکھائیں)$/, /^(.+?)\s*(?:திற|திறக்கவும்|திறந்து காட்டு|காட்டு|காட்டவும்|திறங்க)$/];
+const RBV_NAV_W = { 'डे बुक': 'day book', 'डेबुक': 'day book', 'रोज़नामचा': 'day book', 'रोजनामचा': 'day book', 'लेजर': 'ledgers', 'बही': 'ledgers', 'बही खाता': 'ledgers', 'खाते': 'ledgers', 'डैशबोर्ड': 'dashboard', 'रिपोर्ट': 'reports', 'रिपोर्ट्स': 'reports', 'कैलेंडर': 'calendar', 'वाउचर': 'voucher', 'स्टॉक': 'inventory', 'इन्वेंटरी': 'inventory', 'पीओएस': 'pos',
+  'دفتر اليومية': 'day book', 'اليومية': 'day book', 'لوحة التحكم': 'dashboard', 'التقارير': 'reports', 'التقويم': 'calendar', 'المخزون': 'inventory', 'الحسابات': 'ledgers', 'دفتر الأستاذ': 'ledgers', 'القيود': 'voucher',
+  'روزنامچہ': 'day book', 'ڈے بک': 'day book', 'ڈیش بورڈ': 'dashboard', 'رپورٹ': 'reports', 'رپورٹس': 'reports', 'کھاتے': 'ledgers', 'لیجر': 'ledgers', 'کیلنڈر': 'calendar', 'اسٹاک': 'inventory',
+  'டே புக்': 'day book', 'டே புக்கை': 'day book', 'நாள் புத்தகம்': 'day book', 'நாள் புத்தகத்தை': 'day book', 'டாஷ்போர்டு': 'dashboard', 'டாஷ்போர்டை': 'dashboard', 'அறிக்கைகள்': 'reports', 'அறிக்கைகளை': 'reports', 'ரிப்போர்ட்': 'reports', 'லெட்ஜர்': 'ledgers', 'லெட்ஜரை': 'ledgers', 'நாட்காட்டி': 'calendar', 'நாட்காட்டியை': 'calendar', 'கையிருப்பு': 'inventory',
+  roznamcha: 'day book', 'bahi khata': 'ledgers', bahi: 'ledgers', khata: 'ledgers', khate: 'ledgers', stock: 'inventory', report: 'reports' };
+function rbvNavX(raw){
+  const s = String(raw).trim().replace(/[.!?।۔]+$/, '').replace(/\s+/g, ' '); let tg = null;
+  for(const re of RBV_NAV_X){ const m = s.match(re); if(m){ tg = m[1].trim(); break; } }
+  if(!tg) return null;
+  const k = tg.toLowerCase().replace(/^(the|my|al-)\s*/, '').replace(/\s+(ko|को|کو)$/, '').replace(/\s+(का|की|के)$/, '');
+  return rbvNav(`open ${RBV_NAV_W[k] || RBV_NAV_W[tg] || k}`);
+}
+
+// ----- a quick sale (POS) by voice: "two water, one rice, paid cash" -----
+const RBV_QW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20 };
+function rbvPosItems(s){
+  const parts = s.split(/\s*(?:,|\band\b|\bplus\b|&)\s*/).map(x => x.trim()).filter(Boolean), added = [], miss = [];
+  let pay = null;
+  for(const p0 of parts){
+    let p = p0.replace(/^(?:add|also|then|with)\s+/, ''); const pm = p.match(/\b(?:paid |paying |pay )?(?:by |in |with |via )?(cash|card|bank|upi|online)\b(?: payment)?$/); 
+    if(pm && /\b(paid|paying|pay|by|in|with|via)\b|^(cash|card|upi)$/.test(p)){ pay = pm[1]; p = p.slice(0, pm.index).replace(/\b(paid|paying|pay)\s*$/, '').trim(); if(!p) continue; }
+    const qm = p.match(/^(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|dozen|half a dozen)\s+(?:x\s+)?(?:(?:packs?|pieces?|pcs|cartons?|boxes?|bottles?|bags?|units?|nos?|kgs?|kilos?|litres?|liters?) of\s+)?(.+)$/);
+    const qty = qm ? (/^an?$/.test(qm[1]) ? 1 : qm[1] === 'dozen' ? 12 : qm[1] === 'half a dozen' ? 6 : (RBV_QW[qm[1]] || rbvNum(qm[1]) || 1)) : 1, name = qm ? qm[2] : p;
+    const it = abR7FindItem(name); if(!it){ miss.push(name); continue; }
+    added.push({ it, qty, q: !!qm });
+  }
+  return { added, miss, pay };
+}
+function rbvPosHandle(t, raw){
+  let m, s = t, go = false;
+  if((m = t.match(/^(?:new |quick |pos )?(?:quick sale|pos sale|sale|ring up|sell|make a sale(?: of)?|start a sale(?: of)?)\b(?: for| of)?[:,]?\s*(.*)$/)) && (view === 'pos' || /^(quick|pos|ring|sell|make|start|new)/.test(t))){ go = true; s = m[1]; }
+  else if(view !== 'pos') return null;
+  let ro = false; try{ ro = isReadOnlyMode(); }catch(e){} if(ro) return 'These books are read-only, so I can’t make a sale here.';
+  if(go && view !== 'pos'){ try{ if(window.innerWidth < 700) qaOpen = false; modal = null; goToTab('pos'); render(); }catch(e){ return 'I couldn’t open the quick sale screen.'; } }
+  if(!pos){ try{ pos = newPosCart(); }catch(e){ return null; } }
+  const tot = () => { try{ return posCartTotals().total; }catch(e){ return 0; } };
+  if(/^(what'?s|what is|tell me) (the )?total$|^total$/.test(s)) return pos.items.length ? `${pos.items.length} item${pos.items.length > 1 ? 's' : ''}, total ${rbvExact(tot())}.` : 'The cart is empty.';
+  if(/^(clear|empty|cancel|start over|reset)( the)?( cart| sale)?$/.test(s) && !go){ pos = newPosCart(); render(); return 'Cleared the cart.'; }
+  if((m = s.match(/^(?:remove|take off|delete|drop)\s+(?:the\s+)?(.+)$/))){ const it = abR7FindItem(m[1]), i = it ? pos.items.findIndex(l => l.itemId === it.id) : -1; if(i < 0) return `“${m[1]}” isn’t in the cart.`; pos.items.splice(i, 1); render(); return `Removed ${it.name}. Total ${rbvExact(tot())}.`; }
+  if((m = s.match(/^(?:the )?customer (?:gave|paid|handed( over)?|tendered)\s+(?:me\s+)?(.+)$|^(?:tendered|received|got)\s+(.+)$/))){
+    const n = rbvNum((m[2] || m[3] || '').trim()); if(n == null) return null;
+    pos.collectPayment = true; pos.amountTendered = String(n); render(); const d = Math.round((n - tot()) * 100) / 100;
+    return d >= 0 ? `Change due: ${rbvExact(d)}. Say “complete the sale” when you’re ready.` : `That’s ${rbvExact(-d)} short of the total ${rbvExact(tot())}.`;
+  }
+  if((m = s.match(/^(?:it'?s |sell it |put it )?(?:on (?:account|credit)|to the account of|on the account of)\s*(?:for |of |to )?(.*)$/))){
+    const c = m[1] ? abR7FindCustomer(m[1]) : null; if(!c) return 'Which customer? Say “on account for Al Noor”.';
+    pos.collectPayment = false; pos.customerId = c.id; render(); return `Okay — on account to ${rbvLedgerName(c.id)}. Total ${rbvExact(tot())}.`;
+  }
+  if(/^(complete|finish|close|confirm|end)( the| this)? sale$|^(check ?out|that'?s all|done|ring it up)$/.test(s) && !go){
+    if(!pos.items.length) return 'The cart is empty — tell me the items first.';
+    const pay = pos.collectPayment ? `paid into ${rbvLedgerName(pos.tenderLedgerId) || 'cash'}` : `on account to ${rbvLedgerName(pos.customerId) || 'the customer'}`;
+    rbv.posQ = true; return `${pos.items.reduce((n, l) => n + (Number(l.qty) || 0), 0)} item${pos.items.length > 1 || (pos.items[0] && pos.items[0].qty > 1) ? 's' : ''}, total ${rbvExact(tot())}, ${pay}. Shall I complete the sale?`;
+  }
+  const P = rbvPosItems(s);
+  if(!go && !P.added.some(a => a.q) && !P.pay) return null;
+  if(!P.added.length && !P.pay){ if(go) return P.miss.length ? `I couldn’t find “${P.miss.join('”, “')}” in your items.` : 'The quick sale screen is open. Tell me the items, like “two water, one rice”.'; return null; }
+  for(const { it, qty } of P.added){ const had = pos.items.find(l => l.itemId === it.id), before = had ? Number(had.qty) || 0 : 0; posAddItemToCart(it.id); const line = pos.items.find(l => l.itemId === it.id); if(line) line.qty = before + qty; }
+  if(P.pay){ const want = P.pay === 'cash' ? 'cash' : 'bank', l = (state.ledgers || []).find(x => bucketOf(x) === want); if(l){ pos.collectPayment = true; pos.tenderLedgerId = l.id; } }
+  render();
+  return `${P.added.length ? `Added ${P.added.map(a => `${rbvNumSay(a.qty)} ${a.it.name}`).join(', ')}. ` : ''}${P.pay ? `Paid by ${P.pay}. ` : ''}Total ${rbvExact(tot())}.${P.miss.length ? ` I couldn’t find “${P.miss.join('”, “')}” in your items.` : ''} Say more items, “customer gave …”, or “complete the sale”.`;
+}
+function rbvPosConfirm(t){
+  if(!rbv.posQ) return null; rbv.posQ = false;
+  if(RBV_YES.test(t) || /^complete( it| the sale)?$/.test(t)){
+    const n = (state.vouchers || []).length, b = document.getElementById('posCompleteSale');
+    if(!b || b.disabled) return 'I couldn’t complete it — check the screen.';
+    b.click(); return (state.vouchers || []).length > n ? 'Sale completed. Ready for the next one.' : 'Sale sent — check the screen to see it went through.';
+  }
+  if(RBV_NO.test(t)) return 'Okay, not completed. Change anything you like.';
+  return null;
+}
+
+// ----- stock count by voice -----
+function rbvCountCC(){ return rbv.count && (state.cycleCounts || []).find(c => c.id === rbv.count && c.status === 'open'); }
+function rbvCountHandle(t, raw){
+  let m;
+  if(/^(?:start|begin|do|let'?s do|let'?s start)(?: a| the)? (?:new )?(?:stock ?(?:count|take)|cycle count|count of (?:the )?stock)$|^(?:let'?s )?count (?:the |my )?stock$|^stock ?take$/.test(t)){
+    let ro = false; try{ ro = isReadOnlyMode(); }catch(e){} if(ro) return 'These books are read-only, so I can’t start a stock count here.';
+    if(!(state.items || []).length) return 'There are no stock items in these books to count.';
+    let cc = (state.cycleCounts || []).find(c => c.status === 'open'), resumed = !!cc;
+    if(!cc){ cc = startCycleCount(); try{ saveCycleCounts(); }catch(e){} }
+    rbv.count = cc.id;
+    try{ if(window.innerWidth < 700) qaOpen = false; cycleCountModalId = cc.id; modal = 'cycleCount'; render(); }catch(e){}
+    const left = cc.lines.filter(l => l.countedQty == null || l.countedQty === '').length, ex = (state.items.find(i => i.id === (cc.lines.find(l => l.countedQty == null) || cc.lines[0]).itemId) || {}).name || 'an item';
+    return `${resumed ? 'Carrying on with the open stock count' : 'Stock count started'} — ${left} of ${cc.lines.length} items to count. Say each item and what you count, like “${ex}, 42”. Say “what’s left” to hear what isn’t counted, and “finish the count” when you’re done.`;
+  }
+  const cc = rbvCountCC(); if(!cc) return null;
+  if(/^(stop|pause) (the )?(count|counting)$|^(i'?ll )?(carry on|continue) later$/.test(t)){ rbv.count = null; return 'The count stays open — say “start a stock count” to carry on.'; }
+  if(/^(what'?s|what is) left$|^(how many|what) (items )?(are )?(left|still to count|not counted)$|^what haven'?t i counted$/.test(t)){
+    const left = cc.lines.filter(l => l.countedQty == null || l.countedQty === ''); if(!left.length) return 'Everything is counted. Say “finish the count”.';
+    return `${left.length} left: ${left.slice(0, 4).map(l => (state.items.find(i => i.id === l.itemId) || {}).name).filter(Boolean).join(', ')}${left.length > 4 ? ' and more' : ''}.`;
+  }
+  if(/^(finish|post|complete|end|close|save)( the| my)? (stock )?count$|^(i'?m )?done counting$/.test(t)){
+    const diff = cc.lines.filter(l => l.countedQty != null && l.countedQty !== '' && Math.abs(Number(l.countedQty) - Number(l.expectedQty)) > 0.0001), un = cc.lines.filter(l => l.countedQty == null || l.countedQty === '').length;
+    rbv.countQ = cc.id;
+    if(!diff.length) return `Everything you counted matches the books.${un ? ` ${un} item${un > 1 ? 's' : ''} weren’t counted and stay as they are.` : ''} Shall I close the count?`;
+    return `${diff.length} item${diff.length > 1 ? 's differ' : ' differs'}: ${diff.slice(0, 5).map(l => { const v = Number(l.countedQty) - Number(l.expectedQty); return `${(state.items.find(i => i.id === l.itemId) || {}).name} ${v < 0 ? `short by ${rbvNumSay(-v)}` : `over by ${rbvNumSay(v)}`}`; }).join(', ')}${diff.length > 5 ? ' and more' : ''}.${un ? ` ${un} not counted stay as they are.` : ''} Shall I post these as stock adjustments?`;
+  }
+  const nums = rbvNums(t); if(!nums.length) return null;
+  const qty = nums[nums.length - 1], name = t.replace(/\b(?:counted|count|is|are|we have|there are|i have|i count)\b/g, ' ').replace(new RegExp(`[,:–-]?\\s*${String(qty).replace('.', '\\.')}(?:\\.0+)?\\s*(?:pieces?|pcs|units?|nos?|cartons?|boxes?|bottles?|bags?)?\\s*$`), '').replace(/^\s*\d+(?:\.\d+)?\s+(?:of\s+)?/, m0 => nums.length > 1 ? m0 : '').replace(/[,:–-]+\s*$/, '').trim();
+  const it = abR7FindItem(name); if(!it) return name ? `I couldn’t find “${name}” in your items. Say the item and then the number.` : null;
+  const line = cc.lines.find(l => l.itemId === it.id); if(!line) return `${it.name} isn’t part of this count.`;
+  line.countedQty = qty; try{ saveCycleCounts(); render(); }catch(e){}
+  const v = qty - Number(line.expectedQty);
+  return `${it.name}: ${rbvNumSay(qty)}${Math.abs(v) < 0.0001 ? ' — matches the books.' : v < 0 ? ` — ${rbvNumSay(-v)} fewer than the books.` : ` — ${rbvNumSay(v)} more than the books.`}`;
+}
+async function rbvCountPost(id){
+  const cc = (state.cycleCounts || []).find(c => c.id === id); if(!cc || cc.status !== 'open') return 'That count is already closed.';
+  const n = postCycleCount(id); try{ await saveCycleCounts(); await saveStockAdjustments(); }catch(e){}
+  rbv.count = null; modal = null; try{ render(); }catch(e){}
+  return n ? `Posted — ${n} stock adjustment${n > 1 ? 's' : ''} made from the count.` : 'Count closed — nothing needed adjusting.';
+}
+
+// ----- bank statement lines, one at a time -----
+function rbvReconOffer(bankId){
+  if(!rbv.on) return;
+  let res = null; try{ res = abR7LastStmt && abR7LastStmt.bankId === bankId ? aiReconMatch(bankId, abR7LastStmt.lines.map(l => Object.assign({}, l, { done: false }))) : null; }catch(e){}
+  if(!res) return;
+  const need = res.near.length + res.fresh.length, ok = res.matched.length + res.groups.length;
+  rbv.reconOffer = need ? bankId : null;
+  rbvStopRec(); // a sentence heard by the earlier listen would be lost
+  rbvSay(`I read the statement: ${ok} line${ok === 1 ? '' : 's'} already match your books.${need ? ` ${need} need you. Shall I go through them one at a time?` : ' Nothing else needs you.'}`, 'en');
+}
+function rbvReconStart(bankId){
+  try{ if(window.innerWidth < 700) qaOpen = false; abR7ReconGo(bankId); }catch(e){ return 'I couldn’t open the reconciliation screen.'; }
+  const rc = aiUi.rc; if(!rc || !rc.res) return 'I couldn’t open the reconciliation screen.';
+  rbv.rc = { list: rc.res.near.map((x, i) => ({ k: 'n', i })).concat(rc.res.fresh.map((x, i) => ({ k: 'f', i }))), at: 0, n: 0 };
+  return rbvReconSay();
+}
+function rbvReconItem(){ const R = rbv.rc, it = R && R.list[R.at]; if(!it) return null; const rc = aiUi.rc; return { it, x: it.k === 'n' ? rc.res.near[it.i] : rc.res.fresh[it.i] }; }
+function rbvReconSay(prefix){
+  const R = rbv.rc, cur = rbvReconItem();
+  if(!cur){ const n = R ? R.n : 0; rbv.rc = null; try{ render(); }catch(e){} return `${prefix ? prefix + ' ' : ''}That’s all of them. ${n} line${n === 1 ? ' is' : 's are'} ticked on screen — press “Apply selected” to post ${n === 1 ? 'it' : 'them'}. Nothing is posted until you do.`; }
+  const { it, x } = cur, l = x.l, head = `${prefix ? prefix + ' ' : ''}Line ${R.at + 1} of ${R.list.length}: ${abFmtD(l.date)}, “${String(l.desc || 'no description').slice(0, 50)}”, ${l.side === 'in' ? 'money in' : 'money out'} ${rbvExact(l.amount)}.`;
+  if(it.k === 'n') return `${head} It matches an entry apart from ${rbvExact(Math.abs(x.diff))} — usually a bank charge. Say “yes” to accept it, or “skip”.`;
+  const sug = x.ledgerId ? rbvLedgerName(x.ledgerId) : x.newLedger ? x.newLedger.name : '';
+  return `${head} It isn’t in your books yet. ${sug ? `I suggest ${sug}. Say “yes” to use it, another account like “that’s rent”,` : 'Say which account it belongs to, like “that’s rent”,'} or “skip”.`;
+}
+function rbvReconHandle(t){
+  if(rbv.reconOffer && !rbv.rc){ const b = rbv.reconOffer; rbv.reconOffer = null;
+    if(RBV_YES.test(t) || /^(go through (them|it)|one (at a|by) (a )?time|let'?s do (it|them))$/.test(t)) return rbvReconStart(b);
+    if(RBV_NO.test(t)) return 'Okay — they’re on screen when you want them.'; }
+  if(!rbv.rc) return null;
+  const cur = rbvReconItem(); if(!cur){ return rbvReconSay(); }
+  const { it, x } = cur; let m;
+  if(/^(stop|that'?s enough|finish|end|i'?ll do the rest)$/.test(t)){ const n = rbv.rc.n; rbv.rc = null; try{ render(); }catch(e){} return `Okay. ${n} line${n === 1 ? ' is' : 's are'} ticked on screen — press “Apply selected” to post. Nothing is posted until you do.`; }
+  if(/^(skip|no|next|leave it|not now|skip it)$/.test(t)){ x.sel = false; rbv.rc.at++; try{ render(); }catch(e){} return rbvReconSay('Skipped.'); }
+  if(RBV_YES.test(t) || /^(match( it)?|accept( it)?|use (it|that))$/.test(t)){
+    if(it.k === 'f' && !x.ledgerId && !x.newLedger) return 'Which account does it belong to? Say “that’s rent”, or “skip”.';
+    x.sel = true; if(it.k === 'f'){ x.userSet = true; x.conf = 100; } rbv.rc.n++; rbv.rc.at++; try{ render(); }catch(e){} return rbvReconSay('Ticked.');
+  }
+  if(it.k === 'f' && (m = t.match(/^(?:that'?s|that is|it'?s|it is|put it (?:in|under|to)|use|for)?\s*(?:the\s+)?(.+)$/))){
+    const f = rbvFindLedgers(m[1]); if(!f.length || rbvNameScore(m[1], f[0].name) < 0.7) return `I couldn’t find an account called “${m[1]}”. Try again, or say “skip”.`;
+    x.ledgerId = f[0].id; x.newLedger = null; x.userSet = true; x.conf = 100; x.sel = true; rbv.rc.n++; rbv.rc.at++; try{ render(); }catch(e){}
+    return rbvReconSay(`${rbvLedgerName(f[0].id)} — ticked.`);
+  }
+  return null;
+}
+
+// ----- month-end close, step by step -----
+function rbvCloseStart(t){
+  const m = t.match(/^(?:let'?s |help me |please |can you |start (?:the )?|do (?:the )?)?(?:close|closing|month[- ]end(?: close)?)(?: (?:the )?(?:books|month))?(?: (?:for|of))?(?: (january|february|march|april|may|june|july|august|september|october|november|december|last month|this month|the month))?$/);
+  if(!m || /^(close|closing)$/.test(t)) return null;
+  const mon = m[1] && !/^the month$/.test(m[1]) ? m[1] : 'last month';
+  let a = null; try{ a = abAnswer(`Close ${mon}`, null); }catch(e){}
+  if(!a || a.kind !== 'close') return null;
+  const steps = a.vsteps || [];
+  if(!steps.length){ rbv.close = null; return `${a.title}: everything is done. Build the month-end pack for your records, then lock the month in Month-End Close.`; }
+  rbv.close = { steps, at: 0, title: a.title };
+  return `${a.title}: ${a.value}. ${rbvCloseSay()}`;
+}
+function rbvCloseSay(){
+  const C = rbv.close, s = C && C.steps[C.at];
+  if(!s){ rbv.close = null; return 'That’s every step. When they’re all done, lock the month in Month-End Close so nobody changes it later.'; }
+  return `Step ${C.at + 1} of ${C.steps.length}: ${s.label} — ${s.detail}. Say “do it” and I’ll ${s.act === 'ask' ? 'look into it' : 'open it'}, “next” for the next step, or “stop”.`;
+}
+function rbvCloseHandle(t){
+  const C = rbv.close; if(!C) return null;
+  if(/^(stop|that'?s enough|later|end|finish)$/.test(t)){ rbv.close = null; return 'Okay. Say “close last month” any time to pick it up again.'; }
+  if(/^(next|next step|skip|skip it|move on|done|i'?ve done it|did it)$/.test(t)){ C.at++; return rbvCloseSay(); }
+  if(/^(back|previous|go back|last step)$/.test(t)){ C.at = Math.max(0, C.at - 1); return rbvCloseSay(); }
+  if(RBV_YES.test(t) || /^(do it|open it|show me|let'?s do it|go)$/.test(t)){
+    const s = C.steps[C.at]; if(!s) return rbvCloseSay();
+    if(s.act === 'ask'){ rbv.prefix = ''; rbvAsk(s.arg); return ''; }
+    try{ if(window.innerWidth < 700) qaOpen = false; abRunAction({}, { act: s.act, arg: s.arg }); }catch(e){ return 'I couldn’t open it.'; }
+    return `Opened — ${s.btn ? s.btn.toLowerCase() : 'it’s on screen'}. Say “next” when you’re ready for the next step.`;
+  }
+  return null;
+}
+
+// ----- guided lessons: real screens, one highlighted step at a time -----
+function rbvOpenVoucherType(T){ try{ if(window.innerWidth < 700) qaOpen = false; modal = null; vform = null; view = 'voucher'; render(); switchVoucherType(T); render(); }catch(e){} }
+const RBV_LESSONS = {
+  purchase: { name: 'recording a purchase bill', T: 'Purchase', steps: [
+    ['.vtype-tabs button[data-vtype="Purchase"]', 'This is the Purchase voucher. Use it for a bill from a supplier — goods or services you bought, whether you’ve paid yet or not.'],
+    ['#mainContent input[type="date"]', 'First the date — use the date printed on the supplier’s bill, not today’s date.'],
+    ['@Entries', 'Next the lines: the supplier on one side, and what you bought — like Purchases, or an expense — on the other. Both sides must add up to the same amount.'],
+    ['#vnarr', 'Then a short note, like the bill number, so you can find it later.'],
+    ['#saveVoucher', 'When both sides balance, press Save. Or just tell me the bill, like “purchase from Emirates Trading Supplies for 2,000”.']] },
+  payment: { name: 'recording a payment', T: 'Payment', steps: [
+    ['.vtype-tabs button[data-vtype="Payment"]', 'This is the Payment voucher — for money going out: rent, bills, paying a supplier.'],
+    ['#mainContent input[type="date"]', 'The date is the day the money left your bank or cash.'],
+    ['@Entries', 'The lines: what you paid for — or who you paid — on one side, and the bank or cash it came from on the other.'],
+    ['#vnarr', 'A short note helps later, like “October rent”.'],
+    ['#saveVoucher', 'Then press Save. Or just tell me: “paid 5,000 rent by bank”.']] },
+  receipt: { name: 'recording a receipt', T: 'Receipt', steps: [
+    ['.vtype-tabs button[data-vtype="Receipt"]', 'This is the Receipt voucher — for money coming in, like a customer paying you.'],
+    ['#mainContent input[type="date"]', 'The date is the day the money reached your bank or cash.'],
+    ['@Entries', 'The lines: the bank or cash it went into on one side, and who paid you on the other.'],
+    ['#vnarr', 'Add a note, like the invoice it settles.'],
+    ['#saveVoucher', 'Then press Save. Or tell me: “received 10,000 from Al Noor into bank”.']] },
+  sales: { name: 'making a sales invoice', T: 'Sales', steps: [
+    ['.vtype-tabs button[data-vtype="Sales"]', 'This is the Sales voucher — your invoice to a customer.'],
+    ['#mainContent input[type="date"]', 'The invoice date. Payment terms count from this day.'],
+    ['@Entries', 'The customer, then what you sold — items with quantity and rate — and the tax is worked out for you.'],
+    ['#vnarr', 'A note, like the order number, is optional.'],
+    ['#saveVoucher', 'Press Save, then you can print or share it. Or tell me: “invoice Al Noor for 10 cartons of water at 25 each”.']] }
+};
+function rbvLessonPick(s){ return /purchase|bill/.test(s) ? 'purchase' : /payment|pay\b|expense/.test(s) ? 'payment' : /receipt|receive|collect/.test(s) ? 'receipt' : /sale|invoice|sell/.test(s) ? 'sales' : null; }
+function rbvSpotClear(){ try{ document.querySelectorAll('.rbv-spot').forEach(e => e.classList.remove('rbv-spot')); }catch(e){} }
+function rbvLessonEl(sel){
+  const main = document.getElementById('mainContent') || document.body;
+  if(sel[0] === '@'){ const want = sel.slice(1).toLowerCase(); const lab = [...main.querySelectorAll('label, .section-title, h3, div, span')].find(e => rbvVisible(e) && e.children.length === 0 && e.textContent.trim().toLowerCase() === want); return lab ? (lab.closest('.field, .panel, .card') || lab.parentElement) : null; }
+  const el = document.querySelector(sel); return el && rbvVisible(el) ? el : null;
+}
+function rbvLessonShow(){
+  const L = rbv.lesson; rbvSpotClear(); if(!L) return '';
+  const D = RBV_LESSONS[L.k], st = D.steps[L.at];
+  if(!st){ rbv.lesson = null; return `That’s it — you’ve learned ${D.name}. Try one now: just tell me the entry.`; }
+  if(L.at === 0 || !(view === 'voucher' && vform && vform.type === D.T)) rbvOpenVoucherType(D.T);
+  const el = rbvLessonEl(st[0]); if(el){ el.classList.add('rbv-spot'); try{ el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }catch(e){} }
+  return `Step ${L.at + 1} of ${D.steps.length}. ${st[1]} ${L.at + 1 < D.steps.length ? 'Say “next” to go on, “back”, or “stop”.' : 'Say “next” to finish.'}`;
+}
+function rbvLessonHandle(t){
+  let m;
+  if((m = t.match(/^(?:please )?(?:teach me|show me|help me learn|walk me through|guide me through|how do i|how to|explain) (?:how )?(?:to )?(?:record|enter|make|create|add|do|post|raise|write)? ?(?:a |an |the )?(purchase bill|purchase|bill|supplier bill|payment|expense|receipt|sales invoice|sale|sales|invoice)(?: entry| voucher)?$/))){
+    let ro = false; try{ ro = isReadOnlyMode(); }catch(e){}
+    rbv.lesson = { k: rbvLessonPick(m[1]), at: 0 };
+    return `Let’s learn ${RBV_LESSONS[rbv.lesson.k].name}, on the real screen — I’ll highlight each part.${ro ? ' These books are read-only, so you can look but not save.' : ''} ${rbvLessonShow()}`;
+  }
+  if(/^(?:what )?(?:lessons|can you teach me)\??$|^teach me$/.test(t)) return 'I can show you how to record a purchase bill, a payment, a receipt, or make a sales invoice. Say “teach me how to record a payment”.';
+  if(!rbv.lesson) return null;
+  if(/^(stop|end|end the lesson|stop the lesson|that'?s enough|i got it|i'?ve got it)$/.test(t)){ rbv.lesson = null; rbvSpotClear(); return 'Okay, lesson over. What next?'; }
+  if(/^(next|okay|ok|got it|continue|go on|done|yes|right)$/.test(t)){ rbv.lesson.at++; return rbvLessonShow(); }
+  if(/^(back|go back|previous|last step)$/.test(t)){ rbv.lesson.at = Math.max(0, rbv.lesson.at - 1); return rbvLessonShow(); }
+  if(/^(repeat|again|say (that|it) again)$/.test(t)) return rbvLessonShow();
+  return null;
+}
+
+// ----- after a sales invoice is saved by voice: offer to share it -----
+function rbvInvoiceMsg(v){
+  if(!v || v.type !== 'Sales') return null;
+  const pe = (v.entries || []).find(e => (Number(e.dr) || 0) > 0), l = pe && ledgerOf(pe.ledgerId); if(!l || rbvIsMoney(l)) return null;
+  const co = (currentCompany && currentCompany.name) || 'us', no = v.invoiceNo || v.voucherNo || v.number || v.no || '', amt = Number(pe.dr) || 0, name = rbvLedgerName(l.id);
+  return { text: `Dear ${name},\n\nThank you for your business. Here are the details of invoice${no ? ' ' + no : ''} dated ${abFmtD(v.date)} from ${co}:\nAmount: ${rbvMoneyTxt(amt)}\n${v.narration ? `For: ${v.narration}\n` : ''}\nThank you.`, phone: String(l.mobile || l.phone || '').replace(/[^\d]/g, ''), email: String(l.email || '').trim(), subject: `Invoice${no ? ' ' + no : ''} from ${co}`, name };
+}
+
+// ----- a natural Hindi voice: Kokoro’s Hindi voices, with Hindi spelling turned into sounds here on the device -----
+const RBV_HI_N = 'शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उन्यासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानबे बानबे तिरानबे चौरानबे पंचानबे छियानबे सत्तानबे अट्ठानबे निन्यानबे'.split(' ');
+function rbvHiInt(n){
+  n = Math.floor(n); if(n < 100) return RBV_HI_N[n];
+  const p = [], cr = Math.floor(n / 1e7); if(cr) p.push(rbvHiInt(cr) + ' करोड़'); n %= 1e7;
+  const lk = Math.floor(n / 1e5); if(lk) p.push(RBV_HI_N[lk] + ' लाख'); n %= 1e5;
+  const th = Math.floor(n / 1e3); if(th) p.push(RBV_HI_N[th] + ' हज़ार'); n %= 1e3;
+  const h = Math.floor(n / 100); if(h) p.push(RBV_HI_N[h] + ' सौ'); n %= 100;
+  if(n) p.push(RBV_HI_N[n]); return p.join(' ');
+}
+function rbvHiNums(s){
+  return String(s).replace(/₹\s?(\d[\d,]*(?:\.\d+)?)/g, '$1 रुपये').replace(/\b(rupees?|rs\.?)\b/gi, 'रुपये').replace(/\bpaise\b/gi, 'पैसे').replace(/\bdirhams?\b/gi, 'दिरहम').replace(/\bfils\b/gi, 'फ़िल्स').replace(/\bdollars?\b/gi, 'डॉलर').replace(/\briyals?\b/gi, 'रियाल').replace(/\beuros?\b/gi, 'यूरो').replace(/\bpounds?\b/gi, 'पाउंड').replace(/\bmillion\b/gi, 'मिलियन').replace(/\band\b/gi, 'और').replace(/\blakh\b/gi, 'लाख').replace(/\bcrore\b/gi, 'करोड़').replace(/\bthousand\b/gi, 'हज़ार').replace(/%/g, ' प्रतिशत')
+    .replace(/\d[\d,]*(?:\.\d+)?/g, x => { const [i, d] = x.replace(/,/g, '').split('.'); return rbvHiInt(Number(i)) + (d ? ' दशमलव ' + [...d].map(c => RBV_HI_N[Number(c)]).join(' ') : ''); });
+}
+function rbvHiG2P(text){
+  const C = { 'क': 'k', 'ख': 'kʰ', 'ग': 'ɡ', 'घ': 'ɡʰ', 'ङ': 'ŋ', 'च': 'tʃ', 'छ': 'tʃʰ', 'ज': 'dʒ', 'झ': 'dʒʰ', 'ञ': 'ɲ', 'ट': 'ʈ', 'ठ': 'ʈʰ', 'ड': 'ɖ', 'ढ': 'ɖʰ', 'ण': 'ɳ', 'त': 't', 'थ': 'tʰ', 'द': 'd', 'ध': 'dʰ', 'न': 'n', 'प': 'p', 'फ': 'pʰ', 'ब': 'b', 'भ': 'bʰ', 'म': 'm', 'य': 'j', 'र': 'ɾ', 'ल': 'l', 'व': 'ʋ', 'श': 'ʃ', 'ष': 'ʃ', 'स': 's', 'ह': 'h', 'ळ': 'l' };
+  const NUK = { 'क': 'q', 'ख': 'x', 'ग': 'ɣ', 'ज': 'z', 'फ': 'f', 'ड': 'ɽ', 'ढ': 'ɽʰ' };
+  const V = { 'अ': 'ə', 'आ': 'aː', 'इ': 'ɪ', 'ई': 'iː', 'उ': 'ʊ', 'ऊ': 'uː', 'ऋ': 'ɾɪ', 'ए': 'eː', 'ऐ': 'ɛː', 'ओ': 'oː', 'औ': 'ɔː', 'ऑ': 'ɔ' };
+  const M = { 'ा': 'aː', 'ि': 'ɪ', 'ी': 'iː', 'ु': 'ʊ', 'ू': 'uː', 'ृ': 'ɾɪ', 'े': 'eː', 'ै': 'ɛː', 'ो': 'oː', 'ौ': 'ɔː', 'ॉ': 'ɔ' };
+  return String(text).normalize('NFD').replace(/[\u0900-\u097F]+/g, w => {
+    const seg = [], ch = [...w];
+    for(let i = 0; i < ch.length; i++){
+      const x = ch[i];
+      if(C[x]){ let c = C[x]; if(ch[i + 1] === '\u093C'){ c = NUK[x] || c; i++; }
+        if(ch[i + 1] === '\u094D'){ seg.push({ c, v: '' }); i++; continue; }
+        if(M[ch[i + 1]]){ seg.push({ c, v: M[ch[i + 1]] }); i++; } else seg.push({ c, v: 'ə', inh: true }); continue; }
+      if(V[x]){ seg.push({ c: '', v: V[x] }); continue; }
+      if(x === '\u0902' || x === '\u0901'){ const p = seg[seg.length - 1]; if(p) p.nas = true; continue; }
+      if(x === '\u0903') seg.push({ c: 'h', v: '' });
+    }
+    const last = seg.length - 1;
+    if(last > 0 && seg[last].inh && !seg[last].nas) seg[last].v = '';
+    for(let i = seg.length - 2; i >= 1; i--){ const s = seg[i]; if(s.inh && !s.nas && seg[i - 1].v && seg[i + 1] && seg[i + 1].c && seg[i + 1].v) s.v = ''; }
+    let out = '';
+    seg.forEach((s, i) => { out += s.c + s.v; if(s.nas){ const n = seg[i + 1]; out += n && /^[pbm]/.test(n.c) ? 'm' : n && /^[kɡ]/.test(n.c) ? 'ŋ' : n && n.c ? 'n' : '\u0303'; } });
+    return out;
+  }).replace(/।/g, '.');
+}
+async function rbvSpeakHindi(tts, text, g){
+  const parts = rbvSentences(rbvHiNums(text)), voice = rbvPrefs().hiVoice === 'hm_omega' ? 'hm_omega' : 'hf_beta', speed = rbvRate();
+  const make = s => { const { input_ids } = tts.tokenizer(rbvHiG2P(s), { truncation: true }); return tts.generate_from_ids(input_ids, { voice, speed }); };
+  let next = make(parts[0]);
+  for(let i = 0; i < parts.length; i++){
+    const audio = await next; if(g !== rbv.gen) return;
+    next = i + 1 < parts.length ? make(parts[i + 1]) : null;
+    await rbvPlay(audio, g); if(g !== rbv.gen) return;
+  }
+}
+
+// ----- the round-4 commands, in two places in rbvHandle -----
+function rbv4Pending(t, raw){ // answers to something it just asked, and modes that take every sentence
+  if(rbvDictHandle(t, raw)) return true;
+  const say = s => { if(s) rbvSay(s, 'en'); return true; };
+  if(rbv.learn){ const L = rbv.learn; rbv.learn = null; if(RBV_YES.test(t) || /^(remember( it| that)?|yes,? remember( it)?)$/.test(t)) return say(`${rbvSaveAlias(L.ph, L.l)} You can remove it in settings.`); if(RBV_NO.test(t)) return say('Okay, I won’t remember it.'); }
+  const cr = rbvCorrect(t); if(cr) return say(cr);
+  if(rbv.rep){ const R = rbv.rep; rbv.rep = null;
+    if(RBV_YES.test(t) || /^set it up$/.test(t)){ rbvSet({ st: 'thinking' }); rbvRepeatSave(R).then(x => rbvSay(x, 'en')); return true; }
+    if(RBV_NO.test(t)) return say('Okay, I haven’t set it up.'); }
+  if(rbv.countQ){ const id = rbv.countQ; rbv.countQ = null;
+    if(RBV_YES.test(t) || /^(post( it| them)?|close( it)?)$/.test(t)){ rbvSet({ st: 'thinking' }); rbvCountPost(id).then(x => rbvSay(x, 'en')); return true; }
+    if(RBV_NO.test(t)) return say('Okay — the count stays open. Carry on counting, or say “finish the count” later.'); }
+  const pc = rbvPosConfirm(t); if(pc) return say(pc);
+  const rc = rbvReconHandle(t); if(rc != null) return say(rc);
+  const cl = rbvCloseHandle(t); if(cl != null){ if(cl) rbvSay(cl, 'en'); return true; }
+  if(rbv.lesson){ const ls = rbvLessonHandle(t); if(ls) return say(ls); }
+  const fd = rbvFoundHandle(t); if(fd) return say(fd);
+  return false;
+}
+function rbv4Cmd(t, raw, opts){
+  const say = s => { rbvSay(s, 'en'); return true; };
+  if(/^(?:turn on |switch on |go |use |start )?private mode(?: on)?$|^(?:go|be) private$|^don'?t say (?:the )?(?:amounts|figures|numbers|names)(?: out loud)?$/.test(t)){ rbvSetPref('priv', true); rbvPaint(); return say('Private mode is on — I won’t say amounts or customer and supplier names out loud. They’re still on screen. Say “private mode off” to undo.'); }
+  if(/^(?:turn off |switch off |stop |end )?private mode(?: off)?$|^private mode off$|^(?:say|speak|read) (?:the )?(?:amounts|figures|everything)(?: out loud| again)?$/.test(t) && rbvPrivOn()){ rbvSetPref('priv', false); rbvPaint(); return say('Private mode is off — I’ll say amounts and names again.'); }
+  if(/^(?:start )?(?:dictat(?:e|ion|ing)|type (?:for me|what i say))(?: (?:into|in) (?:the |this |that )?(?:box|field|narration|note))?$|^type (?:into|in) (?:the |this |that )?(?:box|field|narration)$/.test(t)){
+    let el = rbv.field && Date.now() - rbv.field.t < 10 * 60000 && document.contains(rbv.field.el) ? rbv.field.el : null;
+    if(!el || /narration/.test(t)){ const n = document.getElementById('vnarr'); if(n && rbvVisible(n)) el = n; }
+    if(!el) return say('Tap the box you want me to type into first, then tap the microphone.');
+    return say(rbvDictOn(el));
+  }
+  const ls = rbvLessonHandle(t); if(ls) return say(ls);
+  const cs = rbvCountHandle(t, raw); if(cs) return say(cs);
+  const ps = rbvPosHandle(t, raw); if(ps) return say(ps);
+  const cl = rbvCloseStart(t); if(cl) return say(cl);
+  if(/^(?:go through|walk me through|review|let'?s do) (?:the |my )?bank (?:lines|statement|reconciliation)(?: one (?:at a|by) (?:a )?time)?$/.test(t)){
+    const b = abR7LastStmt && abR7LastStmt.bankId; if(!b) return say('Load a bank statement first — say “reconcile my bank”, then tap the button to choose the statement.');
+    return say(rbvReconStart(b));
+  }
+  if(/^(how did (today|my day) go|how was (today|my day)|(?:give me |read me )?(?:an? |the |my )?(?:end of (?:the )?day|day ?end|daily|today'?s|day'?s) (?:recap|summary|wrap[- ]?up)|wrap up (?:the |my )?day|what did i do today|end of day)$/.test(t)) return say(rbvRecap());
+  const st = rbvStatementHandle(t); if(st) return say(st);
+  const ch = rbvChequeHandle(t, raw); if(ch) return say(ch);
+  const no = rbvNoteHandle(t, raw); if(no) return say(no);
+  const rp = /\b(every|each)\s+(week|month|year)\b|\b(weekly|monthly|yearly|annually)\b/.test(t) && /\d/.test(t) ? rbvRepeatHandle(raw) : null; if(rp) return say(rp);
+  const sm = /\d/.test(t) ? rbvSum(t) : null; if(sm) return say(sm);
+  const fd = rbvFind(t); if(fd) return say(fd);
+  const nx = rbvNavX(raw); if(nx) return say(nx);
+  return false;
+}
+function rbv4Reset(){ rbvSpotClear(); Object.assign(rbv, { dict: null, learn: null, rep: null, countQ: null, posQ: false, rc: null, reconOffer: null, close: null, lesson: null, found: null, foundL: null }); }
+
 /* ---------- on screen ---------- */
 function rbvWidget(){
   if(!rbvShown()) return '';
@@ -32621,7 +33385,7 @@ function rbvInner(){
       : rbv.remQ ? '⏰ Say a day — “Monday”, “tomorrow”, “15 January”.'
       : rbv.scan && rbv.scan.step === 'wait' ? '📷 Tap the button in the scanner to take or choose a photo.'
       : rbv.scan ? '📷 Say “yes” to draft it, or “amount …”, “date …”, “supplier …” to fix it.'
-      : rbv.msg ? '✉️ Say “open WhatsApp”, “open email” or “copy it”.'
+      : rbv.msg && rbv.gen <= (rbv.msgGen || 0) + 1 ? '✉️ Say “open WhatsApp”, “open email” or “copy it”.'
       : rbv.confirm ? '✅ Say “yes” to save, or “no” to keep editing.'
       : rbv.pick ? '👉 Say “the first one”, “the second one”, or the name.'
       : rbv.offerBrief ? '☀️ Say “yes” for your briefing, or ask anything.'
@@ -32638,7 +33402,7 @@ function rbvInner(){
   }
   const natNote = p.voice === 'natural' ? 'natural voice on this device' : 'voices installed on this device';
   return `${fab}<div class="rbv-bar${p.big ? ' rbv-big' : ''}" role="dialog" aria-label="Voice assistant">
-    <div class="rbv-h"><b>🎙️ Voice assistant</b><span class="rbv-sp"></span><button type="button" class="rbv-ib" data-rbv="settings" aria-label="Voice settings" title="Voice settings">⚙️</button><button type="button" class="rbv-ib" data-rbv="end" aria-label="Stop the voice assistant" title="Stop (Esc)">✕</button></div>
+    <div class="rbv-h"><b>🎙️ Voice assistant</b>${p.priv ? '<span class="rbv-priv" title="Private mode: amounts and names aren’t said out loud">🤫 Private</span>' : ''}<span class="rbv-sp"></span><button type="button" class="rbv-ib" data-rbv="settings" aria-label="Voice settings" title="Voice settings">⚙️</button><button type="button" class="rbv-ib" data-rbv="end" aria-label="Stop the voice assistant" title="Stop (Esc)">✕</button></div>
     ${body}
     <div class="rbv-foot">🔒 Answers are worked out on this device · ${abEsc(listenNote)} · ${natNote}</div></div>`;
 }
@@ -32655,7 +33419,7 @@ function rbvSettingsHtml(){
     ${radio('voice', 'natural', 'Natural voice (recommended)', 'About 90 MB for English, downloaded once, then runs in your browser.')}
     ${p.voice === 'natural' ? `<div class="rbv-model"><select data-rbv-pref="natVoice" aria-label="Natural voice">${Object.entries(RBV_VOICES).map(([k, v]) => `<option value="${k}"${p.natVoice === k ? ' selected' : ''}>${v[0]} — ${v[1]}</option>`).join('')}</select><button type="button" class="ab-btn" data-rbv="sample">▶ Play a sample</button>
       <div class="rbv-prog"><i data-rbv-prog="nat" style="width:${Math.round(rbvNat.progress * 100)}%"></i></div><div class="rbv-mstate" data-rbv-note="nat">${abEsc(rbvModelState(rbvNat))}</div></div>
-      <div class="rbv-model rbv-pip"><div class="rbv-mini">🌍 Natural voices for other languages — each runs on this device once downloaded. Hindi, Arabic and other languages use your device’s voices — there’s no natural voice we may use for them yet. Voices by the Piper project. Credits: French — SIWIS database, University of Edinburgh (CC-BY 4.0); Tamil, Malayalam, Kannada, Bengali — Google crowdsourced speech data (CC-BY-SA 4.0); Telugu — AI4Bharat IndicVoices-R (CC-BY 4.0); Urdu — Fasih voice (MIT).</div>${pipRows}</div>` : ''}
+      <div class="rbv-model rbv-pip"><div class="rbv-mini">🌍 Natural voices for other languages — each runs on this device once downloaded. Arabic and other languages use your device’s voices — there’s no natural voice we may use for them yet. Voices by the Piper project, and Hindi by the Kokoro project (Apache-2.0). Credits: French — SIWIS database, University of Edinburgh (CC-BY 4.0); Tamil, Malayalam, Kannada, Bengali — Google crowdsourced speech data (CC-BY-SA 4.0); Telugu — AI4Bharat IndicVoices-R (CC-BY 4.0); Urdu — Fasih voice (MIT).</div>${pipRows}<label class="rbv-opt${p.hiNat ? ' on' : ''}"><input type="checkbox" data-rbv-pref="hiNat"${p.hiNat ? ' checked' : ''}><span><b>हिन्दी — Hindi natural voice</b><em>Uses the natural English voice download above — nothing extra. Early quality: clear, but less smooth than English.</em></span></label></div>` : ''}
     <div class="rbv-gt">🎙️ Listening</div>
     ${radio('listen', 'browser', native ? 'Phone speech recognition' : 'Browser speech recognition', native ? 'Your phone’s speech service turns speech into text (on most phones, Google’s).' : 'Chrome and Edge send the audio to Google or Microsoft to turn it into text.')}
     ${radio('listen', 'device', 'Private listening', `About 150 MB, downloaded once. Nothing you say leaves this device.${gpu ? '' : ' Slower on this browser (no WebGPU).'}`)}
@@ -32667,7 +33431,9 @@ function rbvSettingsHtml(){
     <div class="rbv-gt">♿ Comfort</div>
     <label class="rbv-opt${p.big ? ' on' : ''}"><input type="checkbox" data-rbv-pref="big"${p.big ? ' checked' : ''}><span><b>Bigger text</b><em>Larger writing in this bar. Everything I say is shown here in full.</em></span></label>
     <label class="rbv-opt${p.sr ? ' on' : ''}"><input type="checkbox" data-rbv-pref="sr"${p.sr ? ' checked' : ''}><span><b>I use a screen reader</b><em>I stay quiet and your screen reader reads my replies; I listen again when it has had time to finish. Opening a screen moves the focus to its heading.</em></span></label>
+    <label class="rbv-opt${p.priv ? ' on' : ''}"><input type="checkbox" data-rbv-pref="priv"${p.priv ? ' checked' : ''}><span><b>🤫 Private mode</b><em>I don’t say amounts or customer and supplier names out loud — they stay on screen. Handy at a shop counter. Say “private mode” or “private mode off”.</em></span></label>
     ${rbvWordsHtml()}
+    ${rbvDlHtml()}
     <div class="rbv-row"><button type="button" class="ab-btn primary" data-rbv="settings-done">Done — start talking</button></div>
     <div class="rbv-mini">Tap the 🎙️ button to talk, or <b>hold</b> it and let go to send. Shortcut: <b>Ctrl+Shift+Space</b> to start or interrupt · <b>Esc</b> to stop. Models come from Hugging Face and the libraries from jsDelivr; your books are never sent.</div></div>`;
 }
@@ -32682,6 +33448,8 @@ function rbvAct(k){
   if(k === 'sample'){ rbvNatLoad().then(() => { if(rbv.on) rbvSay('Hi! I’m the voice assistant in The Reckoning Books. Ask me about your business, or tell me where to go.', 'en', 'idle'); }).catch(() => {}); return; }
   if(k.startsWith('piper:')){ rbvPiperLoad(k.slice(6)).catch(() => {}); return; }
   if(k.startsWith('forget:')){ const [, kind, key] = k.split(':'); const w = rbvWords(); if(w[kind]) delete w[kind][decodeURIComponent(key)]; rbvSaveWords(w); rbvPaint(); return; }
+  if(k === 'dl-scan'){ rbvDlScan(); return; }
+  if(k.startsWith('dl-rm:')){ rbvDlRemove(k.slice(6)); return; }
   if(k.startsWith('rem-del:')){ rbvSaveRems(rbvRems().filter(r => r.id !== k.slice(8))); rbvPaint(); try{ render(); }catch(e){} return; }
 }
 function rbvWordsHtml(){
@@ -32696,6 +33464,7 @@ function rbvWordsHtml(){
 function rbvPrefChange(k, v){
   rbvSetPref(k, k === 'speed' ? Number(v) : v);
   if(k === 'voice' && v === 'natural') rbvNatLoad().catch(() => {});
+  if(k === 'hiNat' && v) rbvNatLoad().catch(() => {});
   if(k === 'listen' && v === 'device') rbvWhLoad().catch(() => {});
   if(k === 'listen' || k === 'voice') rbv.note = '';
   rbvPaint();
@@ -53591,7 +54360,7 @@ function ledgerStatement(ledgerId){
   }
   const closing = shown.length ? shown[shown.length-1].running : bfVal;
   const rangeChip = (k,lab)=>`<button type="button" class="filter-chip ${ledgerStmtRange===k?'active':''}" data-stmt-range="${k}">${lab}</button>`;
-  return `
+  return (typeof rbvNotesHtml === 'function' ? rbvNotesHtml(ledgerId) : '') + `
     <div class="panel">
       <div class="panel-head">
         <div>
