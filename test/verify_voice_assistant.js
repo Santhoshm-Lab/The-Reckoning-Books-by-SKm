@@ -57,7 +57,7 @@ const FAKE = () => {
   await say('Open the balance sheet');
   await page.click('[data-rbv="consent-yes"]');
   ok(await waitSaid(1), 'Agreeing starts the assistant');
-  ok(/^Good afternoon Priya! Would you like your briefing\?$/.test((await spoken())[0]), 'The first time today it greets by name and time of day, and offers the briefing: ' + (await spoken())[0]);
+  ok(/^Good afternoon Priya!( I’m Reko\.)? Would you like your briefing\?$/.test((await spoken())[0]), 'The first time today it greets by name and time of day, and offers the briefing: ' + (await spoken())[0]);
   ok(await page.evaluate(() => localStorage.getItem('rb_ask_voice_ok') === '1'), 'The choice is remembered (same consent as Ask Your Books voice)');
 
   // ---------- opening screens ----------

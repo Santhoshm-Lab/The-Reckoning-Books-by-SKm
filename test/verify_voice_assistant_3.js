@@ -43,7 +43,7 @@ const FAKE = () => {
   const lid = name => page.evaluate(n => (state.ledgers.find(l => l.name === n) || {}).id, name);
 
   await page.click('#rbvFab');
-  ok(await waitSaid(0) && /^Hi Priya! What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting: ' + await lastSaid());
+  ok(await waitSaid(0) && /^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting: ' + await lastSaid());
 
   // ---------- several entries in one sentence ----------
   const v0 = await nV();
