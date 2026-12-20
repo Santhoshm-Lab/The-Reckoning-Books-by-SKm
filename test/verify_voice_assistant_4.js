@@ -40,7 +40,7 @@ const FAKE = () => {
   const home = () => page.evaluate(() => { view = 'dashboard'; vform = null; modal = null; render(); });
 
   await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0);
-  ok(/^Hi Priya! What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
+  ok(/^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
 
   // ---------- exact amounts in read-backs ----------
   let s = await talk('Paid 1250.75 for electricity by cash');

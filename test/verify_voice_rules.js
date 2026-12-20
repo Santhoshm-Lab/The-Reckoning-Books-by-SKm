@@ -49,7 +49,7 @@ const FAKE = () => {
   const plan = (said, ans) => page.evaluate(([s, a]) => { window.__aiPlan[s] = a; }, [said, ans]);
 
   await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0);
-  ok(/^Hi Priya! What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
+  ok(/^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
 
   ok(await page.evaluate(() => rbvBigLimit() === 10000), 'The big-amount limit defaults to 10,000 for dirhams');
 
