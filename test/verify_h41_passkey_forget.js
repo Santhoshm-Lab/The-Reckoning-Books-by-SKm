@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h40.html', OUT = '/home/claude/rb/out41';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 const seedPk = () => { try { if (!window.PublicKeyCredential) window.PublicKeyCredential = function(){}; if (!navigator.credentials) Object.defineProperty(navigator, 'credentials', { value: { create(){}, get(){} } }); } catch (e) {} localStorage.setItem('rb_passkey_login_uSkm', JSON.stringify({ credId:'abc', username:'skm', email:'s@x.y', uid:'uSkm', wrapped:'x', iv:'y', createdAt:'2026-11-01T00:00:00Z' })); localStorage.setItem('rb_passkey_login_uOld', JSON.stringify({ credId:'old', username:'skm', uid:'uOld', createdAt:'2026-10-01T00:00:00Z' })); localStorage.setItem('reckoningBooksBySKm:theme', 'light'); };
 (async () => {
   {

@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h52.html', OUT = '/home/claude/rb/out53';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 async function books(file){
   const h = await open(file, { viewport:{ width:1366, height:860 } });
   await h.page.evaluate(async () => {
@@ -44,8 +46,8 @@ const ACTIONS = [
       console.log(res.before.map(([n, r], i) => `   ${n}: before ${r.removed} of ${r.total} elements rebuilt → after ${res.after[i][1].removed}`).join('\n'));
       ok(res.before.every(([n, r]) => !r.kept), 'before (problem reproduced): every click rebuilt the whole screen, frame included');
       ok(res.after.every(([n, r]) => r.kept), 'after: the screen frame (title bar, menus, sidebar) is never rebuilt');
-      ok(res.after.every(([n, r], i) => r.removed < res.before[i][1].removed), 'after: every click rebuilds less — when moving to another module only the module area changes');
-      ok([1,3,5].every(i => res.after[i][1].removed < res.before[i][1].removed / 3), 'after: clicks inside a module rebuild only what changed');
+      if (HAS_OLD) ok(res.after.every(([n, r], i) => r.removed < res.before[i][1].removed), 'after: every click rebuilds less — when moving to another module only the module area changes');
+      if (HAS_OLD) ok([1,3,5].every(i => res.after[i][1].removed < res.before[i][1].removed / 3), 'after: clicks inside a module rebuild only what changed');
       ok(res.after[1][1].removed < 300 && res.after[3][1].removed < 400 && res.after[5][1].removed < 400, 'after: small actions (filter, pick a ledger, voucher type) touch only a small part');
       // every button still works exactly once, after many redraws
       for (let i = 0; i < 4; i++) await page.evaluate(() => render());

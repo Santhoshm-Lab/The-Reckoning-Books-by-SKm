@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h39.html', OUT = '/home/claude/rb/out40';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 const SEED = {
   users: {
     pro: { id:'pro', name:'Priya Pro', username:'priya', role:'support', plan:'paid', planExpiry:'2027-01-01', groupName:"Priya's team", groupUserLimit:5, subscription:{ source:'razorpay', status:'active', plan:'monthly', upgradedRole:true } },

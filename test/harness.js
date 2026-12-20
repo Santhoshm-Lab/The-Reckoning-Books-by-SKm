@@ -33,4 +33,15 @@ async function open(file, opts = {}) {
   try { await page.waitForFunction(() => typeof renderGateway === 'function' && typeof screen !== 'undefined' && screen !== 'loading', null, { timeout: 30000 }); } catch (e) { console.log('LOAD FAIL', errors.slice(0, 8), await page.evaluate(() => [typeof renderGateway, String(typeof screen === 'string' ? screen : 'obj')]).catch(x => x.message)); throw e; }
   return { browser, ctx, page, errors };
 }
-module.exports = { open };
+// "Before / after" tests compare the app with an old copy saved when a fix was made (index.hNN.html next to index.html).
+// That copy only exists where the fix was made. When it is missing, or is just the current app again (a runner that
+// links every name to one file), hasBefore() is false and those tests skip their "before" checks instead of failing.
+function hasBefore(before, after) {
+  try {
+    if (!before || !fs.existsSync(before)) return false;
+    const a = fs.realpathSync(before), b = after && fs.existsSync(after) ? fs.realpathSync(after) : '';
+    if (a === b) return false;
+    return !(b && fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b)));
+  } catch (e) { return false; }
+}
+module.exports = { open, hasBefore };

@@ -26975,6 +26975,7 @@ function abMetricOf(S){
   if(h.has('revenue')) return 'revenue';
   return null;
 }
+const AB_LY_CMP_RE = /^(?:and |but |now |ok so )?(?:compare(?:d)?(?: (?:it|that|this|them))?|vs\.?|versus|against|how does (?:it|that|this) compare)\s+(?:with |to |against )?(?:the )?(?:same (?:month|quarter|week|period|time|days) )?last year$|^(?:and |what about |how about )?(?:the )?same (?:month|quarter|week|period|time|days) last year$/; // "compare with last year", "same month last year"
 const AB_FOLLOW_RE = /^(and|also|what about|how about|same for|same but|now|then|ok so|okay so|but|for)\b/;
 // Merge a follow-up with the previous question's context.
 function abResolve(raw, ctx){
@@ -26986,14 +26987,14 @@ function abResolve(raw, ctx){
     const q = S.q, short = q.split(' ').length <= 7;
     const onlyModifiers = intent === 'unknown' || (S.by && !S.metric && !S.has.has('top') && !S.has.has('customer') && !S.has.has('supplier'));
     const fresh = /^(tell me|what (is|are|was|were|does|do|did)|how|who|which|give me|list|find|is|are|do|does|did|can|show me (the|all|my)|show (all|my|the latest|the largest))\b/.test(q);
-    const follow = AB_FOLLOW_RE.test(q) || (S.drill && !S.entity && !S.period) || (S.payMode && short && !S.entity && !fresh) || (intent === 'explain' && !S.metric && !S.period) || (intent === 'forecast' && !S.metric && /\b(it|that|this)\b/.test(q)) || (short && onlyModifiers && !fresh && (S.period || S.entity || S.chart || S.byMonth || S.by || S.n || S.wantsCmp || /^(why|how come|explain( that| it| this)?|break( it)? down|more|show more|details|as a chart|in a chart|chart it|graph it)\b/.test(q)));
+    const follow = AB_FOLLOW_RE.test(q) || (!!ctx.period && AB_LY_CMP_RE.test(q)) || (S.drill && !S.entity && !S.period) || (S.payMode && short && !S.entity && !fresh) || (intent === 'explain' && !S.metric && !S.period) || (intent === 'forecast' && !S.metric && /\b(it|that|this)\b/.test(q)) || (short && onlyModifiers && !fresh && (S.period || S.entity || S.chart || S.byMonth || S.by || S.n || S.wantsCmp || /^(why|how come|explain( that| it| this)?|break( it)? down|more|show more|details|as a chart|in a chart|chart it|graph it)\b/.test(q)));
     if(follow){
       S.followUp = true;
-      // "compare with last year" after a month / quarter / week: the same dates a year earlier, not the whole of last year
-      if(ctx.period && !['fy', 'fyfull'].includes(ctx.period.kind) && /^(?:and |but |now |ok so )?(?:compare(?:d)?(?: (?:it|that|this|them))?|vs\.?|versus|against|how does (?:it|that|this) compare)\s+(?:with |to |against )?(?:the )?(?:same (?:month|quarter|week|period|time|days) )?last year$|^(?:and |what about |how about )?(?:the )?same (?:month|quarter|week|period|time|days) last year$/.test(q)){
+      // "compare with last year": the same dates a year earlier (a month, quarter or week), or the year before (a year) — not the whole of last year on its own
+      if(ctx.period && ctx.period.kind !== 'all' && AB_LY_CMP_RE.test(q)){
         const back = d => { const x = `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`; return x.slice(5) === '02-29' ? x.slice(0, 5) + '02-28' : x; };
         const P0 = ctx.period, f = back(P0.from), t = P0.to === abMEnd(P0.to) ? abMEnd(back(P0.to)) : back(P0.to);
-        S.period = P0; S.cmp = { from: f, to: t, label: P0.kind === 'month' && P0.from.slice(8) === '01' && P0.to === abMEnd(P0.from) ? abMonLab(f) : abRangeLab(f, t) }; S.wantsCmp = true;
+        S.period = P0; S.cmp = ['fy', 'fyfull'].includes(P0.kind) ? abCmpFor(P0) : { from: f, to: t, label: P0.kind === 'month' && P0.from.slice(8) === '01' && P0.to === abMEnd(P0.from) ? abMonLab(f) : abRangeLab(f, t) }; S.wantsCmp = true;
         if(!S.metric) S.metric = ctx.metric; intent = ['metric', 'explain', 'top', 'party'].includes(ctx.intent) ? ctx.intent : 'metric';
       }
       if(!S.period && ctx.period && /\b(month|quarter|year|week|period|one) before\b|\bbefore that\b|\bprevious one\b|\bprior (month|quarter|period)\b/.test(q)){

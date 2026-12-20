@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h30.html', OUT = '/home/claude/rb/out31';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 const GOOD = 'Kite-Ledger-2047!';
 async function boot(file, opts) {
   const h = await open(file, opts);
@@ -32,7 +34,7 @@ const err = async page => (await page.$('.auth-error')) ? (await page.textConten
     await browser.close();
   }
   const { browser, page, errors } = await boot(AFTER);
-  { const rx = /const RECOMMENDED_FIRESTORE_RULES = `[\s\S]*?`;/; ok(fs.readFileSync('/home/claude/rb/index.h48.html','utf8').match(rx)[0]  /* h49 changed the rules on purpose — verify_h49 checks those edits */.replace(/    \/\/ Sign-up step-1 details[\s\S]*?match \/signupDrafts\/\{token\} \{[\s\S]*?\n    \}\n/, '') === fs.readFileSync(BEFORE,'utf8').match(rx)[0], 'Firestore rules unchanged (apart from the h37 signupDrafts block)'); }
+  if (HAS_OLD) { const rx = /const RECOMMENDED_FIRESTORE_RULES = `[\s\S]*?`;/; ok(fs.readFileSync('/home/claude/rb/index.h48.html','utf8').match(rx)[0]  /* h49 changed the rules on purpose — verify_h49 checks those edits */.replace(/    \/\/ Sign-up step-1 details[\s\S]*?match \/signupDrafts\/\{token\} \{[\s\S]*?\n    \}\n/, '') === fs.readFileSync(BEFORE,'utf8').match(rx)[0], 'Firestore rules unchanged (apart from the h37 signupDrafts block)'); }
 
   // ---------- new Google sign-up ----------
   await googleStep(page); await page.waitForTimeout(300);
