@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.before.html', OUT = '/home/claude/rb/out';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 const SEED = {
   users: {
     u1: { id:'u1', name:'Ravi Kumar', username:'ravi', email:'ravi@example.com', mobile:'+919000000001', role:'user', plan:'free', groupOwnerId:'sup9' },
@@ -32,7 +34,7 @@ const tickets = page => page.evaluate(() => Object.values(__fsStore.supportTicke
 
 (async () => {
   // ---------- before (h28, automatic only) ----------
-  {
+  if (HAS_OLD) {
     const { browser, page } = await boot(BEFORE);
     await asUser(page, 'u1'); await page.evaluate(() => openSubscribe('GST')); await settle(page);
     await page.click('#subPayBtn'); await page.waitForTimeout(600);
@@ -46,7 +48,7 @@ const tickets = page => page.evaluate(() => Object.values(__fsStore.supportTicke
   const { browser, page, errors } = await boot(AFTER);
   ok(await page.evaluate(() => subReadConfig({}).mode === 'manual'), 'manual approval is the default mode');
   ok(await page.evaluate(() => subReadConfig({ payLinks:{ monthly:'javascript:alert(1)', yearly:'http://x.y/z' } }).payLinks.monthly === '' && subReadConfig({ payLinks:{ yearly:'http://x.y/z' } }).payLinks.yearly === ''), 'only https:// payment links are accepted');
-  { const rx = /const RECOMMENDED_FIRESTORE_RULES = `[\s\S]*?`;/; ok(fs.readFileSync('/home/claude/rb/index.h48.html','utf8').match(rx)[0]  /* h49 changed the rules on purpose (security review) — verify_h49 checks those edits */.replace(/    \/\/ Sign-up step-1 details[\s\S]*?match \/signupDrafts\/\{token\} \{[\s\S]*?\n    \}\n/, '') === fs.readFileSync(BEFORE,'utf8').match(rx)[0], 'Firestore rules text unchanged (apart from the h37 signupDrafts block)'); }
+  if (HAS_OLD) { const rx = /const RECOMMENDED_FIRESTORE_RULES = `[\s\S]*?`;/; ok(fs.readFileSync('/home/claude/rb/index.h48.html','utf8').match(rx)[0]  /* h49 changed the rules on purpose (security review) — verify_h49 checks those edits */.replace(/    \/\/ Sign-up step-1 details[\s\S]*?match \/signupDrafts\/\{token\} \{[\s\S]*?\n    \}\n/, '') === fs.readFileSync(BEFORE,'utf8').match(rx)[0], 'Firestore rules text unchanged (apart from the h37 signupDrafts block)'); }
 
   // user: Pro window
   await asUser(page, 'u1'); await page.evaluate(() => openSubscribe('GST')); await settle(page);

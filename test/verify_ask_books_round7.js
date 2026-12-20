@@ -216,6 +216,15 @@ async function enter(page, id){
   const drop = await page.evaluate(async () => { const panel = document.getElementById('qaPanel'), dt = new DataTransfer(); dt.items.add(new File(['Date,Description,Debit,Credit\n2026-11-30,FEE,10.00,\n'], 'stmt.csv', { type: 'text/csv' })); panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); await new Promise(r => setTimeout(r, 800)); const m = qaMessages[qaMessages.length - 1]; return m && m.ans ? m.ans.title : ''; });
   ok(/Bank reconciliation|couldn’t read that statement/.test(drop) && /📎 stmt\.csv/.test(await page.evaluate(() => qaMessages[0] && qaMessages[0].content)), `Dropping a CSV on the panel reads it as a bank statement (${drop})`);
 
+  // follow-up: "compare with last year" compares like for like
+  await enter(page, ids.uae);
+  const ly = await page.evaluate(() => [['Sales this year', 'compare with last year'], ['Profit this year', 'how does it compare with last year'], ['What were my sales in November?', 'compare with last year'], ['Expenses in November', 'same month last year']]
+    .map(([q1, q2]) => { const a1 = abAnswer(q1, null); return abAnswer(q2, a1.ctx).text; }));
+  ok(/^Revenue for \*\*FY 2026 to date\*\*.* on same period last year/.test(ly[0]), 'After “sales this year”, “compare with last year” compares this year to date with the same days last year: ' + ly[0].slice(0, 120));
+  ok(/^Profit for \*\*FY 2026 to date\*\*.* on same period last year/.test(ly[1]), '“How does it compare with last year” is understood as a follow-up: ' + ly[1].slice(0, 120));
+  ok(/^Revenue for \*\*November 2026\*\*.* on November 2025/.test(ly[2]), 'After a month, it compares the same month last year: ' + ly[2].slice(0, 120));
+  ok(/^Expenses for \*\*November 2026\*\*.* on November 2025/.test(ly[3]), '“Same month last year” after a month: ' + ly[3].slice(0, 120));
+
   ok(clean(errors).length === 0, 'No page errors ' + clean(errors).slice(0, 3).join(' | '));
   const total = INDIA.length + UAE.length + US.length;
   await browser.close();

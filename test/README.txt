@@ -5,3 +5,6 @@ Reckoning Books — test files (h98)
 4. Run all:        for t in test/verify_*.js test/smoke_admin_tabs.js test/probe.js; do node $t || echo "FAIL $t"; done
 The tests use test/mock-firebase.js in place of Firebase — nothing touches the live database.
 harness.js turns storage compression and the country-language switch off unless a test asks (opts.rbz, opts.coLang).
+"Before / after" tests (h29–h60) also compare with an old copy of the app (index.hNN.html next to index.html) saved
+when that fix was made. Without that copy — or when it is the current app again — they skip the "before" checks and
+say so, instead of failing (harness.js hasBefore()).

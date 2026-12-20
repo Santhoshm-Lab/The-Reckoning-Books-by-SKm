@@ -2,7 +2,9 @@
 const { open } = require('./harness'); const fs = require('fs');
 const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h45.html', OUT = '/home/claude/rb/out46';
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 function seed(){
   const now = Date.now(), iso = m => new Date(now - m*60000).toISOString();
   return {

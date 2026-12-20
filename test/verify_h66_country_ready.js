@@ -5,6 +5,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
 const INDIA_RX = /₹|\bGSTIN\b|CGST|SGST|IGST|Rupee|Paise|\d+(\.\d+)? L\b|\d+(\.\d+)? Cr\b|\bHSN\b/;
 (async () => {
   const { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  await page.clock.setFixedTime(new Date('2026-12-18T10:00:00Z')); // the demo books pay November's VAT from the 20th, so keep the date before it
   page.on('dialog', d => d.accept().catch(()=>{}));
   await page.evaluate(async () => {
     __fsStore.users = { a1:{ id:'a1', name:'Administrator', username:'admin', role:'admin', plan:'paid', planExpiry:'2027-12-01' } }; currentUser = { ...__fsStore.users.a1, isAdmin:true };

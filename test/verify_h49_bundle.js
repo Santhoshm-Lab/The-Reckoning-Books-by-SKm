@@ -5,7 +5,9 @@ const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h48.
 const V = path.join(__dirname, 'vendor');
 const REAL = [[/xlsx\/0\.18\.5\/xlsx\.full\.min\.js/, V+'/xlsx.full.min.js'], [/jspdf\/2\.5\.1\/jspdf\.umd\.min\.js/, V+'/jspdf.umd.min.js'], [/html2canvas\/1\.4\.1\/html2canvas\.min\.js/, V+'/html2canvas.min.js']];
 fs.mkdirSync(OUT, { recursive: true });
-let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
+const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
+let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
+if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');
 const section = (t) => console.log('— ' + t);
 const today = new Date(); const iso = (d) => d.toISOString().slice(0,10); const daysAgo = (n) => iso(new Date(Date.now() - n*86400000));
 const LEDGERS = [
