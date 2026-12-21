@@ -16738,7 +16738,10 @@ function markSyncError(){
 async function saveCompanyMeta(company){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
   markSyncSaving();
-  try{ await db.collection('companies').doc(company.id).set(company, {merge:true}); markSyncSaved(); return true; }
+  // The open company's record also carries the books as they were when it was opened. They are saved by their own
+  // functions, so leave them out here: writing them back would undo every entry made since.
+  const data = currentCompany && company.id===currentCompany.id ? Object.fromEntries(Object.entries(company).filter(([k]) => !BOOK_FIELDS.has(k))) : company;
+  try{ await db.collection('companies').doc(company.id).set(data, {merge:true}); markSyncSaved(); return true; }
   catch(e){ console.error('saveCompanyMeta failed:', e); toast('Could not save company — ' + (e && (e.code || e.message) || 'unknown error')); markSyncError(); return false; }
 }
 /* Deletes a company and all of its stored books (ledgers, vouchers, items, stock adjustments —
@@ -17688,16 +17691,18 @@ async function refreshCurrentSession(btnId){
     } else renderGateway();
   }
 }
-async function loadState(){
+// `saved` (optional): the company record when the caller already has it (restore), so it isn't read again.
+async function loadState(saved){
   const cid = currentCompany.id;
+  archivedFYCache = {}; // kept by year only, so never carry it over to another company
   reconFilter='all'; reconQuery=''; reconLimit=RECON_PAGE;
   fcFlowFilter='all'; fcBucketFilter=0; eclQuery=''; eclFilter='all'; eclLimit=ECL_PAGE; auditTrailFilter='all'; auditTrailQuery=''; auditTrailFrom=''; auditTrailTo=''; moduleTourIdx=0; spendSubTab='claims'; spendFilter='all'; spendForm=null; gst2b=null; gst2bFilter='all'; gstFilingPeriodKey=null; gstFilingFreqLocal=null; gstFilingSettingsDraft=null; groupUserFilter='all'; groupUserLimit=GROUP_PAGE; groupCompanySearch=''; groupCompanyFilter='all'; groupCompanyLimit=GROUP_PAGE; groupAuditLimit=50;
   ordersFilter='all'; ordersLimit=ORDERS_PAGE; assetFilter='all'; assetQuery=''; calAgendaQuery=''; calAgendaSeverity='all';
   reconcileLedgerId = null; // reset so the Reconcile tab re-picks a bank ledger belonging to this company
   reconcileDraft = { date: new Date().toISOString().slice(0,10), balance: '' }; reconStmtResult = null; abStatus = ''; isPeriod = 'fy'; isCompare = 'ly'; isCC = 'all'; isMonth = null; isDrill = null; isPresentIdx = null; isCache = null; isCustom = null; isHead = null; isAsk = null; isDrill = null; isMemoStore = { key:null, map:new Map() };
   try{
-    const doc = await db.collection('companies').doc(cid).get();
-    const data = doc.exists ? doc.data() : {};
+    const doc = saved ? null : await db.collection('companies').doc(cid).get();
+    const data = saved || (doc.exists ? doc.data() : {});
     state.ledgers = Array.isArray(data.ledgers) && data.ledgers.length ? data.ledgers : rbDefaultLedgersForCompany();
     state.vouchers = Array.isArray(data.vouchers) ? data.vouchers : [];
     state.items = Array.isArray(data.items) ? data.items : [];
@@ -17750,6 +17755,7 @@ async function loadState(){
     state.docVaultIter = data.docVaultIter || null;
     state.docVaultCheck = data.docVaultCheck || null;
     state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
+    state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : [];
   }catch(e){
     console.error(e);
     state.ledgers = DEFAULT_LEDGERS.slice();
@@ -17795,6 +17801,7 @@ async function loadState(){
     state.docVaultIter = null;
     state.docVaultCheck = null;
     state.automationLog = [];
+    state.voucherAuditLog = [];
     toast('Could not load company data');
   }
   // Safety net: if this is the shared demo company but its sample vouchers are missing (e.g. an
@@ -18640,7 +18647,7 @@ function ocrScanModal(){
 function b64FromBuf(buf){
   const bytes = new Uint8Array(buf);
   let bin = '';
-  for(let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
+  for(let i=0;i<bytes.length;i+=32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i+32768)); // in blocks: a backup can be many MB
   return btoa(bin);
 }
 function bufFromB64(b64){
@@ -19794,56 +19801,48 @@ function partyAgeingSummary(ledgerId, asOfDate){
 }
 
 /* ---------------- full data backup / restore ---------------- */
+// Every field of a company's books, in one place. Backup, restore and saveCompanyMeta() all use this list, so
+// a new module only has to be added here (test/verify_backup_restore_complete.js fails if one is missing).
+const BOOK_LISTS = ['ledgers','vouchers','items','stockAdjustments','warehouses','stockTransfers','cycleCounts','landedCostAllocations',
+  'customerPriceOverrides','bankClears','reconciliations','recurringTemplates','fixedAssets','costCenters','costCategories','costCenterClasses',
+  'currencies','budgets','bankRules','scenarios','employees','salaryVouchers','employeeLoans','fnfSettlements','quotations','salesOrders',
+  'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog'];
+const BOOK_MAPS = ['spendControl','secretarial','gstCompliance','einvoiceRegister','einvHub','uaeTax','uaeCorp','afTax','afCorp','usTax','usCorp',
+  'gbTax','gbCorp','inTax','aiBook','vEntry','modx'];
+const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCheck'];
+const BOOK_FIELDS = new Set([...BOOK_LISTS, ...BOOK_MAPS, ...BOOK_VAULT]);
+// Who owns the company, who may open it, its passwords and its status are never written to a backup file or changed by a restore.
+const BACKUP_NEVER = new Set(['id','name','ownerId','groupId','createdAt','teamMembers','teamMemberIds','memberPermissions','payrollOverrideHash',
+  'payrollOverridePassword','frozen','frozenAt','sharedDemo','demoVersion','__proto__','constructor','prototype']);
+const isBackupSetting = k => !BACKUP_NEVER.has(k) && !BOOK_FIELDS.has(k) && k!=='zgc' && !/^zs?_/.test(k) && !/[.~*\/\[\]]/.test(k);
 function buildCompanyBackup(){
-  return {
-    _backupFormat: 'reckoning-books-v1',
-    _exportedAt: new Date().toISOString(),
-    companyName: currentCompany.name,
-    ledgers: state.ledgers,
-    vouchers: state.vouchers,
-    items: state.items,
-    stockAdjustments: state.stockAdjustments,
-    warehouses: state.warehouses,
-    stockTransfers: state.stockTransfers,
-    cycleCounts: state.cycleCounts,
-    landedCostAllocations: state.landedCostAllocations,
-    customerPriceOverrides: state.customerPriceOverrides,
-    bankClears: state.bankClears,
-    reconciliations: state.reconciliations,
-    recurringTemplates: state.recurringTemplates,
-    fixedAssets: state.fixedAssets,
-    costCenters: state.costCenters,
-    costCategories: state.costCategories,
-    costCenterClasses: state.costCenterClasses,
-    currencies: state.currencies,
-    budgets: state.budgets,
-    bankRules: state.bankRules,
-    scenarios: state.scenarios,
-    employees: state.employees,
-    salaryVouchers: state.salaryVouchers,
-    employeeLoans: state.employeeLoans,
-    fnfSettlements: state.fnfSettlements,
-    quotations: state.quotations,
-    salesOrders: state.salesOrders,
-    purchaseOrders: state.purchaseOrders,
-    deliveryChallans: state.deliveryChallans,
-    taxDeductions: state.taxDeductions,
-    spendControl: state.spendControl,
-    secretarial: state.secretarial,
-    gstCompliance: state.gstCompliance,
-    einvoiceRegister: state.einvoiceRegister,
-    einvHub: state.einvHub,
-    usTax: state.usTax,
-    usCorp: state.usCorp,
-    gbTax: state.gbTax,
-    gbCorp: state.gbCorp,
-    inTax: state.inTax,
-    docVaultSalt: state.docVaultSalt,
-    docVaultVerifier: state.docVaultVerifier,
-    docVaultIter: state.docVaultIter,
-    docVaultCheck: state.docVaultCheck,
-    automationLog: state.automationLog,
-  };
+  const out = { _backupFormat: 'reckoning-books-v1', _backupVersion: 2, _exportedAt: new Date().toISOString(), companyName: currentCompany.name };
+  for(const k of BOOK_FIELDS) out[k] = state[k]===undefined ? null : state[k];
+  out.companySettings = { country: currentCompany.country || 'India' }; // no country stored means India
+  Object.keys(currentCompany).filter(isBackupSetting).forEach(k => { if(currentCompany[k]!==undefined) out.companySettings[k] = currentCompany[k]; });
+  return out;
+}
+// The complete backup: the books above, plus archived financial years and voucher attachments, which are stored
+// outside the company record. Throws if an archived year can't be read, rather than making a file with a gap in it.
+async function buildFullCompanyBackup(opts){
+  const cid = currentCompany.id, ref = db.collection('companies').doc(cid);
+  const out = JSON.parse(JSON.stringify(buildCompanyBackup())); // a fixed copy: nothing typed while the rest loads can get into it
+  out.archives = [];
+  for(const fy of (currentCompany.archivedFYs||[]).map(a => a.fy||a)){
+    let d = null;
+    try{ d = await ref.collection('archives').doc(fy).get(); }catch(e){ console.error(e); }
+    if(!d || !d.exists) throw new Error(`Archived year ${fy} could not be read, so no backup was made. Check your connection and try again.`);
+    out.archives.push(d.data());
+  }
+  if(!opts || opts.attachments!==false){
+    try{
+      const snap = await ref.collection('attachments').get(), rows = [];
+      snap.forEach(d => rows.push({ ...d.data(), id: d.id }));
+      out.attachments = rows;
+    }catch(e){ console.error(e); out.attachmentsMissing = true; }
+  }
+  if(!currentCompany || currentCompany.id!==cid) throw new Error('The company was closed before its backup was ready.');
+  return out;
 }
 // Generic "save this object as a downloaded .json file" helper, used by the e-Invoice/e-Way Bill
 // JSON generators below (and reusable anywhere else a JSON download is needed).
@@ -20037,74 +20036,104 @@ function downloadCSV(headerRow, dataRows, filename){
   document.body.removeChild(a);
   setTimeout(()=>URL.revokeObjectURL(url), 4000);
 }
-function downloadCompanyBackup(){
-  const data = buildCompanyBackup();
-  const json = JSON.stringify(data, null, 2);
-  const blob = new Blob([json], {type:'application/json'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  const safeName = (currentCompany.name||'company').replace(/[^a-z0-9]+/gi,'_');
-  a.href = url;
-  a.download = `${safeName}_Backup_${new Date().toISOString().slice(0,10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(()=>URL.revokeObjectURL(url), 4000);
-  toast('Backup downloaded');
+const backupWantsAttachments = () => { const el = document.getElementById('backupAttachChk'); return !el || el.checked; };
+const BACKUP_NO_ATTACH_MSG = 'Backup downloaded, but the voucher attachments could not be read and are not in the file. Try again when your connection is better.';
+async function downloadCompanyBackup(){
+  const btn = document.getElementById('downloadBackupBtn'), label = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'Preparing…'; }
+  try{
+    const name = currentCompany.name, data = await buildFullCompanyBackup({ attachments: backupWantsAttachments() });
+    const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(name||'company').replace(/[^a-z0-9]+/gi,'_')}_Backup_${new Date().toISOString().slice(0,10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+    if(data.attachmentsMissing) toast(BACKUP_NO_ATTACH_MSG, {type:'error'}); else toast('Backup downloaded');
+    return true;
+  }catch(e){ console.error(e); toast(backupErrorText(e), {type:'error'}); return false; }
+  finally{ if(btn){ btn.disabled = false; btn.textContent = label; } }
 }
-async function restoreCompanyBackup(data){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  state.ledgers = Array.isArray(data.ledgers) ? data.ledgers : [];
-  state.vouchers = Array.isArray(data.vouchers) ? data.vouchers : [];
-  state.items = Array.isArray(data.items) ? data.items : [];
-  state.stockAdjustments = Array.isArray(data.stockAdjustments) ? data.stockAdjustments : [];
-  state.warehouses = Array.isArray(data.warehouses) && data.warehouses.length ? data.warehouses : DEFAULT_WAREHOUSES.slice();
-  state.stockTransfers = Array.isArray(data.stockTransfers) ? data.stockTransfers : [];
-  state.cycleCounts = Array.isArray(data.cycleCounts) ? data.cycleCounts : [];
-  state.landedCostAllocations = Array.isArray(data.landedCostAllocations) ? data.landedCostAllocations : [];
-  state.customerPriceOverrides = Array.isArray(data.customerPriceOverrides) ? data.customerPriceOverrides : [];
-  state.bankClears = Array.isArray(data.bankClears) ? data.bankClears : [];
-  state.reconciliations = Array.isArray(data.reconciliations) ? data.reconciliations : [];
-  state.recurringTemplates = Array.isArray(data.recurringTemplates) ? data.recurringTemplates : [];
-  state.fixedAssets = Array.isArray(data.fixedAssets) ? data.fixedAssets : [];
-  state.costCenters = Array.isArray(data.costCenters) ? data.costCenters : [];
-  state.costCategories = Array.isArray(data.costCategories) ? data.costCategories : [];
-  state.costCenterClasses = Array.isArray(data.costCenterClasses) ? data.costCenterClasses : [];
-  state.currencies = Array.isArray(data.currencies) && data.currencies.length ? data.currencies : DEFAULT_CURRENCIES.slice();
-  state.budgets = Array.isArray(data.budgets) ? data.budgets : [];
-  state.bankRules = Array.isArray(data.bankRules) ? data.bankRules : [];
-  state.scenarios = Array.isArray(data.scenarios) ? data.scenarios : [];
-  state.employees = Array.isArray(data.employees) ? data.employees : [];
-  state.salaryVouchers = Array.isArray(data.salaryVouchers) ? data.salaryVouchers : [];
-  state.employeeLoans = Array.isArray(data.employeeLoans) ? data.employeeLoans : [];
-  state.fnfSettlements = Array.isArray(data.fnfSettlements) ? data.fnfSettlements : [];
-  state.quotations = Array.isArray(data.quotations) ? data.quotations : [];
-  state.salesOrders = Array.isArray(data.salesOrders) ? data.salesOrders : [];
-  state.purchaseOrders = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
-  state.deliveryChallans = Array.isArray(data.deliveryChallans) ? data.deliveryChallans : [];
-  state.taxDeductions = Array.isArray(data.taxDeductions) ? data.taxDeductions : [];
-  state.spendControl = (data.spendControl && typeof data.spendControl==='object') ? data.spendControl : { claims:[], requisitions:[], pettyCash:{ ledgerId:'', imprest:0 } };
-  state.secretarial = rocNormalize(data.secretarial);
-  state.gstCompliance = gstccNorm(data.gstCompliance);
-  state.einvoiceRegister = (data.einvoiceRegister && typeof data.einvoiceRegister==='object') ? data.einvoiceRegister : {};
-  state.einvHub = (data.einvHub && typeof data.einvHub==='object') ? data.einvHub : {};
-  state.usTax = (data.usTax && typeof data.usTax==='object') ? data.usTax : {}; state.usCorp = (data.usCorp && typeof data.usCorp==='object') ? data.usCorp : {};
-  state.gbTax = (data.gbTax && typeof data.gbTax==='object') ? data.gbTax : {}; state.gbCorp = (data.gbCorp && typeof data.gbCorp==='object') ? data.gbCorp : {};
-  state.inTax = (data.inTax && typeof data.inTax==='object') ? data.inTax : {};
-  state.docVaultSalt = data.docVaultSalt || null;
-  state.docVaultVerifier = data.docVaultVerifier || null;
-  state.docVaultIter = data.docVaultIter || null;
-  state.docVaultCheck = data.docVaultCheck || null;
-  state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
-  await Promise.all([
-    saveLedgers(), saveVouchers(), saveItems(), saveStockAdjustments(),
-    saveWarehouses(), saveStockTransfers(), saveCycleCounts(),
-    saveLandedCostAllocations(), saveCustomerPriceOverrides(),
-    saveBankClears(), saveReconciliations(), saveRecurringTemplates(), saveFixedAssets(),
-    saveCostCenters(), saveCostCategories(), saveCostCenterClasses(), saveCurrencies(), saveBudgets(), saveBankRules(), saveScenarios(), saveEmployees(), saveSalaryVouchers(), saveEmployeeLoans(), saveFnfSettlements(),
-    saveQuotations(), saveSalesOrders(), savePurchaseOrders(), saveDeliveryChallans(),
-    saveTaxDeductions(), saveDocVault(), saveAutomationLog(),
-  ]);
+function backupErrorText(e){
+  if(e instanceof RangeError) return 'This backup is too large for one file. Untick the voucher attachments and try again.';
+  return (e && e.message) || 'The backup could not be made.';
+}
+// What a backup file holds for one field, or undefined when the file has nothing usable for it (an older file made
+// before that module was backed up). Undefined fields are left as they are in the company -- never blanked.
+function backupFieldValue(data, k){
+  const has = Object.prototype.hasOwnProperty.call(data, k), v = has ? data[k] : undefined;
+  if(BOOK_LISTS.includes(k)) return Array.isArray(v) ? v : undefined;
+  if(BOOK_MAPS.includes(k)) return v && typeof v==='object' && !Array.isArray(v) ? v : undefined;
+  return Object.prototype.hasOwnProperty.call(data, 'docVaultSalt') ? (v || null) : undefined; // the vault's four values belong together
+}
+// The edit history is evidence, so a restore never removes what this company has recorded. The file's older
+// entries are put back only where they join on to the current ones; an empty history takes the file's.
+function restoredAuditLog(current, file){
+  if(!Array.isArray(file) || !file.length) return current;
+  if(!current.length) return file;
+  const at = file.findIndex(e => e && e.id===current[current.length-1].id);
+  return at < 0 ? current : current.concat(file.slice(at+1)).slice(0, 1000);
+}
+function restoredSettings(file, current){
+  const out = {};
+  if(!file || typeof file!=='object' || Array.isArray(file)) return out;
+  Object.keys(file).filter(isBackupSetting).forEach(k => { if(file[k]!==undefined) out[k] = file[k]; });
+  // A restore can never loosen a control: the later lock date stays, closed years stay closed, and
+  // maker-checker approval that is on now stays as it is.
+  if('lockDate' in out && String(current.lockDate||'') > String(out.lockDate||'')) out.lockDate = current.lockDate;
+  if('closedFYs' in out) out.closedFYs = Array.from(new Set([...(Array.isArray(out.closedFYs) ? out.closedFYs : []), ...(current.closedFYs||[])]));
+  if('bookClose' in out && current.bookClose && String(current.bookClose.lockedThrough||'') > String((out.bookClose||{}).lockedThrough||'')) out.bookClose = current.bookClose;
+  if('approvalSettings' in out && current.approvalSettings && current.approvalSettings.enabled) out.approvalSettings = current.approvalSettings;
+  return out;
+}
+// Puts a backup back. The books and settings are saved in ONE write, so either all of them change or none do.
+// Returns { ok, error, attachments, attachmentsFailed }.
+async function restoreCompanyBackup(raw){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return { ok:false, error:readOnlyToastMessage() }; }
+  const data = JSON.parse(JSON.stringify(raw)), cid = currentCompany.id, ref = db.collection('companies').doc(cid);
+  const before = { ledgers: state.ledgers.length, vouchers: state.vouchers.length };
+  const write = {};
+  for(const k of BOOK_FIELDS){ const v = backupFieldValue(data, k); if(v!==undefined) write[k] = v; }
+  await auditSealQueue; // let an edit that is still being sealed reach the history first
+  write.voucherAuditLog = restoredAuditLog(state.voucherAuditLog||[], data.voucherAuditLog);
+  Object.assign(write, restoredSettings(data.companySettings, currentCompany));
+  const archives = (Array.isArray(data.archives) ? data.archives : []).filter(a => a && typeof a.fy==='string' && a.fy && !a.fy.includes('/'));
+  if(Array.isArray(write.archivedFYs)){
+    // list a year as archived only if its archive is in the file
+    const have = new Set(archives.map(a => a.fy));
+    write.archivedFYs = write.archivedFYs.filter(a => a && have.has(a.fy||a));
+  }
+  markSyncSaving();
+  try{
+    for(const a of archives) await ref.collection('archives').doc(a.fy).set(a);
+    await ref.update(write); // update(), not a merge: a merge would leave old entries behind inside the settings-style fields
+    markSyncSaved();
+  }catch(e){
+    console.error('Restore failed:', e); markSyncError();
+    return { ok:false, error:'The backup could not be saved, so your current books have not been changed. Check your connection and try again.' };
+  }
+  // Reopen the books from exactly what was saved.
+  const now = { ...currentCompany };
+  for(const k of BOOK_FIELDS) now[k] = k in write ? write[k] : state[k];
+  Object.assign(now, write);
+  currentCompany = now;
+  const ix = companies.findIndex(c => c.id===cid); if(ix > -1) companies[ix] = now;
+  attachmentsCache = {}; activeFY = null; U95REV++;
+  await loadState(JSON.parse(JSON.stringify(now)));
+  // Attachments are separate records, saved a few at a time.
+  const files = (Array.isArray(data.attachments) ? data.attachments : []).filter(a => a && typeof a.id==='string' && a.id && !a.id.includes('/'));
+  let failed = 0, next = 0;
+  await Promise.all(Array.from({ length: Math.min(5, files.length) }, async () => {
+    while(next < files.length){ const { id, ...rest } = files[next++]; try{ await ref.collection('attachments').doc(id).set(rest); }catch(e){ console.error(e); failed++; } }
+  }));
+  const note = `Restored from the backup ${data._exportedAt ? 'of ' + String(data._exportedAt).slice(0,10) : 'file'}: ${before.vouchers} vouchers replaced by ${state.vouchers.length}`;
+  logVoucherAudit('restore', null, null, { type:'Backup restore', date:new Date().toISOString().slice(0,10), narration:note, total:0, entries:[] });
+  await auditSealQueue;
+  logAudit('restoreBackup', `${note} — ${currentCompany.name}`, null, null);
+  return { ok:true, attachments: files.length - failed, attachmentsFailed: failed };
 }
 
 /* ---------------- balance computation ---------------- */
@@ -38001,8 +38030,9 @@ function backupModal(){
         <div class="panel-head"><h2>Backup &amp; Restore</h2></div>
         <div class="panel-body">
           <p class="muted" style="font-size:12.5px;line-height:1.7;">
-            Download a complete copy of <strong style="color:var(--ink);">${escapeHtml(currentCompany.name)}</strong>'s data — every ledger, voucher, item, bank reconciliation, recurring template and fixed asset — as a single file that stays on your own device, independent of this app.
+            Download a complete copy of <strong style="color:var(--ink);">${escapeHtml(currentCompany.name)}</strong>'s data — ledgers, vouchers, stock, payroll, tax records, company settings, edit history and archived years — as a single file that stays on your own device, independent of this app.
           </p>
+          <label style="display:flex;gap:8px;align-items:center;font-size:12.5px;font-weight:500;text-transform:none;letter-spacing:normal;margin:8px 0 10px;"><input type="checkbox" id="backupAttachChk" checked style="width:auto;margin:0;"> Include bills and documents attached to vouchers and employees (larger file)</label>
           <button class="btn" id="downloadBackupBtn" type="button" style="margin-top:6px;">⬇ Download Backup (.json)</button>
           ${abPanelHtml()}
 
@@ -38022,7 +38052,7 @@ function backupModal(){
             <div id="restoreEncRow" style="display:none;gap:8px;margin-top:8px;"><input type="password" id="restoreEncPass" placeholder="Backup passphrase" autocomplete="off" style="flex:1;"><button class="btn small" id="restoreEncUnlockBtn" type="button">Unlock</button></div>
             <p id="restorePreview" class="muted" style="font-size:12px;margin-top:8px;min-height:16px;"></p>
             <button class="btn" id="restoreConfirmBtn" type="button" style="margin-top:4px;" disabled>⚠ Restore — Replace Current Data</button>
-            <p class="muted" style="font-size:11px;margin-top:8px;">Restoring REPLACES everything currently in this company with what's in the file. Use it to undo a mistake or move data between browsers — not casually, and not without a recent backup of what's here now.</p>
+            <p class="muted" style="font-size:11px;margin-top:8px;">Restoring REPLACES the books and settings in this company with what's in the file. The company's name, owner, team access, passwords and edit history are kept, and a lock date or closed year is never undone. Use it to undo a mistake or move data between browsers — not casually, and not without a recent backup of what's here now.</p>
           </div>
         </div>
       </div>
@@ -59532,6 +59562,7 @@ function auditTrailRows(){
 }
 function auditTrailChange(e){
   const b = e.before, a = e.after;
+  if(e.action==='restore') return (a && a.narration) || 'Restored from a backup';
   if(!b && a) return `Created: ${a.type} ${a.date}, ₹${fmt(a.total)}`;
   if(b && !a) return `Deleted: ${b.type} ${b.date}, ₹${fmt(b.total)}`;
   if(!b || !a) return '';
@@ -63582,7 +63613,8 @@ async function downloadEncryptedBackup(){
   const btn = document.getElementById('downloadEncBackupBtn');
   if(btn){ btn.disabled = true; btn.textContent = 'Encrypting…'; }
   try{
-    const env = await encryptBackupEnvelope(buildCompanyBackup(), p1);
+    const full = await buildFullCompanyBackup({ attachments: backupWantsAttachments() });
+    const env = await encryptBackupEnvelope(full, p1);
     const blob = new Blob([JSON.stringify(env)], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -63592,15 +63624,24 @@ async function downloadEncryptedBackup(){
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(()=>URL.revokeObjectURL(url), 4000);
     try{ localStorage.setItem('rb_lastEncBackup_' + currentCompany.id, new Date().toISOString()); }catch(e){}
-    toast('Encrypted backup downloaded — keep the passphrase safe; without it the file cannot be opened.', { type:'success' });
+    if(full.attachmentsMissing) toast(BACKUP_NO_ATTACH_MSG, { type:'error' });
+    else toast('Encrypted backup downloaded — keep the passphrase safe; without it the file cannot be opened.', { type:'success' });
   }catch(e){
-    toast('Could not create the encrypted backup.');
+    console.error(e); toast(backupErrorText(e), { type:'error' });
   }
   if(btn){ btn.disabled = false; btn.textContent = '🔒 Download Encrypted Backup'; }
 }
 // Restore helper used by the backup modal's file picker: accepts a plain backup (.json) or an
 // encrypted one (.rbenc) -- an encrypted file reveals a passphrase box and is decrypted on demand.
 let restoreEnvelope = null;
+function restoreNotes(data){
+  const out = [], c = currentCompany || {}, fc = data.companySettings && data.companySettings.country;
+  if(data.companyName && data.companyName!==c.name) out.push(`⚠ This file is from a different company name than the one open now ("${c.name}").`);
+  if(fc && fc!==(c.country||'India')) out.push(`⚠ It is a ${fc} company; restoring it changes this company's country to ${fc}.`);
+  if(!data.companySettings) out.push('It was made by an older version, so anything it does not hold (such as company settings and numbering) stays as it is now.');
+  if(!Array.isArray(data.attachments)) out.push('It has no voucher attachments; the ones here now are kept.');
+  return out.length ? ' ' + out.join(' ') : '';
+}
 function restoreOfferData(data){
   const preview = document.getElementById('restorePreview');
   const confirmBtn = document.getElementById('restoreConfirmBtn');
@@ -63609,7 +63650,7 @@ function restoreOfferData(data){
     return false;
   }
   restoreFile = data;
-  if(preview) preview.textContent = 'Backup from "' + (data.companyName || 'unknown company') + '", exported ' + (data._exportedAt ? fmtTimestamp(data._exportedAt) : 'unknown date') + ' — ' + data.ledgers.length + ' ledgers, ' + data.vouchers.length + ' vouchers.';
+  if(preview) preview.textContent = 'Backup from "' + (data.companyName || 'unknown company') + '", exported ' + (data._exportedAt ? fmtTimestamp(data._exportedAt) : 'unknown date') + ' — ' + data.ledgers.length + ' ledgers, ' + data.vouchers.length + ' vouchers' + (Array.isArray(data.attachments) ? ', ' + data.attachments.length + ' attachments' : '') + '.' + restoreNotes(data);
   if(confirmBtn) confirmBtn.disabled = false;
   return true;
 }
@@ -64097,8 +64138,9 @@ async function abRun(force){
   try{ perm = await dir.queryPermission({ mode:'readwrite' }); if(perm!=='granted' && force) perm = await dir.requestPermission({ mode:'readwrite' }); }catch(e){}
   if(perm!=='granted'){ abStatus = 'permission'; return false; }
   try{
-    const fh = await dir.getFileHandle(abFileName(), { create:true });
-    const w = await fh.createWritable(); await w.write(JSON.stringify(buildCompanyBackup(), null, 2)); await w.close();
+    const fileName = abFileName(), text = JSON.stringify(await buildFullCompanyBackup({ attachments:false }), null, 2); // complete before the file is opened
+    const fh = await dir.getFileHandle(fileName, { create:true });
+    const w = await fh.createWritable(); await w.write(text); await w.close();
     // keep the newest AB_KEEP backups of this company
     const prefix = `${(currentCompany.name||'company').replace(/[^a-z0-9]+/gi,'_')}_Backup_`, names = [];
     for await (const [name, h] of dir.entries()){ if(h.kind==='file' && name.startsWith(prefix) && name.endsWith('.json')) names.push(name); }
@@ -64112,7 +64154,7 @@ function abPanelHtml(){
   const p = abPrefs(), last = p.last && p.last[abLastKey()];
   return `<div class="bk-auto-panel">
     <div style="font-weight:700;">🔁 Automatic daily backup ${p.enabled?'<span class="pill pos">On</span>':'<span class="pill">Off</span>'}</div>
-    <div class="muted" style="font-size:11.5px;line-height:1.5;margin:4px 0 8px;">${abSupported() ? `Pick a folder once — choose your <b>Google Drive</b>, OneDrive or Dropbox folder on this computer and the backup is copied to the cloud by that app. A backup of this company is written there once a day when you open it (newest ${AB_KEEP} kept).` : `This browser can't write to a folder by itself, so you'll get a reminder once a day with a one-click download. Chrome or Edge on a computer can save automatically.`}</div>
+    <div class="muted" style="font-size:11.5px;line-height:1.5;margin:4px 0 8px;">${abSupported() ? `Pick a folder once — choose your <b>Google Drive</b>, OneDrive or Dropbox folder on this computer and the backup is copied to the cloud by that app. A backup of this company is written there once a day when you open it (newest ${AB_KEEP} kept). It holds all the books, settings and archived years; voucher attachments are only in a backup you download above.` : `This browser can't write to a folder by itself, so you'll get a reminder once a day with a one-click download. Chrome or Edge on a computer can save automatically.`}</div>
     <div class="muted" style="font-size:11.5px;margin-bottom:8px;">${p.enabled ? `Folder: <b>${escapeHtml(p.folderName||'—')}</b> · Last backup of this company: <b>${escapeHtml(last||'not yet')}</b>${abStatus==='permission'?' · <span class="neg">Allow access again to continue</span>':''}` : ''}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       ${abSupported() ? `<button class="btn small" id="abChooseBtn" type="button">${p.enabled?'Change folder':'Choose backup folder'}</button>` : `<button class="btn small" id="abEnableRemindBtn" type="button" ${p.enabled?'disabled':''}>Remind me daily</button>`}
@@ -64127,7 +64169,7 @@ async function abOnCompanyOpen(){
   if(!done && (abStatus==='permission' || abStatus==='due')){
     const k = 'rb_ab_nudge_'+abLastKey()+'_'+new Date().toISOString().slice(0,10);
     try{ if(localStorage.getItem(k)) return; localStorage.setItem(k,'1'); }catch(e){}
-    toast(abStatus==='permission' ? 'Daily backup is waiting for permission to use your backup folder' : 'Time for today\'s backup', { action:{ label: abStatus==='permission' ? 'Allow' : 'Download', run: async ()=>{ if(abStatus==='permission') await abRun(true); else { downloadCompanyBackup(); const q = abPrefs(); q.last = q.last||{}; q.last[abLastKey()] = new Date().toISOString().slice(0,10); abSavePrefs(q); } } } });
+    toast(abStatus==='permission' ? 'Daily backup is waiting for permission to use your backup folder' : 'Time for today\'s backup', { action:{ label: abStatus==='permission' ? 'Allow' : 'Download', run: async ()=>{ if(abStatus==='permission') await abRun(true); else if(await downloadCompanyBackup()){ const q = abPrefs(); q.last = q.last||{}; q.last[abLastKey()] = new Date().toISOString().slice(0,10); abSavePrefs(q); } } } });
   }
 }
 
@@ -66325,7 +66367,7 @@ function attachHandlers(){
   if(modal==='backup'){
     document.getElementById('downloadBackupBtn')?.addEventListener('click', downloadCompanyBackup);
     document.getElementById('abChooseBtn')?.addEventListener('click', async ()=>{ await abChooseFolder(); render(); });
-    document.getElementById('abRunBtn')?.addEventListener('click', async ()=>{ if(abSupported()) await abRun(true); else { downloadCompanyBackup(); const q = abPrefs(); q.last = q.last||{}; q.last[abLastKey()] = new Date().toISOString().slice(0,10); abSavePrefs(q); } render(); });
+    document.getElementById('abRunBtn')?.addEventListener('click', async ()=>{ if(abSupported()) await abRun(true); else if(await downloadCompanyBackup()){ const q = abPrefs(); q.last = q.last||{}; q.last[abLastKey()] = new Date().toISOString().slice(0,10); abSavePrefs(q); } render(); });
     document.getElementById('abOffBtn')?.addEventListener('click', ()=>{ const q = abPrefs(); q.enabled = false; abSavePrefs(q); toast('Automatic backup turned off'); render(); });
     document.getElementById('abEnableRemindBtn')?.addEventListener('click', ()=>{ const q = abPrefs(); q.enabled = true; q.folderName = 'Downloads (reminder)'; abSavePrefs(q); toast('You\'ll be reminded once a day to download a backup'); render(); });
     document.getElementById('downloadEncBackupBtn')?.addEventListener('click', downloadEncryptedBackup);
@@ -66336,7 +66378,7 @@ function attachHandlers(){
       restoreFile = null; restoreEnvelope = null;
       if(confirmBtn) confirmBtn.disabled = true;
       if(!file) return;
-      if(file.size > 60*1024*1024){ const pv = document.getElementById('restorePreview'); if(pv) pv.textContent = 'That file is too large to be one of this app\'s backups.'; return; }
+      if(file.size > 400*1024*1024){ const pv = document.getElementById('restorePreview'); if(pv) pv.textContent = 'That file is too large to be one of this app\'s backups.'; return; }
       const reader = new FileReader();
       reader.onload = ev=> restoreInspectText(ev.target.result);
       reader.readAsText(file);
@@ -66345,10 +66387,21 @@ function attachHandlers(){
       if(!restoreFile) return;
       const ok = window.confirm(`This will REPLACE all current data in "${currentCompany.name}" with the backup (${restoreFile.ledgers.length} ledgers, ${restoreFile.vouchers.length} vouchers). This cannot be undone. Continue?`);
       if(!ok) return;
-      await restoreCompanyBackup(restoreFile);
+      const btn = document.getElementById('restoreConfirmBtn'), pv = document.getElementById('restorePreview');
+      if(btn){ btn.disabled = true; btn.textContent = 'Restoring…'; }
+      let r;
+      try{ r = await restoreCompanyBackup(restoreFile); }
+      catch(e){ console.error(e); r = { ok:false, error:'The restore did not finish. Press Refresh to see what is saved, then try again.' }; }
+      if(!r.ok){
+        if(btn){ btn.disabled = false; btn.textContent = '⚠ Restore — Replace Current Data'; }
+        if(pv) pv.textContent = r.error;
+        toast(r.error, { type:'error' });
+        return;
+      }
       restoreFile = null;
       modal = null;
-      toast('Data restored from backup');
+      if(r.attachmentsFailed) toast(`Books restored, but ${r.attachmentsFailed} attachment${r.attachmentsFailed===1?'':'s'} could not be saved. Restore the same file again to add them.`, { type:'error' });
+      else toast('Data restored from backup');
       render();
     });
   }
