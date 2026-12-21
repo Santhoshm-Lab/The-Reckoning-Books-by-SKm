@@ -17744,6 +17744,7 @@ async function loadState(){
     // puts on the companies[] array for companyPendingApprovalsCount()) for where this is written.
     state.pendingVouchers = Array.isArray(data.pendingVouchers) ? data.pendingVouchers : [];
     state.vEntry = (data.vEntry && typeof data.vEntry==='object') ? data.vEntry : {};
+    state.modx = (data.modx && typeof data.modx==='object') ? data.modx : {};
     state.docVaultSalt = data.docVaultSalt || null;
     state.docVaultVerifier = data.docVaultVerifier || null;
     state.docVaultIter = data.docVaultIter || null;
@@ -17788,7 +17789,7 @@ async function loadState(){
     state.usTax = {}; state.usCorp = {};
     state.gbTax = {}; state.gbCorp = {}; state.inTax = {};
     state.pendingVouchers = [];
-    state.vEntry = {};
+    state.vEntry = {}; state.modx = {};
     state.docVaultSalt = null;
     state.docVaultVerifier = null;
     state.docVaultIter = null;
@@ -102257,6 +102258,993 @@ render = (o => function(){
   .vx-match .vx-table{margin-top:6px}
   @media (max-width:640px){ .vx-ov-wide{width:100%} }`;
   try{ const st = document.createElement('style'); st.id = 'vx2Styles'; st.textContent = css; document.head.appendChild(st); }catch(e){}
+})();
+
+
+/* =====================================================================================================
+   Modules upgrade (Dec 2026): Day Book, Ledgers, POS / Quick Sale and Calendar.
+   Shared settings live in state.modx (company field); per-person conveniences (pinned ledgers, saved
+   Day Book views, show/hide toggles) stay in this browser only.
+   ===================================================================================================== */
+function mxStore(){
+  if(!state.modx || typeof state.modx!=='object') state.modx = {};
+  const s = state.modx;
+  if(!s.cal || typeof s.cal!=='object') s.cal = {};
+  if(!Array.isArray(s.cal.events)) s.cal.events = [];
+  if(!Array.isArray(s.cal.holidays)) s.cal.holidays = [];
+  if(!s.pos || typeof s.pos!=='object') s.pos = {};
+  return s;
+}
+const mxSave = () => { vxClean(mxStore()); return uaeSaveField('modx'); };
+function mxLsKey(k){ return 'rb_mx_' + k + '_' + ((typeof currentCompany!=='undefined' && currentCompany && currentCompany.id) || 'x'); }
+function mxLocal(k, def){ try{ const raw = localStorage.getItem(mxLsKey(k)); if(raw==null) return def; const v = JSON.parse(raw); return v==null ? def : v; }catch(e){ return def; } }
+function mxLocalSet(k, v){ try{ localStorage.setItem(mxLsKey(k), JSON.stringify(v)); }catch(e){} }
+function mxCsv(rows){ return rows.map(r => r.map(c => { const s = String(c==null ? '' : c); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n'); }
+function mxDate(d){ try{ return formatDateDDMMYYYY(d); }catch(e){ return d || ''; } }
+function mxDayName(d){ try{ return new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { weekday:'short', day:'numeric', month:'short', year:'numeric' }); }catch(e){ return d; } }
+function mxVchNo(v){ if(!v) return ''; const n = vxNoOf(v.id); if(n) return n; if(v.type==='Sales'){ try{ return salesVoucherInvoiceNumber(v); }catch(e){} } return ''; }
+function mxCompact(n){ const a = Math.abs(n); if(a >= 1e7) return (a / 1e7).toFixed(a >= 1e8 ? 0 : 1) + 'Cr'; if(a >= 1e5) return (a / 1e5).toFixed(a >= 1e6 ? 0 : 1) + 'L'; if(a >= 1e3) return (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k'; return String(Math.round(a)); }
+function mxPrintDoc(title, body){
+  const co = (currentCompany && currentCompany.name) || '';
+  printHTMLDocument(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:18mm 14mm;font-size:11px}
+    h1{font-size:16px;margin:0 0 2px}h2{font-size:13px;margin:0 0 10px;font-weight:normal;color:#444}
+    table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:5px 6px;text-align:left;vertical-align:top}
+    th{background:#f2f4f3;font-size:10px;text-transform:uppercase;letter-spacing:.04em}td.n,th.n{text-align:right;white-space:nowrap}
+    tr.t td{font-weight:bold;border-top:2px solid #333}.m{color:#666;font-size:10px}.k{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0}.k div{min-width:120px}.k b{display:block;font-size:13px}
+  </style></head><body><h1>${escapeHtml(co)}</h1><h2>${escapeHtml(title)}</h2>${body}<p class="m">Printed ${escapeHtml(fmtTimestamp(new Date().toISOString()))} · The Reckoning Books</p></body></html>`);
+}
+
+/* =========================================== DAY BOOK =========================================== */
+let mxDb = { from:'', to:'', min:'', max:'', ledger:'', open:false };
+// grouping under days only makes sense in date order, so "latest entered" becomes newest date first
+function mxDbSort(){ const s = mxLocal('dbSort', 'new'); return s==='new' && mxDbGroup() ? 'date-desc' : s; }
+function mxDbGroup(){ return !!mxLocal('dbGroup', false); }
+function mxDbActiveCount(){ return ['from','to','min','max','ledger'].filter(k => String(mxDb[k] || '').trim()).length; }
+function mxDbFilter(rows){
+  let r = rows;
+  if(mxDb.from) r = r.filter(v => v.date >= mxDb.from);
+  if(mxDb.to) r = r.filter(v => v.date <= mxDb.to);
+  const mn = parseFloat(mxDb.min), mx = parseFloat(mxDb.max);
+  if(!isNaN(mn)) r = r.filter(v => voucherAmount(v) >= mn);
+  if(!isNaN(mx)) r = r.filter(v => voucherAmount(v) <= mx);
+  if(mxDb.ledger) r = r.filter(v => (v.entries || []).some(e => e.ledgerId===mxDb.ledger));
+  const s = mxDbSort();
+  if(s!=='new'){
+    r = r.slice();
+    const by = { 'date-desc': (a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''), 'date-asc': (a, b) => a.date.localeCompare(b.date) || (a.createdAt || '').localeCompare(b.createdAt || ''), 'amt-desc': (a, b) => voucherAmount(b) - voucherAmount(a), 'amt-asc': (a, b) => voucherAmount(a) - voucherAmount(b) }[s];
+    if(by) r.sort(by);
+  }
+  return r;
+}
+daybookApplyDateFilter = (o => function(rows){
+  const r = o.apply(this, arguments);
+  try{ return mxDbFilter(r); }catch(e){ console.error(e); return r; }
+})(daybookApplyDateFilter);
+// the list the Day Book is showing now (before paging), for export and print
+function mxDbCurrentList(){
+  let rows = state.vouchers.slice().reverse();
+  if(activeFY){ const b = fyBoundsForLabel(activeFY); rows = rows.filter(v => v.date >= b.start && v.date <= b.end); }
+  if(daybookTypeFilter) rows = rows.filter(v => v.type===daybookTypeFilter);
+  rows = daybookApplyDateFilter(rows);
+  if(daybookSearchQuery.trim()){
+    const q = daybookSearchQuery.trim().toLowerCase();
+    rows = rows.filter(v => (v.narration || '').toLowerCase().includes(q) || (v.date || '').includes(q) || v.entries.some(e => { const l = ledgerOf(e.ledgerId); return l && l.name.toLowerCase().includes(q); }));
+  }
+  return rows;
+}
+function mxDbDescribe(){
+  const p = [];
+  if(activeFY) p.push('FY ' + activeFY);
+  if(daybookTypeFilter) p.push(daybookTypeFilter);
+  if(daybookDateFilter) p.push({ today:'Today', week:'Last 7 days', month:'This month' }[daybookDateFilter] || '');
+  if(mxDb.from || mxDb.to) p.push(`${mxDb.from ? mxDate(mxDb.from) : '…'} to ${mxDb.to ? mxDate(mxDb.to) : '…'}`);
+  if(mxDb.min || mxDb.max) p.push(`₹${mxDb.min || 0} – ${mxDb.max ? '₹' + mxDb.max : 'any'}`);
+  if(mxDb.ledger){ const l = ledgerOf(mxDb.ledger); if(l) p.push(l.name); }
+  if(daybookSearchQuery.trim()) p.push(`“${daybookSearchQuery.trim()}”`);
+  return p.filter(Boolean).join(' · ') || 'All vouchers';
+}
+function mxDbSides(v){
+  const name = id => (ledgerOf(id) || {}).name || '?';
+  return { dr: v.entries.filter(e => (Number(e.dr) || 0) > 0).map(e => name(e.ledgerId)).join(', '), cr: v.entries.filter(e => (Number(e.cr) || 0) > 0).map(e => name(e.ledgerId)).join(', ') };
+}
+function mxDbExportCsv(){
+  const list = mxDbCurrentList();
+  const rows = [['Date', 'Type', 'Voucher No.', 'Narration', 'Debit ledgers', 'Credit ledgers', 'Amount']].concat(list.map(v => { const s = mxDbSides(v); return [mxDate(v.date), v.type, mxVchNo(v), v.narration || '', s.dr, s.cr, r2(voucherAmount(v)).toFixed(2)]; }));
+  vxDownload(`DayBook_${rbLocalYMD(new Date())}.csv`, mxCsv(rows));
+  toast(`⬇ ${list.length} voucher${list.length===1 ? '' : 's'} exported`, { type:'success' });
+}
+function mxDbPrint(){
+  const list = mxDbCurrentList();
+  const tot = list.reduce((s, v) => s + voucherAmount(v), 0);
+  mxPrintDoc('Day Book — ' + mxDbDescribe(), `<table><tr><th>Date</th><th>Type</th><th>No.</th><th>Particulars</th><th class="n">Amount</th></tr>${list.slice(0, 3000).map(v => { const s = mxDbSides(v); return `<tr><td>${escapeHtml(mxDate(v.date))}</td><td>${escapeHtml(v.type)}</td><td>${escapeHtml(mxVchNo(v))}</td><td>${escapeHtml(v.narration || '—')}<div class="m">Dr ${escapeHtml(s.dr)} · Cr ${escapeHtml(s.cr)}</div></td><td class="n">₹${fmt(voucherAmount(v))}</td></tr>`; }).join('')}<tr class="t"><td colspan="4">${list.length} voucher${list.length===1 ? '' : 's'}</td><td class="n">₹${fmt(tot)}</td></tr></table>`);
+}
+function mxDbViews(){ const v = mxLocal('dbViews', []); return Array.isArray(v) ? v : []; }
+function mxDbViewSnapshot(){ return { f: Object.assign({}, mxDb, { open: undefined }), type: daybookTypeFilter, date: daybookDateFilter, q: daybookSearchQuery, sort: mxDbSort() }; }
+function mxDbApplyView(i){
+  const v = mxDbViews()[i]; if(!v) return;
+  mxDb = Object.assign({ from:'', to:'', min:'', max:'', ledger:'' }, v.f || {}, { open: mxDb.open });
+  daybookTypeFilter = v.type || ''; daybookDateFilter = v.date || ''; daybookSearchQuery = v.q || '';
+  if(v.sort) mxLocalSet('dbSort', v.sort);
+  daybookLimit = DAYBOOK_PAGE; render();
+}
+function mxDbToolbarHtml(){
+  const n = mxDbActiveCount(), s = mxDbSort();
+  return `<button class="btn secondary small ${mxDb.open || n ? 'active' : ''}" type="button" data-mx-db="filters" aria-expanded="${mxDb.open ? 'true' : 'false'}">⚲ Filters${n ? ` (${n})` : ''}</button>
+    <select class="mx-db-sort" id="mxDbSort" aria-label="Sort vouchers">${[['new', 'Latest entered'], ['date-desc', 'Date: newest'], ['date-asc', 'Date: oldest'], ['amt-desc', 'Amount: high → low'], ['amt-asc', 'Amount: low → high']].map(([k, l]) => `<option value="${k}" ${s===k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <button class="btn secondary small ${mxDbGroup() ? 'active' : ''}" type="button" data-mx-db="group" title="Group vouchers under each day with the day's total">📅 Group by day</button>
+    <details class="mx-menu"><summary class="btn secondary small">⬇ Export</summary><div class="mx-menu-list"><button type="button" data-mx-db="csv">Excel / CSV</button><button type="button" data-mx-db="print">Print / PDF</button></div></details>`;
+}
+function mxDbFilterPanelHtml(){
+  if(!mxDb.open && !mxDbActiveCount()) return '';
+  const views = mxDbViews();
+  const ledgers = state.ledgers.slice().sort((a, b) => a.name.localeCompare(b.name));
+  return `<div class="mx-db-filters" id="mxDbFilters">
+    <div class="field"><label for="mxDbFrom">From</label><input type="date" id="mxDbFrom" value="${escapeAttr(mxDb.from)}"></div>
+    <div class="field"><label for="mxDbTo">To</label><input type="date" id="mxDbTo" value="${escapeAttr(mxDb.to)}"></div>
+    <div class="field"><label for="mxDbMin">Amount from (₹)</label><input type="number" id="mxDbMin" min="0" value="${escapeAttr(mxDb.min)}" placeholder="0"></div>
+    <div class="field"><label for="mxDbMax">Amount up to (₹)</label><input type="number" id="mxDbMax" min="0" value="${escapeAttr(mxDb.max)}" placeholder="Any"></div>
+    <div class="field mx-db-ledger"><label for="mxDbLedger">Ledger or party</label><select id="mxDbLedger"><option value="">Any ledger</option>${ledgers.map(l => `<option value="${escapeAttr(l.id)}" ${mxDb.ledger===l.id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}</select></div>
+    <div class="mx-db-factions"><button type="button" class="btn small secondary" data-mx-db="clear" ${mxDbActiveCount() ? '' : 'disabled'}>Clear filters</button><button type="button" class="btn small secondary" data-mx-db="saveView">⭐ Save this view</button></div>
+    ${views.length ? `<div class="mx-db-views"><span class="muted">Saved views:</span>${views.map((v, i) => `<span class="mx-view"><button type="button" class="filter-chip" data-mx-db-view="${i}">⭐ ${escapeHtml(v.name)}</button><button type="button" class="mx-x" data-mx-db-delview="${i}" aria-label="Remove saved view ${escapeAttr(v.name)}">×</button></span>`).join('')}</div>` : ''}
+  </div>`;
+}
+viewDaybook = (o => function(){
+  let h = o.apply(this, arguments);
+  try{
+    h = h.replace('<button class="btn secondary small" id="openRecurringBtn"', mxDbToolbarHtml() + '<button class="btn secondary small" id="openRecurringBtn"');
+    const at = h.indexOf('<div class="results-line"');
+    if(at > -1) h = h.slice(0, at) + mxDbFilterPanelHtml() + h.slice(at);
+  }catch(e){ console.error(e); }
+  return h;
+})(viewDaybook);
+function mxDbDecorate(){
+  if(typeof view==='undefined' || view!=='daybook') return;
+  const btns = Array.from(document.querySelectorAll('td[data-label="Action"] [data-edit-voucher]'));
+  btns.forEach(btn => {
+    const cell = btn.parentNode;
+    if(!cell.querySelector('[data-mx-peek]')){ const b = document.createElement('button'); b.type = 'button'; b.className = 'btn small secondary'; b.dataset.mxPeek = btn.dataset.editVoucher; b.title = 'Quick look'; b.setAttribute('aria-label', 'Quick look'); b.textContent = '👁'; cell.insertBefore(b, cell.firstChild); }
+  });
+  document.querySelectorAll('tr.mx-dayrow').forEach(r => r.remove());
+  if(!mxDbGroup() || !btns.length) return;
+  const table = btns[0].closest('table'); if(!table) return;
+  const cols = (table.querySelector('tr') || { children: [] }).children.length || 6;
+  let cur = '', group = [];
+  const flush = () => {
+    if(!group.length) return;
+    const vs = group.map(g => g.v), tot = vs.reduce((s, v) => s + voucherAmount(v), 0);
+    const tr = document.createElement('tr'); tr.className = 'mx-dayrow';
+    tr.innerHTML = `<td colspan="${cols}"><span class="mx-dayrow-d">${escapeHtml(mxDayName(cur))}</span><span class="muted">${vs.length} voucher${vs.length===1 ? '' : 's'}</span><span class="mx-dayrow-t">₹${fmt(tot)}</span></td>`;
+    group[0].tr.parentNode.insertBefore(tr, group[0].tr);
+    group = [];
+  };
+  btns.forEach(btn => { const v = state.vouchers.find(x => x.id===btn.dataset.editVoucher), tr = btn.closest('tr'); if(!v || !tr) return; if(v.date!==cur){ flush(); cur = v.date; } group.push({ v, tr }); });
+  flush();
+}
+
+/* ---------- quick look ---------- */
+function mxPeekHtml(){
+  const v = state.vouchers.find(x => x.id===vxOv.vid);
+  if(!v) return '<div class="empty">This voucher no longer exists.</div>';
+  const no = mxVchNo(v);
+  const notes = (() => { try{ return vxNotes(v.id).length; }catch(e){ return 0; } })();
+  const hist = (state.voucherAuditLog || []).filter(a => a.voucherId===v.id).length;
+  const m = vxMeta(v.id) || {};
+  const why = (() => { try{ return vxFiledLock(v); }catch(e){ return ''; } })();
+  const payroll = state.salaryVouchers.some(sv => sv.voucherId===v.id);
+  const items = (v.items || []).filter(it => it.name || it.itemId);
+  return `<div class="mx-peek-top"><span>${vtypeBadge(v.type)}</span>${no ? `<code class="mx-peek-no">${escapeHtml(no)}</code>` : ''}<span class="muted">${escapeHtml(mxDayName(v.date))}</span><span class="mx-peek-amt">₹${fmt(voucherAmount(v))}</span></div>
+    ${v.narration ? `<p class="mx-peek-narr">${escapeHtml(v.narration)}</p>` : ''}
+    ${why ? `<div class="vx-box is-warn">🔒 Locked — ${escapeHtml(why)}</div>` : ''}
+    <table class="vx-table"><tr><th>Ledger</th><th class="num">Debit</th><th class="num">Credit</th></tr>${v.entries.map(e => { const l = ledgerOf(e.ledgerId); return `<tr><td>${l ? `<button type="button" class="linklike" data-mx-open-ledger="${escapeAttr(l.id)}">${escapeHtml(l.name)}</button>` : '?'}</td><td class="num">${Number(e.dr) ? '₹' + fmt(e.dr) : ''}</td><td class="num">${Number(e.cr) ? '₹' + fmt(e.cr) : ''}</td></tr>`; }).join('')}</table>
+    ${items.length ? `<h3 class="vx-h3">Items</h3><table class="vx-table"><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr>${items.map(it => `<tr><td>${escapeHtml(it.name || '')}</td><td class="num">${escapeHtml(String(it.qty || 0))}</td><td class="num">₹${fmt(it.rate || 0)}${Number(it.disc) ? ` <span class="muted">−${Math.round(it.disc * 100) / 100}%</span>` : ''}</td><td class="num">₹${fmt(itemLineAmount(it))}</td></tr>`).join('')}</table>` : ''}
+    <div class="mx-peek-meta">${v.createdAt ? `<span>Entered ${escapeHtml(fmtTimestamp(v.createdAt))}</span>` : ''}${v.updatedAt ? `<span>Changed ${escapeHtml(fmtTimestamp(v.updatedAt))}</span>` : ''}${m.att ? `<span>📎 ${m.att} attachment${m.att===1 ? '' : 's'}</span>` : ''}${notes ? `<span>💬 ${notes} comment${notes===1 ? '' : 's'}</span>` : ''}${hist ? `<span>🕘 ${hist} change${hist===1 ? '' : 's'} in the audit trail</span>` : ''}${payroll ? '<span>Payroll voucher</span>' : ''}</div>
+    <div class="vx-row mx-peek-actions">${payroll || why ? '' : `<button type="button" class="btn small" data-mx-peek-act="edit">✎ Edit</button>`}${payroll ? '' : `<button type="button" class="btn small secondary" data-mx-peek-act="dup" title="Open a copy dated today">⧉ Duplicate</button>`}${v.type==='Sales' ? '<button type="button" class="btn small secondary" data-mx-peek-act="print">🖨 Invoice</button>' : ''}${(() => { try{ return vxChequeInfo(v) ? '<button type="button" class="btn small secondary" data-mx-peek-act="cheque">🖨 Cheque</button>' : ''; }catch(e){ return ''; } })()}${payroll || why ? '' : '<button type="button" class="btn small secondary mx-danger" data-mx-peek-act="delete">🗑 Delete</button>'}</div>`;
+}
+function mxDuplicate(id){
+  const r = vxStore().rules, keep = r.lockFiled;
+  let ok = false;
+  r.lockFiled = false;
+  try{ ok = openVoucherForEditing(id); } finally { r.lockFiled = keep; }
+  if(!ok || !vform) return false;
+  delete vform.id; delete vform.vxDraftId; delete vform.pendingAttachments;
+  vform.date = vxToday();
+  modal = null; view = 'voucher'; render();
+  toast('⧉ Copy opened, dated today — check it and Save', { type:'info' });
+  return true;
+}
+
+/* ============================================= LEDGERS ============================================= */
+let mxLed = { tab:'stmt', from:'', to:'', cat:'all' };
+function mxPinned(){ const p = mxLocal('pins', []); return Array.isArray(p) ? p : []; }
+function mxLedCat(l){
+  const b = bucketOf(l), c = vxCat(l);
+  if(vxIsParty(l)) return 'party';
+  if(b==='cash' || b==='bank') return 'cashbank';
+  if(c==='Income') return 'income';
+  if(c==='Expenses') return 'expense';
+  if(c==='Assets') return 'asset';
+  return 'liability';
+}
+const MX_LED_CATS = [['all', 'All'], ['party', 'Parties'], ['cashbank', 'Cash & Bank'], ['income', 'Income'], ['expense', 'Expenses'], ['asset', 'Assets'], ['liability', 'Liabilities & Capital']];
+function mxLedListToolsHtml(){
+  const cat = mxLed.cat, hz = !!mxLocal('hideZero', false);
+  return `<div class="filter-chips mx-led-cats" role="group" aria-label="Show ledgers of type">${MX_LED_CATS.map(([k, l]) => `<button type="button" class="filter-chip ${cat===k ? 'active' : ''}" data-mx-led-cat="${k}">${l}</button>`).join('')}</div>
+    <label class="mx-check"><input type="checkbox" id="mxHideZero" ${hz ? 'checked' : ''}> Hide ledgers with no balance</label>`;
+}
+viewLedgers = (o => function(){
+  let h = o.apply(this, arguments);
+  try{ h = h.replace('<button class="btn small secondary" id="newLedgerFromLedgersTabBtn"', mxLedListToolsHtml() + '<button class="btn small secondary" id="newLedgerFromLedgersTabBtn"'); }catch(e){ console.error(e); }
+  return h;
+})(viewLedgers);
+function mxLedDecorate(){
+  if(typeof view==='undefined' || view!=='ledgers') return;
+  const rows = Array.from(document.querySelectorAll('.ledgers-left [data-select-ledger]')); if(!rows.length) return;
+  const pins = mxPinned(), hz = !!mxLocal('hideZero', false), cat = mxLed.cat;
+  let shown = 0;
+  rows.forEach(r => {
+    const id = r.dataset.selectLedger, l = ledgerOf(id); if(!l) return;
+    if(!r.querySelector('[data-mx-pin]')){ const s = document.createElement('span'); s.className = 'mx-pin'; s.dataset.mxPin = id; s.setAttribute('role', 'button'); s.tabIndex = 0; const host = r.firstElementChild || r; host.insertBefore(s, host.firstChild); }
+    const pin = r.querySelector('[data-mx-pin]'), on = pins.includes(id);
+    pin.textContent = on ? '★' : '☆'; pin.classList.toggle('on', on); pin.title = on ? 'Unpin' : 'Pin to the top'; pin.setAttribute('aria-label', (on ? 'Unpin ' : 'Pin ') + l.name);
+    const hide = (cat!=='all' && mxLedCat(l)!==cat) || (hz && Math.abs(ledgerBalance(id)) < 0.005 && !r.classList.contains('selected'));
+    r.classList.toggle('mx-hidden', hide);
+    if(!hide) shown++;
+  });
+  const parent = rows[0].parentNode;
+  pins.slice().reverse().forEach(id => { const r = rows.find(x => x.dataset.selectLedger===id); if(r) parent.insertBefore(r, parent.firstChild); });
+  let empty = parent.querySelector('.mx-led-empty');
+  if(!shown){ if(!empty){ empty = document.createElement('div'); empty.className = 'empty mx-led-empty'; empty.textContent = 'No ledgers of this type.'; parent.appendChild(empty); } }
+  else if(empty) empty.remove();
+}
+// every posting to a ledger, oldest first, with the other side of each voucher
+function mxLedLines(ledgerId){
+  const l = ledgerOf(ledgerId); let run = Number(l && l.opening) || 0;
+  const out = [];
+  state.vouchers.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || '').localeCompare(b.createdAt || '')).forEach(v => {
+    v.entries.forEach(e => {
+      if(e.ledgerId!==ledgerId) return;
+      const dr = Number(e.dr) || 0, cr = Number(e.cr) || 0;
+      run = r2(run + dr - cr);
+      const side = dr > 0 ? 'cr' : 'dr';
+      const others = v.entries.filter(x => x.ledgerId!==ledgerId && (Number(x[side]) || 0) > 0).map(x => (ledgerOf(x.ledgerId) || {}).name || '?');
+      const uniq = Array.from(new Set(others));
+      out.push({ v, date: v.date, dr, cr, run, contra: uniq.length ? uniq[0] + (uniq.length > 1 ? ` + ${uniq.length - 1} more` : '') : '—', narr: v.narration || '' });
+    });
+  });
+  return out;
+}
+function mxLedRange(){
+  const today = vxToday();
+  if(ledgerStmtRange==='month') return { from: today.slice(0, 8) + '01', to: '9999-12-31', label: 'This month' };
+  if(ledgerStmtRange==='90') return { from: addDays(today, -90), to: '9999-12-31', label: 'Last 90 days' };
+  if(ledgerStmtRange==='fy'){ try{ const b = fyBoundsForLabel(fyLabelForDate(today)); return { from: b.start, to: b.end, label: 'FY ' + fyLabelForDate(today) }; }catch(e){} }
+  if(ledgerStmtRange==='custom') return { from: mxLed.from || '0000-00-00', to: mxLed.to || '9999-12-31', label: `${mxLed.from ? mxDate(mxLed.from) : 'Start'} to ${mxLed.to ? mxDate(mxLed.to) : 'today'}` };
+  return { from: '0000-00-00', to: '9999-12-31', label: 'All dates' };
+}
+function mxLedStmtData(ledgerId){
+  const l = ledgerOf(ledgerId), all = mxLedLines(ledgerId), R = mxLedRange();
+  const before = all.filter(x => x.date < R.from);
+  const open = before.length ? before[before.length - 1].run : (Number(l.opening) || 0);
+  let rows = all.filter(x => x.date >= R.from && x.date <= R.to);
+  const closing = rows.length ? rows[rows.length - 1].run : open;
+  const q = ledgerStmtQuery.trim().toLowerCase();
+  const inRange = rows;
+  if(q) rows = rows.filter(x => `${x.narr} ${x.contra} ${x.date} ${mxDate(x.date)} ${x.v.type} ${mxVchNo(x.v)}`.toLowerCase().includes(q));
+  return { l, all, R, open, closing, rows, inRange, dr: r2(inRange.reduce((s, x) => s + x.dr, 0)), cr: r2(inRange.reduce((s, x) => s + x.cr, 0)) };
+}
+function mxLedBody(ledgerId){
+  const l = ledgerOf(ledgerId), party = vxIsParty(l);
+  if(mxLed.tab==='bills' && !party) mxLed.tab = 'stmt';
+  const tabs = [['stmt', '📄 Statement'], ['month', '📊 Month by month']].concat(party ? [['bills', '🧾 Open bills']] : []);
+  const body = mxLed.tab==='month' ? mxLedMonthHtml(ledgerId) : mxLed.tab==='bills' ? mxLedBillsHtml(ledgerId) : mxLedStmtHtml(ledgerId);
+  return `<div class="panel-body mx-led-tabs" role="tablist">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${mxLed.tab===k}" class="mx-tab ${mxLed.tab===k ? 'active' : ''}" data-mx-led-tab="${k}">${t}</button>`).join('')}</div>${body}`;
+}
+function mxLedStmtHtml(ledgerId){
+  const d = mxLedStmtData(ledgerId), l = d.l;
+  const chip = (k, lab) => `<button type="button" class="filter-chip ${ledgerStmtRange===k ? 'active' : ''}" data-stmt-range="${k}">${lab}</button>`;
+  const shown = d.rows.length > ledgerStmtLimit ? d.rows.slice(d.rows.length - ledgerStmtLimit) : d.rows;
+  const earlier = d.rows.length - shown.length;
+  const last = d.all.length ? d.all[d.all.length - 1].date : '';
+  const lim = Number(l.creditLimit) || 0, use = lim ? Math.max(0, ledgerBalance(l.id)) / lim : 0;
+  const bal = (x) => `₹${fmt(Math.abs(x))} ${balanceLabel(x)}`;
+  return `<div class="panel-body stmt-toolbar">
+      ${moduleSearchBox('stmtSearchInput', 'Search this statement…', ledgerStmtQuery)}
+      <div class="filter-chips">${chip('all', 'All')}${chip('fy', 'This FY')}${chip('90', 'Last 90 days')}${chip('month', 'This month')}${chip('custom', 'Custom…')}</div>
+      ${ledgerStmtRange==='custom' ? `<span class="mx-range"><input type="date" id="mxStmtFrom" aria-label="From date" value="${escapeAttr(mxLed.from)}"> – <input type="date" id="mxStmtTo" aria-label="To date" value="${escapeAttr(mxLed.to)}"></span>` : ''}
+      <span class="mx-led-actions"><button type="button" class="btn small secondary" data-mx-led="csv">⬇ Excel</button><button type="button" class="btn small secondary" data-mx-led="print">🖨 Print</button>${vxIsParty(l) ? `<button type="button" class="btn small secondary" data-mx-led="wa" title="Send the balance on WhatsApp">💬 WhatsApp</button>` : ''}</span>
+    </div>
+    <div class="panel-body mx-kpis">
+      <div><span>Opening · ${escapeHtml(d.R.label)}</span><b>${bal(d.open)}</b></div>
+      <div><span>Debits</span><b>₹${fmt(d.dr)}</b></div>
+      <div><span>Credits</span><b>₹${fmt(d.cr)}</b></div>
+      <div><span>Closing</span><b class="${d.closing >= 0 ? 'pos' : 'neg'}">${bal(d.closing)}</b></div>
+      <div><span>Last entry</span><b>${last ? escapeHtml(mxDate(last)) : '—'}</b></div>
+      ${lim ? `<div class="mx-limit"><span>Credit limit used</span><b>${Math.round(use * 100)}% of ₹${fmt(lim)}</b><i><em style="width:${Math.min(100, Math.round(use * 100))}%" class="${use > 1 ? 'over' : use > .8 ? 'warn' : ''}"></em></i></div>` : ''}
+    </div>
+    <div class="panel-body" style="padding:0;">
+      ${earlier > 0 ? `<div class="table-more" style="border-bottom:1px solid var(--border);"><button class="btn secondary small" id="stmtShowEarlierBtn" type="button">Show earlier entries (${earlier} more)</button></div>` : ''}
+      <div class="table-scroll"><table class="rb-card-table mx-stmt">
+        <tr><th>Date</th><th>Particulars</th><th>Voucher</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr>
+        ${ledgerStmtQuery.trim() ? '' : `<tr class="mx-bf"><td class="muted ccard-title" data-label="Date">${d.R.from > '0000-00-00' ? escapeHtml(mxDate(d.R.from)) : '—'}</td><td class="ccard-title" data-label="Particulars">${d.R.from > '0000-00-00' ? 'Balance brought forward' : 'Opening balance'}</td><td data-label="Voucher"></td><td class="num" data-label="Debit"></td><td class="num" data-label="Credit"></td><td class="num ccard-amount" data-label="Balance">${bal(d.open)}</td></tr>`}
+        ${shown.map(x => `<tr class="mx-stmt-row" data-mx-peek="${escapeAttr(x.v.id)}" tabindex="0" title="Open this voucher">
+          <td class="muted ccard-title" data-label="Date">${escapeHtml(mxDate(x.date))}</td>
+          <td class="ccard-title" data-label="Particulars"><div class="mx-contra">${escapeHtml(x.contra)}</div>${x.narr ? `<div class="muted mx-narr">${escapeHtml(x.narr)}</div>` : ''}</td>
+          <td data-label="Voucher"><span class="mx-vt">${escapeHtml(x.v.type)}</span>${mxVchNo(x.v) ? `<div class="mx-no">${escapeHtml(mxVchNo(x.v))}</div>` : ''}</td>
+          <td class="num" data-label="Debit">${x.dr ? fmt(x.dr) : ''}</td><td class="num" data-label="Credit">${x.cr ? fmt(x.cr) : ''}</td>
+          <td class="num ccard-amount ${x.run >= 0 ? 'pos' : 'neg'}" data-label="Balance">${fmt(Math.abs(x.run))} ${balanceLabel(x.run)}</td></tr>`).join('')}
+        ${d.rows.length ? `<tr class="stmt-totals"><td class="ccard-title" data-label="Date">—</td><td class="ccard-title" data-label="Particulars">${ledgerStmtQuery.trim() ? 'Totals (matching entries)' : 'Totals for the period'}</td><td data-label="Voucher"></td><td class="num" data-label="Debit">${fmt(ledgerStmtQuery.trim() ? r2(d.rows.reduce((s, x) => s + x.dr, 0)) : d.dr)}</td><td class="num" data-label="Credit">${fmt(ledgerStmtQuery.trim() ? r2(d.rows.reduce((s, x) => s + x.cr, 0)) : d.cr)}</td><td class="num ccard-amount" data-label="Balance">${ledgerStmtQuery.trim() ? '' : bal(d.closing)}</td></tr>`
+          : `<tr><td colspan="6" class="empty">${d.all.length ? 'No entries in this period or search.' : 'No transactions on this ledger yet.'}</td></tr>`}
+      </table></div>
+    </div>`;
+}
+function mxLedMonths(ledgerId){
+  const all = mxLedLines(ledgerId), l = ledgerOf(ledgerId);
+  const today = vxToday();
+  let start = all.length ? all[0].date.slice(0, 7) : today.slice(0, 7);
+  const endM = today.slice(0, 7) > (all.length ? all[all.length - 1].date.slice(0, 7) : '') ? today.slice(0, 7) : all[all.length - 1].date.slice(0, 7);
+  const months = []; let [y, m] = start.split('-').map(Number);
+  for(let guard = 0; guard < 600; guard++){ const k = `${y}-${String(m).padStart(2, '0')}`; months.push(k); if(k >= endM) break; m++; if(m > 12){ m = 1; y++; } }
+  const recent = months.slice(-24);
+  let run = Number(l.opening) || 0; let i = 0;
+  const out = [];
+  months.forEach(k => { let dr = 0, cr = 0; while(i < all.length && all[i].date.slice(0, 7)===k){ dr += all[i].dr; cr += all[i].cr; run = all[i].run; i++; } if(recent.includes(k)) out.push({ k, dr: r2(dr), cr: r2(cr), close: r2(run) }); });
+  return out;
+}
+function mxLedMonthHtml(ledgerId){
+  const ms = mxLedMonths(ledgerId);
+  if(!ms.length) return '<div class="panel-body"><div class="empty">No transactions yet.</div></div>';
+  const max = Math.max(1, ...ms.map(x => Math.abs(x.close)));
+  const W = 640, H = 120, bw = W / ms.length;
+  const bars = ms.map((x, i) => { const h = Math.max(1, Math.abs(x.close) / max * (H - 18)); return `<rect x="${(i * bw + bw * .15).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${(bw * .7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" class="${x.close >= 0 ? 'mx-b-dr' : 'mx-b-cr'}"><title>${escapeHtml(mxMonthLabel(x.k))}: ₹${fmt(Math.abs(x.close))} ${balanceLabel(x.close)}</title></rect>`; }).join('');
+  return `<div class="panel-body"><svg class="mx-led-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Closing balance for each month">${bars}</svg><div class="mx-legend"><span><i class="mx-b-dr"></i>Debit balance</span><span><i class="mx-b-cr"></i>Credit balance</span></div></div>
+    <div class="panel-body" style="padding:0;"><div class="table-scroll"><table class="rb-card-table"><tr><th>Month</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Closing balance</th><th></th></tr>
+    ${ms.slice().reverse().map(x => `<tr><td class="ccard-title" data-label="Month">${escapeHtml(mxMonthLabel(x.k))}</td><td class="num" data-label="Debit">${x.dr ? fmt(x.dr) : '—'}</td><td class="num" data-label="Credit">${x.cr ? fmt(x.cr) : '—'}</td><td class="num ccard-amount ${x.close >= 0 ? 'pos' : 'neg'}" data-label="Closing">${fmt(Math.abs(x.close))} ${balanceLabel(x.close)}</td><td data-label=""><button type="button" class="linklike" data-mx-led-month="${x.k}">See entries →</button></td></tr>`).join('')}
+    </table></div></div>`;
+}
+function mxMonthLabel(k){ const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month:'short', year:'numeric' }); }
+function mxLedBillsHtml(ledgerId){
+  const l = ledgerOf(ledgerId), cust = vxIsCustomerLedger(l), today = vxToday();
+  const days = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
+  const bills = vxOpenBills(ledgerId).map(b => { const due = l.creditDays && b.date ? addDays(b.date, Number(l.creditDays)) : ''; return Object.assign({}, b, { age: b.date ? Math.max(0, days(b.date, today)) : 0, due, late: due && due < today ? days(due, today) : 0 }); });
+  if(!bills.length) return `<div class="panel-body"><div class="empty">✓ No open ${cust ? 'invoices' : 'bills'} — everything is settled.</div></div>`;
+  const B = [['0–30 days', 0, 30], ['31–60', 31, 60], ['61–90', 61, 90], ['Over 90', 91, 1e9]].map(([lab, a, z]) => ({ lab, amt: r2(bills.filter(b => b.age >= a && b.age <= z).reduce((s, b) => s + b.open, 0)) }));
+  const tot = r2(bills.reduce((s, b) => s + b.open, 0));
+  return `<div class="panel-body mx-kpis mx-ageing">${B.map(b => `<div><span>${b.lab}</span><b class="${b.lab==='Over 90' && b.amt ? 'neg' : ''}">₹${fmt(b.amt)}</b></div>`).join('')}<div><span>Total open</span><b>₹${fmt(tot)}</b></div>
+      <div class="mx-bills-act"><button type="button" class="btn small" data-mx-led="settle">${cust ? '💳 Record receipt' : '💳 Record payment'}</button></div></div>
+    <div class="panel-body" style="padding:0;"><div class="table-scroll"><table class="rb-card-table"><tr><th>Date</th><th>${cust ? 'Invoice' : 'Bill'}</th><th class="num">Amount</th><th class="num">Still open</th><th class="num">Age</th><th>Due</th></tr>
+    ${bills.map(b => `<tr ${b.vid!=='opening' ? `class="mx-stmt-row" data-mx-peek="${escapeAttr(b.vid)}" tabindex="0"` : ''}><td class="ccard-title" data-label="Date">${b.date && b.date!=='0000-00-00' ? escapeHtml(mxDate(b.date)) : '—'}</td><td data-label="${cust ? 'Invoice' : 'Bill'}">${escapeHtml(vxBillName(b))}</td><td class="num" data-label="Amount">${fmt(b.amount)}</td><td class="num ccard-amount" data-label="Still open">${fmt(b.open)}</td><td class="num" data-label="Age">${b.age} d</td><td data-label="Due">${b.due ? `${escapeHtml(mxDate(b.due))}${b.late ? ` <span class="attn-pill neg">${b.late} d late</span>` : ''}` : '<span class="muted">No credit period set</span>'}</td></tr>`).join('')}
+    </table></div></div>`;
+}
+ledgerStatement = (o => function(ledgerId){
+  const h = o.apply(this, arguments);
+  try{
+    const cut = h.indexOf('<div class="panel-body stmt-toolbar">');
+    const l = ledgerOf(ledgerId);
+    if(cut < 0 || !l) return h;
+    return h.slice(0, cut) + mxLedBody(ledgerId) + '</div>';
+  }catch(e){ console.error(e); return h; }
+})(ledgerStatement);
+function mxLedExport(ledgerId, kind){
+  const d = mxLedStmtData(ledgerId), l = d.l;
+  if(kind==='csv'){
+    const rows = [['Date', 'Particulars', 'Narration', 'Voucher type', 'Voucher No.', 'Debit', 'Credit', 'Balance'], ['', d.R.from > '0000-00-00' ? 'Balance brought forward' : 'Opening balance', '', '', '', '', '', `${r2(Math.abs(d.open)).toFixed(2)} ${balanceLabel(d.open)}`]]
+      .concat(d.rows.map(x => [mxDate(x.date), x.contra, x.narr, x.v.type, mxVchNo(x.v), x.dr ? x.dr.toFixed(2) : '', x.cr ? x.cr.toFixed(2) : '', `${r2(Math.abs(x.run)).toFixed(2)} ${balanceLabel(x.run)}`]))
+      .concat([['', 'Closing balance', '', '', '', d.dr.toFixed(2), d.cr.toFixed(2), `${r2(Math.abs(d.closing)).toFixed(2)} ${balanceLabel(d.closing)}`]]);
+    vxDownload(`${l.name.replace(/[^\w\- ]+/g, '').trim() || 'Ledger'}_statement.csv`, mxCsv(rows));
+    return;
+  }
+  if(kind==='print'){
+    const bal = x => `₹${fmt(Math.abs(x))} ${balanceLabel(x)}`;
+    mxPrintDoc(`Statement of account — ${l.name} · ${d.R.label}`, `${l.address ? `<p class="m">${escapeHtml(l.address)}</p>` : ''}<div class="k"><div>Opening<b>${bal(d.open)}</b></div><div>Debits<b>₹${fmt(d.dr)}</b></div><div>Credits<b>₹${fmt(d.cr)}</b></div><div>Closing<b>${bal(d.closing)}</b></div></div>
+      <table><tr><th>Date</th><th>Particulars</th><th>Voucher</th><th class="n">Debit</th><th class="n">Credit</th><th class="n">Balance</th></tr><tr><td></td><td>${d.R.from > '0000-00-00' ? 'Balance brought forward' : 'Opening balance'}</td><td></td><td></td><td></td><td class="n">${bal(d.open)}</td></tr>
+      ${d.rows.map(x => `<tr><td>${escapeHtml(mxDate(x.date))}</td><td>${escapeHtml(x.contra)}${x.narr ? `<div class="m">${escapeHtml(x.narr)}</div>` : ''}</td><td>${escapeHtml(x.v.type)} ${escapeHtml(mxVchNo(x.v))}</td><td class="n">${x.dr ? fmt(x.dr) : ''}</td><td class="n">${x.cr ? fmt(x.cr) : ''}</td><td class="n">${bal(x.run)}</td></tr>`).join('')}
+      <tr class="t"><td></td><td>Closing balance</td><td></td><td class="n">${fmt(d.dr)}</td><td class="n">${fmt(d.cr)}</td><td class="n">${bal(d.closing)}</td></tr></table>`);
+    return;
+  }
+  if(kind==='wa'){
+    const phone = String(l.mobile || l.phone || '').replace(/\D/g, '');
+    const num = phone.length===10 ? '91' + phone : phone;
+    const cust = vxIsCustomerLedger(l), b = ledgerBalance(l.id);
+    const co = (currentCompany && currentCompany.name) || '';
+    const msg = `Dear ${l.name.replace(/\s*\((Debtor|Creditor)\)\s*$/i, '')},\nAs per our books the balance on your account as on ${mxDate(vxToday())} is ₹${fmt(Math.abs(b))} ${cust ? (b >= 0 ? '(receivable from you)' : '(advance with us)') : (b <= 0 ? '(payable to you)' : '(advance paid to you)')}.\n${d.rows.length ? `Last entry: ${mxDate(d.rows[d.rows.length - 1].date)}, ${d.rows[d.rows.length - 1].v.type} ₹${fmt(d.rows[d.rows.length - 1].dr || d.rows[d.rows.length - 1].cr)}.\n` : ''}Please let us know if your records differ.\n— ${co}`;
+    try{ window.open(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener'); }catch(e){}
+    return msg;
+  }
+}
+
+/* =============================================== POS =============================================== */
+newPosCart = (o => function(){ const c = o.apply(this, arguments); return Object.assign(c, { billDisc:'', billDiscPct:false, tenders:[], returnMode:false }); })(newPosCart);
+function mxPosItemRates(){ try{ return !(typeof rbIntlOn==='function' && rbIntlOn()); }catch(e){ return true; } }
+function mxPosRateOf(it){ const m = state.items.find(x => x.id===it.itemId); if(mxPosItemRates() && m && m.gstRate!=null && m.gstRate!=='' && !isNaN(Number(m.gstRate))) return Number(m.gstRate); return Number(pos.gstRate) || 0; }
+posCartTotals = (o => function(){
+  const base = o.apply(this, arguments);
+  if(!pos) return base;
+  try{
+    const gross = r2(itemsSubtotal(pos.items));
+    const raw = Number(pos.billDisc) || 0;
+    const bd = raw > 0 ? Math.min(gross, r2(pos.billDiscPct ? gross * Math.min(raw, 100) / 100 : raw)) : 0;
+    const f = gross > 0 ? (gross - bd) / gross : 1;
+    const byRate = {};
+    let tax = 0;
+    pos.items.forEach(it => { const r = mxPosRateOf(it), amt = itemLineAmount(it) * f; byRate[r] = (byRate[r] || 0) + amt; tax += amt * r / 100; });
+    tax = r2(tax);
+    const subtotal = r2(gross - bd);
+    let total = r2(subtotal + tax), round = 0;
+    if(mxStore().pos.roundOff && total > 0){ const rt = Math.round(total); round = r2(rt - total); total = rt; }
+    const rates = Object.keys(byRate);
+    return { subtotal, rate: rates.length===1 ? Number(rates[0]) : base.rate, taxVal: tax, total, gross, billDisc: bd, round, byRate, mixed: rates.length > 1 };
+  }catch(e){ console.error(e); return base; }
+})(posCartTotals);
+rbPosTaxLabel = (o => function(rate){
+  try{ if(pos && mxPosItemRates() && posCartTotals().mixed) return pos.supply==='intra' ? 'CGST+SGST (item rates)' : 'IGST (item rates)'; }catch(e){}
+  return o.apply(this, arguments);
+})(rbPosTaxLabel);
+// CGST and SGST halves always add back to the tax (an odd paisa goes to SGST)
+rbPosTaxEntries = (o => function(entries, taxVal){
+  if(!(taxVal > 0) || (typeof rbIntlOn==='function' && rbIntlOn()) || !pos || pos.supply!=='intra') return o.apply(this, arguments);
+  const c = r2(taxVal / 2); entries.push({ ledgerId:'l_ocgst', dr:0, cr:c }); entries.push({ ledgerId:'l_osgst', dr:0, cr: r2(taxVal - c) });
+})(rbPosTaxEntries);
+function mxPosTenderLedgers(){ return state.ledgers.filter(l => ['cash', 'bank'].includes(bucketOf(l))); }
+function mxPosSplit(total){
+  const extra = (pos.tenders || []).filter(t => t.ledgerId && (Number(t.amount) || 0) > 0).map(t => ({ ledgerId: t.ledgerId, amount: r2(Math.min(Number(t.amount) || 0, total)) }));
+  let e = r2(extra.reduce((s, t) => s + t.amount, 0));
+  if(e > total){ e = total; }
+  return { extra, extraTotal: e, first: r2(Math.max(0, total - e)) };
+}
+function mxPosBreakHtml(){
+  const t = posCartTotals();
+  const rows = [];
+  if(t.billDisc) rows.push(`<div class="totals-line mx-pl"><span class="muted">Items</span><span>${rbSym()}${fmt(t.gross)}</span></div><div class="totals-line mx-pl"><span class="muted">Bill discount${pos.billDiscPct ? ` (${Number(pos.billDisc)}%)` : ''}</span><span>−${rbSym()}${fmt(t.billDisc)}</span></div>`);
+  if(t.mixed && t.taxVal > 0) rows.push(`<div class="mx-rates">${Object.keys(t.byRate).sort((a, b) => a - b).map(r => `<span>${r}% on ${rbSym()}${fmt(r2(t.byRate[r]))}</span>`).join('')}</div>`);
+  return rows.join('');
+}
+function mxPosRoundHtml(){ const t = posCartTotals(); return t.round ? `<div class="totals-line mx-pl"><span class="muted">Round off</span><span>${t.round > 0 ? '+' : '−'}${rbSym()}${fmt(Math.abs(t.round))}</span></div>` : ''; }
+function mxPosQrHtml(){
+  const s = (currentCompany && currentCompany.invoiceSettings) || {};
+  if(!pos || !pos.collectPayment || pos.returnMode || !s.upiVpa || !mxPosItemRates()) return '';
+  const t = posCartTotals(); if(!(t.total > 0)) return '';
+  // with a split payment the QR asks only for the split part (typically the UPI share)
+  const sp = mxPosSplit(t.total), amt = sp.extra.length ? sp.extraTotal : t.total;
+  if(!(amt > 0)) return '';
+  const svg = qrCodeSvg(upiIntentUrl(s.upiVpa, s.upiPayeeName || currentCompany.name, amt, 'POS sale'), 3);
+  if(!svg) return '';
+  return `<details class="mx-upi" ${mxLocal('posQr', false) ? 'open' : ''}><summary>📱 UPI QR for ${rbSym()}${fmt(amt)}</summary><div class="mx-upi-body">${svg}<div class="muted">Customer scans with any UPI app · pays ${escapeHtml(s.upiVpa)}</div></div></details>`;
+}
+function mxPosDiscHtml(){
+  return `<div class="mx-pos-row mx-pos-disc"><label class="mx-lbl" for="mxPosDisc">Bill discount</label><input type="number" id="mxPosDisc" min="0" step="0.01" value="${escapeAttr(pos.billDisc)}" placeholder="0"><select id="mxPosDiscType" aria-label="Discount in rupees or percent"><option value="amt" ${pos.billDiscPct ? '' : 'selected'}>${rbSym()}</option><option value="pct" ${pos.billDiscPct ? 'selected' : ''}>%</option></select>
+    <label class="mx-check"><input type="checkbox" id="mxPosRound" ${mxStore().pos.roundOff ? 'checked' : ''}> Round to ${rbSym()}1</label></div>`;
+}
+function mxPosPayHtml(){
+  if(!pos.collectPayment || pos.returnMode) return '';
+  const t = posCartTotals(), tl = mxPosTenderLedgers(), sp = mxPosSplit(t.total);
+  return `<div class="mx-split">${(pos.tenders || []).map((x, i) => `<div class="mx-pos-row"><span class="mx-lbl">＋</span><select data-mx-tender-l="${i}" aria-label="Also paid by">${tl.map(l => `<option value="${escapeAttr(l.id)}" ${x.ledgerId===l.id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}</select><input type="number" min="0" step="0.01" data-mx-tender-a="${i}" value="${escapeAttr(x.amount)}" placeholder="Amount" aria-label="Amount paid this way"><button type="button" class="mx-x" data-mx-tender-rm="${i}" aria-label="Remove this payment">×</button></div>`).join('')}
+      <div class="mx-pos-row"><button type="button" class="btn small secondary" data-mx-pos="split">＋ Split payment</button><span class="muted" id="mxSplitNote">${sp.extra.length ? `First tender takes ${rbSym()}${fmt(sp.first)}` : 'Part cash, part UPI or card'}</span></div></div>
+    <div id="mxPosQr">${mxPosQrHtml()}</div>`;
+}
+viewPOS = (o => function(){
+  if(!pos) pos = newPosCart();
+  let h = o.apply(this, arguments);
+  try{
+    const ret = pos.returnMode;
+    const bar = `<div class="mx-pos-bar"><button type="button" class="btn small ${ret ? 'mx-ret-on' : 'secondary'}" data-mx-pos="return" title="F7">↩ ${ret ? 'Return mode on' : 'Return / refund'}</button><button type="button" class="btn small secondary" data-mx-pos="day" title="F8">📊 Today's summary</button><span class="mx-keys" aria-label="Keyboard shortcuts"><kbd>F2</kbd> search <kbd>F4</kbd> hold <kbd>F7</kbd> return <kbd>F9</kbd> complete</span></div>${ret ? '<div class="mx-ret-banner">↩ <b>Return mode.</b> Completing posts a Credit Note, takes the items back into stock and, if “Collect payment” is ticked, records the refund.</div>' : ''}`;
+    h = h.replace('<div class="pos-layout">', bar + '<div class="pos-layout">');
+    const top = mxPosTopSellers();
+    if(top.length && !(pos.search || '').trim()) h = h.replace('<div class="pos-item-grid">', `<div class="mx-quick"><span class="muted">⭐ Top sellers</span>${top.map(it => `<button type="button" class="vx-chip" data-pos-add-item="${escapeAttr(it.id)}">${escapeHtml(it.name)}</button>`).join('')}</div><div class="pos-item-grid">`);
+    h = h.replace('<div class="totals-line" style="justify-content:space-between;margin-top:10px;"><span class="muted">Subtotal</span>', `${mxPosDiscHtml()}<div id="mxPosBreak">${mxPosBreakHtml()}</div><div class="totals-line" style="justify-content:space-between;margin-top:10px;"><span class="muted">Subtotal</span>`);
+    h = h.replace('<div class="pos-section-label">Customer &amp; Payment</div>', `<div id="mxPosRoundLine">${mxPosRoundHtml()}</div><div class="pos-section-label">Customer &amp; Payment</div>`);
+    h = h.replace('<label class="pos-checkbox-row small">', `${mxPosPayHtml()}<label class="pos-checkbox-row small">`);
+    if(mxPosItemRates() && pos.items.some(it => { const m = state.items.find(x => x.id===it.itemId); return m && m.gstRate!=null && m.gstRate!==''; })) h = h.replace(/<summary>GST — ([\d.]+)%,/, '<summary>GST — item rates (others $1%),').replace('<label>GST Rate</label>', '<label>Rate for items without one</label>');
+    if(ret){ h = h.replace('>✅ Complete Sale</button>', '>↩ Complete Return</button>').replace('Collect payment now', 'Refund now'); }
+  }catch(e){ console.error(e); }
+  return h;
+})(viewPOS);
+updatePosTotals = (o => function(){
+  const r = o.apply(this, arguments);
+  try{
+    const b = document.getElementById('mxPosBreak'); if(b) b.innerHTML = mxPosBreakHtml();
+    const rl = document.getElementById('mxPosRoundLine'); if(rl) rl.innerHTML = mxPosRoundHtml();
+    const q = document.getElementById('mxPosQr'); if(q && !q.contains(document.activeElement)) q.innerHTML = mxPosQrHtml();
+    const t = posCartTotals(), sp = mxPosSplit(t.total), n = document.getElementById('mxSplitNote');
+    if(n && sp.extra.length) n.textContent = `First tender takes ${rbSym()}${fmt(sp.first)}`;
+    // the change due is worked out on what the first tender has to cover
+    const ti = document.getElementById('posAmountTendered'), ch = document.getElementById('posChangeLine');
+    if(ch && sp.extra.length){ const tend = ti ? (Number(ti.value) || 0) : 0; ch.className = 'totals-line ' + (tend >= sp.first ? 'balanced' : 'unbalanced'); ch.innerHTML = `<span>${tend >= sp.first ? 'Change Due' : 'Amount Due'}</span><span>${rbSym()}${fmt(Math.abs(r2(tend - sp.first)))}</span>`; }
+  }catch(e){}
+  return r;
+})(updatePosTotals);
+function mxPosTopSellers(){
+  if(rbMemo) return rbMemoGet('__mxTopSellers', calc); return calc();
+  function calc(){
+    const from = addDays(vxToday(), -30), qty = {};
+    let list = state.vouchers.filter(v => v.type==='Sales' && v.date >= from && v.items);
+    if(list.length < 3) list = state.vouchers.filter(v => v.type==='Sales' && v.items);
+    list.forEach(v => v.items.forEach(it => { if(it.itemId) qty[it.itemId] = (qty[it.itemId] || 0) + (Number(it.qty) || 0); }));
+    return Object.keys(qty).sort((a, b) => qty[b] - qty[a]).map(id => state.items.find(x => x.id===id)).filter(Boolean).slice(0, 8);
+  }
+}
+function mxIsPosVoucher(v){ return !!v && (v.pos===true || /^POS (Quick Sale|Return)/.test(v.narration || '')); }
+async function mxCompletePOSSale(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  if(!pos) return;
+  const lines = pos.items.filter(it => it.itemId && (Number(it.qty) || 0) > 0);
+  if(!lines.length){ toast('Add at least one item to the cart'); return; }
+  const dateStr = rbLocalYMD(new Date());
+  if(currentCompany.lockDate && dateStr <= currentCompany.lockDate){ toast(`Vouchers dated on or before ${currentCompany.lockDate} are locked. Change the lock date from Edit Company.`); return; }
+  const ret = !!pos.returnMode;
+  const newCustomerName = (!pos.collectPayment && pos.newCustomerName) ? pos.newCustomerName.trim() : '';
+  const customerId = newCustomerName ? ensureNamedDebtorLedger(newCustomerName) : (pos.customerId || ensureWalkInCustomerLedger());
+  const salesLedgerId = ensureDefaultSalesLedger();
+  const t = posCartTotals();
+  if(!ret){ const w = stockWarningFor('Sales', lines, null); if(w && !confirm(w + '\n\nComplete the sale anyway?')) return; }
+  // the bill discount is spread over the lines, so the printed lines add up to the bill
+  const f = t.gross > 0 ? t.subtotal / t.gross : 1;
+  const appliedItems = lines.map(it => { const d = Number(it.disc) || 0; const nd = f < 1 ? Math.round((100 * (1 - (1 - d / 100) * f)) * 10000) / 10000 : d; const o = { itemId: it.itemId, name: it.name, qty: Number(it.qty) || 0, rate: Number(it.rate) || 0, disc: nd }; if(mxPosItemRates()) o.gstRate = mxPosRateOf(it); if(it.note) o.note = it.note; return o; });
+  const entries = [{ ledgerId: customerId, dr: t.total, cr: 0 }, { ledgerId: salesLedgerId, dr: 0, cr: t.subtotal }];
+  rbPosTaxEntries(entries, t.taxVal);
+  if(t.round){ const ro = vxEnsureLedger('Round Off', 'iexp'); if(ro.created) await saveLedgers(); entries.push(t.round > 0 ? { ledgerId: ro.id, dr:0, cr: Math.abs(t.round) } : { ledgerId: ro.id, dr: Math.abs(t.round), cr:0 }); }
+  const now = new Date().toISOString();
+  const extra = t.billDisc ? { posBillDisc: t.billDisc } : {};
+  let main, pay = null;
+  if(!ret){
+    main = Object.assign({ id: uid('v'), date: dateStr, type:'Sales', narration:'POS Quick Sale', channel:'In-Store', entries, items: appliedItems, createdAt: now, pos:true }, extra, rbPosVatMeta(t.taxVal));
+    if(pos.collectPayment){
+      const sp = mxPosSplit(t.total), first = pos.tenderLedgerId || 'l_cash';
+      const dr = [{ ledgerId: first, dr: sp.first, cr:0 }].concat(sp.extra.map(x => ({ ledgerId: x.ledgerId, dr: x.amount, cr:0 }))).filter(e => e.dr > 0);
+      const merged = []; dr.forEach(e => { const m = merged.find(x => x.ledgerId===e.ledgerId); if(m) m.dr = r2(m.dr + e.dr); else merged.push(e); });
+      pay = { id: uid('v'), date: dateStr, type:'Receipt', narration:'POS Quick Sale — payment received' + (merged.length > 1 ? ' (split)' : ''), entries: merged.concat([{ ledgerId: customerId, dr:0, cr: t.total }]), createdAt: now, pos:true };
+    }
+  } else {
+    main = Object.assign({ id: uid('v'), date: dateStr, type:'Credit Note', narration:'POS Return', channel:'In-Store', entries: entries.map(e => ({ ledgerId: e.ledgerId, dr: e.cr, cr: e.dr })), items: appliedItems, createdAt: now, pos:true }, extra, rbPosVatMeta(t.taxVal));
+    if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: t.total }], createdAt: now, pos:true };
+  }
+  state.vouchers.push(main); if(pay) state.vouchers.push(pay);
+  const btn = document.getElementById('posCompleteSale'); if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
+  await saveVouchers();
+  try{ main.entries.forEach(e => trackLedgerUsage(main.type, e.ledgerId)); if(pay) pay.entries.forEach(e => trackLedgerUsage(pay.type, e.ledgerId)); }catch(e){}
+  try{ logVoucherAudit('create', main.id, null, voucherAuditSnapshot(main)); if(pay) logVoucherAudit('create', pay.id, null, voucherAuditSnapshot(pay)); }catch(e){}
+  const shouldPrint = !ret && currentCompany.posAlwaysPrint!==false;
+  toast(ret ? `↩ Return completed — ₹${fmt(t.total)}${pay ? ' refunded' : ''}` : `✓ Sale completed — ₹${fmt(t.total)}`, { type:'success' });
+  pos = newPosCart();
+  render();
+  if(shouldPrint) printInvoiceForVoucher(main.id);
+  return main;
+}
+completePOSSale = mxCompletePOSSale;
+function mxPosDay(date){
+  const vs = state.vouchers.filter(v => v.date===date && mxIsPosVoucher(v));
+  const sales = vs.filter(v => v.type==='Sales'), rets = vs.filter(v => v.type==='Credit Note'), rcpts = vs.filter(v => v.type==='Receipt'), refunds = vs.filter(v => v.type==='Payment');
+  const tax = v => { try{ return gstBreakdownForVoucher(v).totalTax || 0; }catch(e){ return 0; } };
+  // the bill total is the customer's line (a rounded-down bill's Round Off debit would inflate voucherAmount)
+  const bill = v => { const e = v.entries[0] || {}; return Number(v.type==='Credit Note' ? e.cr : e.dr) || voucherAmount(v); };
+  const gross = r2(sales.reduce((s, v) => s + bill(v), 0)), retAmt = r2(rets.reduce((s, v) => s + bill(v), 0));
+  const taxAmt = r2(sales.reduce((s, v) => s + tax(v), 0) - rets.reduce((s, v) => s + tax(v), 0));
+  const disc = r2(sales.reduce((s, v) => s + (Number(v.posBillDisc) || 0), 0));
+  const tenders = {};
+  rcpts.forEach(v => v.entries.forEach(e => { if((Number(e.dr) || 0) > 0){ const n = (ledgerOf(e.ledgerId) || {}).name || '?'; tenders[n] = r2((tenders[n] || 0) + Number(e.dr)); } }));
+  refunds.forEach(v => v.entries.forEach(e => { if((Number(e.cr) || 0) > 0){ const n = (ledgerOf(e.ledgerId) || {}).name || '?'; tenders[n] = r2((tenders[n] || 0) - Number(e.cr)); } }));
+  const collected = r2(Object.values(tenders).reduce((s, x) => s + x, 0));
+  const items = {};
+  sales.forEach(v => (v.items || []).forEach(it => { const k = it.name || '?'; const x = items[k] = items[k] || { qty:0, amt:0 }; x.qty += Number(it.qty) || 0; x.amt += itemLineAmount(it); }));
+  const hours = {};
+  sales.forEach(v => { if(v.createdAt){ const hr = new Date(v.createdAt).getHours(); hours[hr] = (hours[hr] || 0) + 1; } });
+  const busy = Object.keys(hours).sort((a, b) => hours[b] - hours[a])[0];
+  return { date, bills: sales.length, returns: rets.length, gross, retAmt, net: r2(gross - retAmt), tax: taxAmt, disc, tenders, collected, credit: r2(gross - retAmt - collected), items: Object.entries(items).sort((a, b) => b[1].amt - a[1].amt).slice(0, 8), busy: busy!=null ? `${String(busy).padStart(2, '0')}:00–${String((+busy + 1) % 24).padStart(2, '0')}:00` : '' };
+}
+function mxPosDayHtml(){
+  const d = mxPosDay(vxOv.date || vxToday());
+  return `<div class="vx-row" style="gap:10px;align-items:flex-end;flex-wrap:wrap"><div class="field" style="margin:0"><label for="mxPosDayDate">Date</label><input type="date" id="mxPosDayDate" value="${escapeAttr(d.date)}"></div><button type="button" class="btn small secondary" data-mx-pos="dayPrint" ${d.bills || d.returns ? '' : 'disabled'}>🖨 Print day-end report</button></div>
+    ${d.bills || d.returns ? `<div class="mx-kpis mx-kpis-ov"><div><span>Bills</span><b>${d.bills}</b></div><div><span>Sales (incl. tax)</span><b>₹${fmt(d.gross)}</b></div><div><span>Returns</span><b>${d.returns ? '−₹' + fmt(d.retAmt) : '—'}</b></div><div><span>Net sales</span><b>₹${fmt(d.net)}</b></div><div><span>Tax in net sales</span><b>₹${fmt(d.tax)}</b></div><div><span>Bill discounts</span><b>₹${fmt(d.disc)}</b></div></div>
+      <h3 class="vx-h3">💰 Money taken</h3><table class="vx-table">${Object.keys(d.tenders).length ? Object.entries(d.tenders).map(([n, a]) => `<tr><td>${escapeHtml(n)}</td><td class="num">₹${fmt(a)}</td></tr>`).join('') : '<tr><td class="muted">No payments taken at the counter</td><td></td></tr>'}<tr class="mx-trow"><td>Total collected</td><td class="num">₹${fmt(d.collected)}</td></tr>${Math.abs(d.credit) >= 0.01 ? `<tr><td>Sold on credit (to collect later)</td><td class="num">₹${fmt(d.credit)}</td></tr>` : ''}</table>
+      ${d.items.length ? `<h3 class="vx-h3">⭐ Best sellers</h3><table class="vx-table"><tr><th>Item</th><th class="num">Qty</th><th class="num">Amount</th></tr>${d.items.map(([n, x]) => `<tr><td>${escapeHtml(n)}</td><td class="num">${Math.round(x.qty * 100) / 100}</td><td class="num">₹${fmt(x.amt)}</td></tr>`).join('')}</table>` : ''}
+      ${d.busy ? `<p class="vx-muted">⏱ Busiest hour: ${escapeHtml(d.busy)}</p>` : ''}` : '<div class="empty">No counter sales on this day.</div>'}`;
+}
+function mxPosDayPrint(){
+  const d = mxPosDay(vxOv.date || vxToday());
+  mxPrintDoc(`POS day-end report — ${mxDate(d.date)}`, `<div class="k"><div>Bills<b>${d.bills}</b></div><div>Sales<b>₹${fmt(d.gross)}</b></div><div>Returns<b>₹${fmt(d.retAmt)}</b></div><div>Net sales<b>₹${fmt(d.net)}</b></div><div>Tax<b>₹${fmt(d.tax)}</b></div><div>Discounts<b>₹${fmt(d.disc)}</b></div></div>
+    <table><tr><th>Money taken</th><th class="n">Amount</th></tr>${Object.entries(d.tenders).map(([n, a]) => `<tr><td>${escapeHtml(n)}</td><td class="n">₹${fmt(a)}</td></tr>`).join('')}<tr class="t"><td>Total collected</td><td class="n">₹${fmt(d.collected)}</td></tr>${Math.abs(d.credit) >= 0.01 ? `<tr><td>Sold on credit</td><td class="n">₹${fmt(d.credit)}</td></tr>` : ''}</table>
+    ${d.items.length ? `<table><tr><th>Item</th><th class="n">Qty</th><th class="n">Amount</th></tr>${d.items.map(([n, x]) => `<tr><td>${escapeHtml(n)}</td><td class="n">${Math.round(x.qty * 100) / 100}</td><td class="n">₹${fmt(x.amt)}</td></tr>`).join('')}</table>` : ''}`);
+}
+document.addEventListener('keydown', e => {
+  if(typeof view==='undefined' || view!=='pos' || typeof screen==='undefined' || screen!=='app' || modal || (vxOv && document.getElementById('vxOverlay'))) return;
+  const k = e.key;
+  if(k==='F2'){ e.preventDefault(); document.getElementById('posSearchInput')?.focus(); return; }
+  if(k==='F4'){ e.preventDefault(); document.getElementById('posHoldSale')?.click(); return; }
+  if(k==='F7'){ e.preventDefault(); if(pos){ pos.returnMode = !pos.returnMode; render(); } return; }
+  if(k==='F8'){ e.preventDefault(); vxOpen('posday', { date: vxToday() }); return; }
+  if(k==='F9' || (k==='Enter' && (e.ctrlKey || e.metaKey))){ const b = document.getElementById('posCompleteSale'); if(b && !b.disabled){ e.preventDefault(); b.click(); } }
+});
+
+/* ============================================= CALENDAR ============================================= */
+const MX_NAT_HOLIDAYS = { '01-26': 'Republic Day', '08-15': 'Independence Day', '10-02': 'Gandhi Jayanti' };
+function mxHoliday(date){
+  const own = mxStore().cal.holidays.find(h => h.date===date || (h.yearly && h.date.slice(5)===date.slice(5)));
+  if(own) return own.name;
+  try{ if(rbIsIndia()) return MX_NAT_HOLIDAYS[date.slice(5)] || ''; }catch(e){}
+  return '';
+}
+function mxAddMonths(d, n){ const [y, m, dd] = d.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(Math.min(dd, last)).padStart(2, '0')}`; }
+// every occurrence of the company's own events from a year back to two years ahead
+function mxCalOccurrences(){
+  const today = vxToday(), lo = addDays(today, -366), hi = addDays(today, 731), out = [];
+  mxStore().cal.events.forEach(ev => {
+    if(!ev || !ev.date) return;
+    const push = d => { if(d >= lo && d <= hi) out.push({ ev, date: d }); };
+    if(!ev.repeat || ev.repeat==='none'){ push(ev.date); return; }
+    let d = ev.date, n = 0;
+    while(d <= hi && n < 800){ push(d); n++; d = ev.repeat==='weekly' ? addDays(ev.date, 7 * n) : ev.repeat==='monthly' ? mxAddMonths(ev.date, n) : mxAddMonths(ev.date, 12 * n); }
+  });
+  return out;
+}
+calendarAllDataEvents = (o => function(){
+  const ev = o.apply(this, arguments);
+  try{
+    const today = vxToday();
+    mxCalOccurrences().forEach(({ ev: e, date }) => {
+      const done = (e.done || []).includes(date);
+      const rep = e.repeat && e.repeat!=='none';
+      const severity = done ? 'pastInfo' : date < today ? (rep ? 'pastInfo' : 'overdue') : date <= addDays(today, 3) ? 'dueSoon' : 'upcoming';
+      const money = Number(e.amount) > 0 ? ` · ${e.flow==='in' ? 'expect' : 'pay'} ₹${fmt(e.amount)}` : '';
+      ev.push({ date, type:'myEvent', severity, mxId: e.id, done, voucherId: e.id + '@' + date, title: `${done ? '✓ ' : ''}${e.title}`, detail: `${e.time ? e.time + ' · ' : ''}${rep ? { weekly:'Every week', monthly:'Every month', yearly:'Every year' }[e.repeat] : 'One-off'}${money}${e.note ? ' · ' + e.note : ''}`, amount: Number(e.amount) || 0, flow: e.flow });
+    });
+  }catch(e){ console.error(e); }
+  return ev;
+})(calendarAllDataEvents);
+calEventIcon = (o => function(t){ return t==='myEvent' ? '📌' : o.apply(this, arguments); })(calEventIcon);
+calEventTypeLabel = (o => function(t){ return t==='myEvent' ? 'My events' : o.apply(this, arguments); })(calEventTypeLabel);
+calendarEventRow = (o => function(e){
+  if(!e || e.type!=='myEvent') return o.apply(this, arguments);
+  const color = calEventColor(e.severity);
+  return `<div class="cal-agenda-row mx-cal-row${e.done ? ' is-done' : ''}">
+    <label class="mx-cal-done" title="${e.done ? 'Mark as not done' : 'Mark as done'}"><input type="checkbox" data-mx-cal-done="${escapeAttr(e.mxId + '|' + e.date)}" ${e.done ? 'checked' : ''} aria-label="Done: ${escapeAttr(e.title)}"></label>
+    <div style="flex:1;min-width:0;"><div class="title">${escapeHtml(e.title)}</div><div class="detail">${escapeHtml(e.detail)}</div></div>
+    <span class="pill" style="background:color-mix(in srgb, ${color} 15%, var(--surface));color:${color};flex-shrink:0;">${e.done ? 'Done' : calEventSeverityLabel(e.severity)}</span>
+    <button type="button" class="btn small secondary" data-mx-cal-edit="${escapeAttr(e.mxId)}" aria-label="Edit ${escapeAttr(e.title)}">✎</button>
+  </div>`;
+})(calendarEventRow);
+function mxCalCash(year, month){
+  const key = `__mxCalCash${year}-${month}`;
+  const calc = () => {
+    const mp = `${year}-${String(month + 1).padStart(2, '0')}`, map = {};
+    state.vouchers.forEach(v => {
+      if(!v.date.startsWith(mp) || v.type==='Contra') return;
+      v.entries.forEach(e => { const b = bucketOf(ledgerOf(e.ledgerId)); if(b!=='cash' && b!=='bank') return; const x = map[v.date] = map[v.date] || { in:0, out:0 }; x.in += Number(e.dr) || 0; x.out += Number(e.cr) || 0; });
+    });
+    return map;
+  };
+  return rbMemo ? rbMemoGet(key, calc) : calc();
+}
+function mxYearGrid(year){
+  const today = vxToday(), counts = {};
+  state.vouchers.forEach(v => { if(v.date.startsWith(String(year))) counts[v.date] = (counts[v.date] || 0) + 1; });
+  const evs = {}; calendarEventsForRange(`${year}-01-01`, `${year}-12-31`).forEach(e => { (evs[e.date] = evs[e.date] || []).push(e); });
+  const lvl = n => !n ? 0 : n <= 2 ? 1 : n <= 5 ? 2 : 3;
+  let html = '<div class="mx-year">';
+  for(let m = 0; m < 12; m++){
+    const first = new Date(year, m, 1).getDay(), days = new Date(year, m + 1, 0).getDate();
+    let cells = '<span class="mx-yd h">S</span><span class="mx-yd h">M</span><span class="mx-yd h">T</span><span class="mx-yd h">W</span><span class="mx-yd h">T</span><span class="mx-yd h">F</span><span class="mx-yd h">S</span>';
+    for(let i = 0; i < first; i++) cells += '<span class="mx-yd e"></span>';
+    let mv = 0, me = 0;
+    for(let d = 1; d <= days; d++){
+      const ds = `${year}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`, n = counts[ds] || 0, e = evs[ds] || [];
+      mv += n; me += e.length;
+      const od = e.some(x => x.severity==='overdue'), hol = mxHoliday(ds);
+      cells += `<button type="button" class="mx-yd l${lvl(n)}${ds===today ? ' today' : ''}${od ? ' od' : e.length ? ' ev' : ''}${hol ? ' hol' : ''}" data-mx-cal-go="${ds}" title="${escapeAttr(`${mxDate(ds)}${hol ? ' · ' + hol : ''} · ${n} voucher${n===1 ? '' : 's'}${e.length ? ' · ' + e.map(x => x.title).join(', ') : ''}`)}">${d}</button>`;
+    }
+    html += `<div class="mx-ym"><button type="button" class="mx-ym-h" data-mx-cal-go="${year}-${String(m + 1).padStart(2, '0')}-01">${new Date(year, m, 1).toLocaleDateString('en-IN', { month:'long' })}<span class="muted">${mv} vch${me ? ` · ${me} due` : ''}</span></button><div class="mx-ygrid">${cells}</div></div>`;
+  }
+  return html + '</div><div class="cal-legend"><span class="cal-legend-item"><span class="mx-yd l1 sw"></span>1–2 vouchers</span><span class="cal-legend-item"><span class="mx-yd l2 sw"></span>3–5</span><span class="cal-legend-item"><span class="mx-yd l3 sw"></span>6+</span><span class="cal-legend-item"><span class="mx-yd od sw"></span>Overdue item</span><span class="cal-legend-item"><span class="mx-yd ev sw"></span>Due date or event</span></div>';
+}
+// expected money in and out for the next 30 days, from due dates already in the books
+function mxForecast(){
+  const today = vxToday(), end = addDays(today, 30);
+  const start = r2(state.ledgers.filter(l => ['cash', 'bank'].includes(bucketOf(l))).reduce((s, l) => s + ledgerBalance(l.id), 0));
+  const items = []; let odIn = 0, odOut = 0;
+  calendarAllDataEvents().forEach(e => {
+    if(isCalEventDismissed(e)) return;
+    const amt = Number(e.amount) || 0; if(!(amt > 0)) return;
+    const dir = e.type==='invoiceDue' ? 1 : e.type==='billDue' ? -1 : e.type==='myEvent' ? (e.done ? 0 : e.flow==='in' ? 1 : -1) : 0;
+    if(!dir) return;
+    if(e.date < today){ if(e.type!=='myEvent'){ if(dir > 0) odIn += amt; else odOut += amt; } return; }
+    if(e.date <= end) items.push({ date: e.date, amt: dir * amt, title: e.title });
+  });
+  (state.recurringTemplates || []).forEach(t => {
+    if(!t.active || !t.nextDueDate || !(Number(t.amount) > 0)) return;
+    const dir = t.type==='Payment' ? -1 : t.type==='Receipt' ? 1 : 0; if(!dir) return;
+    let d = t.nextDueDate, n = 0;
+    while(d <= end && n < 60){ if(d >= today) items.push({ date: d, amt: dir * Number(t.amount), title: `${t.name} (recurring)` }); n++; d = t.frequency==='weekly' ? addDays(t.nextDueDate, 7 * n) : t.frequency==='yearly' ? mxAddMonths(t.nextDueDate, 12 * n) : t.frequency==='quarterly' ? mxAddMonths(t.nextDueDate, 3 * n) : t.frequency==='daily' ? addDays(t.nextDueDate, n) : mxAddMonths(t.nextDueDate, n); }
+  });
+  const pts = []; let bal = start, low = { bal: start, date: today };
+  for(let i = 0; i <= 30; i++){ const d = addDays(today, i); items.filter(x => x.date===d).forEach(x => { bal = r2(bal + x.amt); }); pts.push({ d, bal }); if(bal < low.bal) low = { bal, date: d }; }
+  return { start, end: bal, low, items: items.sort((a, b) => a.date.localeCompare(b.date)), pts, inflow: r2(items.filter(x => x.amt > 0).reduce((s, x) => s + x.amt, 0)), outflow: r2(-items.filter(x => x.amt < 0).reduce((s, x) => s + x.amt, 0)), odIn: r2(odIn), odOut: r2(odOut) };
+}
+function mxForecastHtml(){
+  const f = mxForecast();
+  // scale to the movement itself (a big balance would otherwise flatten the line); zero shows only when crossed
+  const W = 900, H = 150, vals = f.pts.map(p => p.bal);
+  let mn = Math.min(...vals), mx = Math.max(...vals);
+  if(mn > 0 && mx > 0){ const pad = Math.max((mx - mn) * 0.15, Math.abs(mx) * 0.002, 1); mn -= pad; mx += pad; }
+  else { mn = Math.min(mn, 0); mx = Math.max(mx, 0) + 1; }
+  const sy = v => (H - 8 - (v - mn) / ((mx - mn) || 1) * (H - 16)).toFixed(1);
+  const path = f.pts.map((p, i) => `${i ? 'L' : 'M'}${(i * W / 30).toFixed(1)} ${sy(p.bal)}`).join(' ');
+  const zero = mn < 0 ? `<line x1="0" x2="${W}" y1="${sy(0)}" y2="${sy(0)}" class="mx-zero"/>` : '';
+  const li = f.pts.findIndex(p => p.d===f.low.date);
+  return `<details class="panel mx-forecast" ${mxLocal('calFc', true) ? 'open' : ''}><summary class="panel-head"><h2>💧 Cash forecast — next 30 days</h2><span class="muted">${f.items.length} expected item${f.items.length===1 ? '' : 's'}</span></summary>
+    <div class="panel-body">
+      <div class="mx-kpis"><div><span>Cash &amp; bank today</span><b>₹${fmt(f.start)}</b></div><div><span>Expected in</span><b class="pos">+₹${fmt(f.inflow)}</b></div><div><span>Expected out</span><b class="neg">−₹${fmt(f.outflow)}</b></div><div><span>In 30 days</span><b class="${f.end < 0 ? 'neg' : ''}">₹${fmt(f.end)}</b></div><div><span>Lowest point</span><b class="${f.low.bal < 0 ? 'neg' : ''}">₹${fmt(f.low.bal)} · ${escapeHtml(mxDate(f.low.date))}</b></div></div>
+      ${f.low.bal < 0 ? `<div class="vx-box is-warn">⚠ Cash could run short around ${escapeHtml(mxDate(f.low.date))} — follow up receivables or move a payment.</div>` : ''}
+      <svg class="mx-fc-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Projected cash and bank balance for the next 30 days">${zero}<path d="${path}" class="mx-fc-line"/>${li > -1 ? `<circle cx="${(li * W / 30).toFixed(1)}" cy="${sy(f.low.bal)}" r="4" class="mx-fc-low"/>` : ''}</svg>
+      ${f.items.length ? `<table class="vx-table"><tr><th>Date</th><th>Expected</th><th class="num">Amount</th></tr>${f.items.slice(0, 10).map(x => `<tr><td>${escapeHtml(mxDate(x.date))}</td><td>${escapeHtml(x.title)}</td><td class="num ${x.amt >= 0 ? 'pos' : 'neg'}">${x.amt >= 0 ? '+' : '−'}₹${fmt(Math.abs(x.amt))}</td></tr>`).join('')}</table>${f.items.length > 10 ? `<div class="muted">…and ${f.items.length - 10} more</div>` : ''}` : '<div class="empty">No due dates with amounts in the next 30 days. Set credit periods on parties, or add events with an amount.</div>'}
+      ${f.odIn || f.odOut ? `<p class="vx-muted">Not in the line: ₹${fmt(f.odIn)} already overdue from customers and ₹${fmt(f.odOut)} overdue to suppliers.</p>` : ''}
+      <p class="vx-help">Built from party credit periods, recurring vouchers and your own events with an amount. It is a guide, not a promise.</p>
+    </div></details>`;
+}
+viewCalendar = (o => function(){
+  const year = calViewMode==='year';
+  if(year) calViewMode = 'month';
+  let h;
+  try{ h = o.apply(this, arguments); } finally { if(year) calViewMode = 'year'; }
+  try{
+    h = h.replace(/(<button type="button" data-cal-view="week" class="[^"]*"><span class="tab-msym">view_week<\/span>Week<\/button>)/, `$1<button type="button" data-cal-view="year" class="${year ? 'active' : ''}"><span class="tab-msym">calendar_view_month</span>Year</button>`);
+    if(year) h = h.replace('data-cal-view="month" class="active"', 'data-cal-view="month" class=""');
+    h = h.replace('<div class="cal-toolbar-utility">', `<div class="cal-toolbar-utility"><button class="btn secondary small" type="button" data-mx-cal="new" title="Add a reminder, task or holiday"><span class="tab-msym">add</span>Event</button><button class="btn secondary small ${mxLocal('calAmt', true) ? 'active' : ''}" type="button" data-mx-cal="amt" title="Show money in and out on each day">₹ Amounts</button>`);
+    if(year){
+      h = h.replace(/<div class="calendar-grid">[\s\S]*?<div class="cal-legend">[\s\S]*?<\/div>/, mxYearGrid(calState.year));
+      // the selected-day panel is the last thing the calendar draws; the year view has no selected day
+      const sel = h.indexOf('<div class="panel">\n      <div class="panel-head"><h2>' + calState.selected + '</h2>');
+      if(sel > -1) h = h.slice(0, sel);
+    } else if(calViewMode==='month'){
+      const cash = mxLocal('calAmt', true) ? mxCalCash(calState.year, calState.month) : {};
+      h = h.replace(/(data-cal-day="(\d{4}-\d{2}-\d{2})"[^>]*>\s*<span class="daynum">\d+<\/span>)/g, (m, all, ds) => {
+        const c = cash[ds], hol = mxHoliday(ds);
+        return all + (hol ? `<span class="mx-hol" title="${escapeAttr(hol)}">${escapeHtml(hol)}</span>` : '') + (c && (c.in || c.out) ? `<span class="mx-cal-amt">${c.in ? `<i class="in" title="Money in ₹${fmt(c.in)}">+${mxCompact(c.in)}</i>` : ''}${c.out ? `<i class="out" title="Money out ₹${fmt(c.out)}">−${mxCompact(c.out)}</i>` : ''}</span>` : '');
+      });
+    }
+    if(!year){
+      const hol = mxHoliday(calState.selected);
+      h = h.replace(`<div class="panel-head"><h2>${calState.selected}</h2>`, `<div class="panel-head"><h2>${escapeHtml(mxDayName(calState.selected))}${hol ? ` <span class="mx-hol-pill">${escapeHtml(hol)}</span>` : ''}</h2><span class="mx-day-act"><button type="button" class="btn small secondary" data-mx-cal="voucher">＋ Voucher</button><button type="button" class="btn small secondary" data-mx-cal="newOnDay">＋ Event</button></span>`);
+    }
+    h += mxForecastHtml();
+  }catch(e){ console.error(e); }
+  return h;
+})(viewCalendar);
+function mxCalEvHtml(){
+  const s = mxStore().cal, ev = vxOv.id ? s.events.find(x => x.id===vxOv.id) : null, f = vxOv.f = vxOv.f || (ev ? Object.assign({ kind:'event' }, ev) : { kind:'event', date: vxOv.date || calState.selected || vxToday(), title:'', time:'', repeat:'none', note:'', amount:'', flow:'out' });
+  const isHol = f.kind==='holiday';
+  return `<div class="filter-chips" style="margin-bottom:10px">${[['event', '📌 Reminder / task'], ['holiday', '🏖 Holiday']].map(([k, l]) => `<button type="button" class="filter-chip ${f.kind===k ? 'active' : ''}" data-mx-calev-kind="${k}" ${ev ? 'disabled' : ''}>${l}</button>`).join('')}</div>
+    <div class="vx-row mx-form" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <div class="field" style="margin:0;flex:1 1 260px"><label for="mxEvTitle">${isHol ? 'Holiday name' : 'What'}</label><input type="text" id="mxEvTitle" maxlength="80" value="${escapeAttr(f.title || f.name || '')}" placeholder="${isHol ? 'e.g. Diwali' : 'e.g. Call Om Traders about the overdue bill'}"></div>
+      <div class="field" style="margin:0"><label for="mxEvDate">Date</label><input type="date" id="mxEvDate" value="${escapeAttr(f.date)}"></div>
+      ${isHol ? `<label class="mx-check"><input type="checkbox" id="mxEvYearly" ${f.yearly ? 'checked' : ''}> Every year on this date</label>` : `<div class="field" style="margin:0"><label for="mxEvTime">Time</label><input type="time" id="mxEvTime" value="${escapeAttr(f.time || '')}"></div>
+      <div class="field" style="margin:0"><label for="mxEvRepeat">Repeat</label><select id="mxEvRepeat">${[['none', 'Does not repeat'], ['weekly', 'Every week'], ['monthly', 'Every month'], ['yearly', 'Every year']].map(([k, l]) => `<option value="${k}" ${(f.repeat || 'none')===k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`}
+    </div>
+    ${isHol ? '' : `<div class="vx-row mx-form" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">
+      <div class="field" style="margin:0;flex:1 1 260px"><label for="mxEvNote">Note (optional)</label><input type="text" id="mxEvNote" maxlength="160" value="${escapeAttr(f.note || '')}"></div>
+      <div class="field" style="margin:0;max-width:150px"><label for="mxEvAmt">Amount (optional)</label><input type="number" id="mxEvAmt" min="0" step="0.01" value="${escapeAttr(f.amount || '')}"></div>
+      <div class="field" style="margin:0"><label for="mxEvFlow">Money</label><select id="mxEvFlow"><option value="out" ${f.flow!=='in' ? 'selected' : ''}>Going out</option><option value="in" ${f.flow==='in' ? 'selected' : ''}>Coming in</option></select></div>
+    </div><p class="vx-help">Events with an amount count in the 30-day cash forecast. Everyone in this company sees them.</p>`}
+    <div class="vx-row" style="justify-content:space-between;margin-top:12px;gap:8px">${ev ? '<button type="button" class="btn small secondary mx-danger" data-vx-ov="mxEvDel">Delete</button>' : '<span></span>'}<button type="button" class="btn small" data-vx-ov="mxEvSave" ${isReadOnlyMode() ? 'disabled' : ''}>${ev ? 'Save changes' : isHol ? 'Add holiday' : 'Add event'}</button></div>
+    ${!ev && s.holidays.length ? `<h3 class="vx-h3">Your holidays</h3><div class="mx-hol-list">${s.holidays.slice().sort((a, b) => a.date.localeCompare(b.date)).map(x => `<span class="mx-view"><span class="filter-chip">🏖 ${escapeHtml(x.name)} · ${escapeHtml(mxDate(x.date))}${x.yearly ? ' (yearly)' : ''}</span><button type="button" class="mx-x" data-mx-hol-del="${escapeAttr(x.id)}" aria-label="Remove holiday ${escapeAttr(x.name)}">×</button></span>`).join('')}</div>` : ''}`;
+}
+async function mxCalEvSave(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const g = id => document.getElementById(id);
+  const s = mxStore().cal, f = vxOv.f || {};
+  const title = (g('mxEvTitle')?.value || '').trim(), date = g('mxEvDate')?.value || '';
+  if(!title){ toast('Give it a name'); g('mxEvTitle')?.focus(); return; }
+  if(!date){ toast('Pick a date'); return; }
+  if(f.kind==='holiday'){ s.holidays.push({ id: uid('hol'), date, name: title, yearly: !!g('mxEvYearly')?.checked }); }
+  else {
+    const rec = { title, date, time: g('mxEvTime')?.value || '', repeat: g('mxEvRepeat')?.value || 'none', note: (g('mxEvNote')?.value || '').trim(), amount: Number(g('mxEvAmt')?.value) || 0, flow: g('mxEvFlow')?.value==='in' ? 'in' : 'out' };
+    const ev = vxOv.id ? s.events.find(x => x.id===vxOv.id) : null;
+    if(ev) Object.assign(ev, rec); else s.events.push(Object.assign({ id: uid('ce'), done: [], by: vxUserName(), at: new Date().toISOString() }, rec));
+  }
+  await mxSave();
+  calState.selected = date;
+  vxClose(); render();
+  toast(f.kind==='holiday' ? '🏖 Holiday added' : '📌 Saved to the calendar', { type:'success' });
+}
+
+/* ---------- overlay tabs (shares the voucher tools sheet) ---------- */
+vxOvHtml = (o => function(){
+  const tabs = { peek:'👁 Voucher', posday:'📊 Counter sales for the day', calev:'📌 Calendar event' };
+  if(!vxOv || !tabs[vxOv.tab]) return o.apply(this, arguments);
+  let body = ''; try{ body = { peek: mxPeekHtml, posday: mxPosDayHtml, calev: mxCalEvHtml }[vxOv.tab](); }catch(e){ console.error(e); body = '<div class="empty">Could not show this.</div>'; }
+  const title = vxOv.tab==='calev' && vxOv.id ? '✎ Edit event' : tabs[vxOv.tab];
+  return `<div class="modal-overlay vx-ov-bg" data-vx-ov="bg" role="dialog" aria-modal="true" aria-label="${escapeAttr(title.replace(/^\S+\s/, ''))}"><div class="modal-card vx-ov-card${vxOv.tab==='peek' ? ' mx-peek' : ''}"><div class="panel-head"><h2>${title}</h2><button type="button" class="btn secondary small" data-vx-ov="close" aria-label="Close">✕</button></div><div class="vx-ov-body">${body}</div></div></div>`;
+})(vxOvHtml);
+vxOvClick = (o => async function(e){
+  const t = e.target, b = t.closest && t.closest('[data-mx-peek-act],[data-mx-open-ledger],[data-mx-calev-kind],[data-mx-hol-del],[data-vx-ov="mxEvSave"],[data-vx-ov="mxEvDel"],[data-mx-pos="dayPrint"]');
+  if(!b) return o.apply(this, arguments);
+  if(b.dataset.mxPeekAct){
+    const id = vxOv.vid, a = b.dataset.mxPeekAct;
+    if(a==='edit'){ vxClose(); if(openVoucherForEditing(id)){ modal = null; render(); } return; }
+    if(a==='dup'){ vxClose(); mxDuplicate(id); return; }
+    if(a==='print'){ printInvoiceForVoucher(id); return; }
+    if(a==='cheque'){ vxOpen('cheque', { vid: id }); return; }
+    if(a==='delete'){ vxClose(); const prevV = view; if(view!=='daybook'){ view = 'daybook'; daybookSearchQuery = ''; render(); } let btn = document.querySelector(`[data-delete-voucher="${id}"]`); if(!btn){ daybookLimit = 1e9; render(); btn = document.querySelector(`[data-delete-voucher="${id}"]`); } if(btn) btn.click(); else { view = prevV; render(); } return; }
+  }
+  if(b.dataset.mxOpenLedger){ vxClose(); window._selectedLedger = b.dataset.mxOpenLedger; mxLed.tab = 'stmt'; goToTab('ledgers'); return; }
+  if(b.dataset.mxCalevKind){ vxOv.f = Object.assign(vxOv.f || {}, { kind: b.dataset.mxCalevKind, title: document.getElementById('mxEvTitle')?.value || '', date: document.getElementById('mxEvDate')?.value || (vxOv.f || {}).date }); vxPaint(); return; }
+  if(b.dataset.mxHolDel){ const s = mxStore().cal; s.holidays = s.holidays.filter(x => x.id!==b.dataset.mxHolDel); await mxSave(); vxPaint(); render(); return; }
+  if(b.dataset.vxOv==='mxEvSave') return mxCalEvSave();
+  if(b.dataset.vxOv==='mxEvDel'){ if(!confirm('Delete this event' + ((vxOv.f || {}).repeat && vxOv.f.repeat!=='none' ? ' and all its repeats' : '') + '?')) return; const s = mxStore().cal; s.events = s.events.filter(x => x.id!==vxOv.id); await mxSave(); vxClose(); render(); toast('Event deleted', { type:'success' }); return; }
+  if(b.dataset.mxPos==='dayPrint') return mxPosDayPrint();
+})(vxOvClick);
+vxOvChange = (o => function(e){
+  if(e.target && e.target.id==='mxPosDayDate'){ vxOv.date = e.target.value || vxToday(); return vxPaint(); }
+  return o.apply(this, arguments);
+})(vxOvChange);
+
+/* ---------- page-level wiring (delegated, so it survives every re-render) ---------- */
+document.addEventListener('click', async e => {
+  const t = e.target; if(!t || !t.closest) return;
+  const peek = t.closest('[data-mx-peek]');
+  if(peek && !t.closest('a,input,select')){ vxOpen('peek', { vid: peek.dataset.mxPeek }); return; }
+  const db = t.closest('[data-mx-db]');
+  if(db){
+    const a = db.dataset.mxDb;
+    if(a==='filters'){ mxDb.open = !mxDb.open; render(); return; }
+    if(a==='group'){ mxLocalSet('dbGroup', !mxDbGroup()); render(); return; }
+    if(a==='csv'){ db.closest('details')?.removeAttribute('open'); mxDbExportCsv(); return; }
+    if(a==='print'){ db.closest('details')?.removeAttribute('open'); mxDbPrint(); return; }
+    if(a==='clear'){ mxDb = { from:'', to:'', min:'', max:'', ledger:'', open: true }; daybookLimit = DAYBOOK_PAGE; render(); return; }
+    if(a==='saveView'){ const name = (prompt('Name this view (e.g. “Big cash payments”)') || '').trim(); if(!name) return; const vs = mxDbViews().filter(v => v.name!==name); vs.push(Object.assign({ name: name.slice(0, 40) }, mxDbViewSnapshot())); mxLocalSet('dbViews', vs.slice(-12)); render(); toast('⭐ View saved in this browser', { type:'success' }); return; }
+  }
+  const dv = t.closest('[data-mx-db-view]'); if(dv){ mxDbApplyView(+dv.dataset.mxDbView); return; }
+  const dd = t.closest('[data-mx-db-delview]'); if(dd){ const vs = mxDbViews(); vs.splice(+dd.dataset.mxDbDelview, 1); mxLocalSet('dbViews', vs); render(); return; }
+  const cat = t.closest('[data-mx-led-cat]'); if(cat){ mxLed.cat = cat.dataset.mxLedCat; render(); return; }
+  const tab = t.closest('[data-mx-led-tab]'); if(tab){ mxLed.tab = tab.dataset.mxLedTab; render(); return; }
+  const lm = t.closest('[data-mx-led-month]'); if(lm){ const k = lm.dataset.mxLedMonth, [y, m] = k.split('-').map(Number); mxLed.from = k + '-01'; mxLed.to = `${k}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; ledgerStmtRange = 'custom'; ledgerStmtQuery = ''; ledgerStmtLimit = LEDGER_STMT_PAGE; mxLed.tab = 'stmt'; render(); return; }
+  const la = t.closest('[data-mx-led]');
+  if(la){
+    const id = (document.querySelector('.ledgers-left [data-select-ledger].selected') || {}).dataset?.selectLedger || window._selectedLedger;
+    if(!id) return;
+    if(la.dataset.mxLed==='settle'){ const l = ledgerOf(id), cust = vxIsCustomerLedger(l), open = r2(vxOpenBills(id).reduce((s, b) => s + b.open, 0)); const bank = state.ledgers.find(x => bucketOf(x)==='bank') || state.ledgers.find(x => bucketOf(x)==='cash'); vform = { type: cust ? 'Receipt' : 'Payment', date: vxToday(), narration:'', mode:'single', single:{ ledgerA: bank ? bank.id : '', ledgerB: id, amount: open }, entries:[{ ledgerId:'', dr:0, cr:0, side:'dr' }, { ledgerId:'', dr:0, cr:0, side:'cr' }], gst:{ party:'', taxableLedger:'', amount:'', rate:18, supply:'intra', items:[] } }; view = 'voucher'; render(); return; }
+    mxLedExport(id, la.dataset.mxLed); return;
+  }
+  const pa = t.closest('[data-mx-pos]');
+  if(pa && pos){
+    const a = pa.dataset.mxPos;
+    if(a==='return'){ pos.returnMode = !pos.returnMode; render(); return; }
+    if(a==='day'){ vxOpen('posday', { date: vxToday() }); return; }
+    if(a==='split'){ const tl = mxPosTenderLedgers(); const used = new Set([pos.tenderLedgerId].concat((pos.tenders || []).map(x => x.ledgerId))); const pick = tl.find(l => !used.has(l.id)) || tl[0]; pos.tenders = (pos.tenders || []).concat([{ ledgerId: pick ? pick.id : '', amount:'' }]); render(); document.querySelector(`[data-mx-tender-a="${pos.tenders.length - 1}"]`)?.focus(); return; }
+  }
+  const trm = t.closest('[data-mx-tender-rm]'); if(trm && pos){ pos.tenders.splice(+trm.dataset.mxTenderRm, 1); render(); return; }
+  const go = t.closest('[data-mx-cal-go]'); if(go){ const d = go.dataset.mxCalGo, [y, m] = d.split('-').map(Number); calState.year = y; calState.month = m - 1; calState.selected = d; calViewMode = 'month'; render(); return; }
+  const ca = t.closest('[data-mx-cal]');
+  if(ca){
+    const a = ca.dataset.mxCal;
+    if(a==='amt'){ mxLocalSet('calAmt', !mxLocal('calAmt', true)); render(); return; }
+    if(a==='new' || a==='newOnDay'){ vxOpen('calev', { date: calState.selected || vxToday() }); return; }
+    if(a==='voucher'){ vform = { type:'Payment', date: calState.selected, narration:'', entries:[{ ledgerId:'', dr:0, cr:0, side:'dr' }, { ledgerId:'', dr:0, cr:0, side:'cr' }], gst:{ party:'', taxableLedger:'', amount:'', rate:18, supply:'intra', items:[] } }; view = 'voucher'; render(); return; }
+  }
+  const ce = t.closest('[data-mx-cal-edit]'); if(ce){ vxOpen('calev', { id: ce.dataset.mxCalEdit }); return; }
+  const fc = t.closest('.mx-forecast > summary'); if(fc){ setTimeout(() => mxLocalSet('calFc', !!fc.parentNode.open), 0); }
+  const qr = t.closest('.mx-upi > summary'); if(qr){ setTimeout(() => mxLocalSet('posQr', !!qr.parentNode.open), 0); }
+});
+// capture phase: runs before the ledger row's own click (which would select the ledger instead)
+// and before the calendar's Prev/Next, which step by month
+document.addEventListener('click', e => {
+  const t = e.target; if(!t || !t.closest) return;
+  const pin = t.closest('[data-mx-pin]');
+  if(pin){ e.preventDefault(); e.stopPropagation(); const id = pin.dataset.mxPin, p = mxPinned(); const i = p.indexOf(id); if(i > -1) p.splice(i, 1); else p.unshift(id); mxLocalSet('pins', p.slice(0, 30)); render(); return; }
+  const pn = t.closest('#calPrev,#calNext');
+  if(pn && typeof calViewMode!=='undefined' && calViewMode==='year'){ e.stopPropagation(); calState.year += pn.id==='calNext' ? 1 : -1; calState.month = 0; render(); }
+}, true);
+document.addEventListener('keydown', e => {
+  if(e.key!=='Enter' && e.key!==' ') return;
+  const t = e.target; if(!t || !t.closest) return;
+  const r = t.closest('tr[data-mx-peek]'); if(r && t===r){ e.preventDefault(); vxOpen('peek', { vid: r.dataset.mxPeek }); return; }
+  const p = t.closest('[data-mx-pin]'); if(p && t===p){ e.preventDefault(); p.click(); }
+});
+document.addEventListener('change', async e => {
+  const t = e.target; if(!t) return;
+  const id = t.id;
+  if(['mxDbFrom', 'mxDbTo', 'mxDbMin', 'mxDbMax', 'mxDbLedger'].includes(id)){ mxDb[{ mxDbFrom:'from', mxDbTo:'to', mxDbMin:'min', mxDbMax:'max', mxDbLedger:'ledger' }[id]] = t.value; daybookLimit = DAYBOOK_PAGE; render(); return; }
+  if(id==='mxDbSort'){ mxLocalSet('dbSort', t.value); render(); return; }
+  if(id==='mxHideZero'){ mxLocalSet('hideZero', t.checked); render(); return; }
+  if(id==='mxStmtFrom' || id==='mxStmtTo'){ mxLed[id==='mxStmtFrom' ? 'from' : 'to'] = t.value; render(); return; }
+  if(id==='mxPosDiscType' && pos){ pos.billDiscPct = t.value==='pct'; render(); return; }
+  if(id==='mxPosRound'){ mxStore().pos.roundOff = t.checked; render(); if(!isReadOnlyMode()) await mxSave(); return; }
+  if(t.dataset && t.dataset.mxTenderL!=null && pos){ const x = pos.tenders[+t.dataset.mxTenderL]; if(x) x.ledgerId = t.value; updatePosTotals(); return; }
+  if(t.dataset && t.dataset.mxCalDone!=null){
+    const [cid, date] = t.dataset.mxCalDone.split('|'); const ev = mxStore().cal.events.find(x => x.id===cid); if(!ev) return;
+    ev.done = (ev.done || []).filter(d => d!==date); if(t.checked) ev.done.push(date);
+    render(); if(!isReadOnlyMode()) await mxSave(); return;
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target; if(!t || !pos) return;
+  if(t.id==='mxPosDisc'){ pos.billDisc = t.value; updatePosTotals(); return; }
+  if(t.dataset && t.dataset.mxTenderA!=null){ const x = pos.tenders[+t.dataset.mxTenderA]; if(x) x.amount = t.value; updatePosTotals(); }
+});
+render = (o => function(){
+  const r = o.apply(this, arguments);
+  try{ mxDbDecorate(); }catch(e){ console.error(e); }
+  try{ mxLedDecorate(); }catch(e){ console.error(e); }
+  try{ if(view==='pos' && pos && (pos.tenders || []).length) updatePosTotals(); }catch(e){}
+  return r;
+})(render);
+
+(function(){
+  const css = `
+  .mx-menu{position:relative;display:inline-block}
+  .mx-menu>summary{list-style:none;cursor:pointer}.mx-menu>summary::-webkit-details-marker{display:none}
+  .mx-menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:30;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px;min-width:150px;display:flex;flex-direction:column}
+  .mx-menu-list button{background:none;border:0;text-align:left;padding:8px 10px;border-radius:7px;font:inherit;font-size:12.5px;color:var(--ink);cursor:pointer}.mx-menu-list button:hover{background:color-mix(in srgb, var(--accent1) 10%, transparent)}
+  .mx-db-sort{padding:6px 8px;font-size:12px;border-radius:8px;max-width:170px}
+  .mx-db-filters{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;padding:12px;border:1px dashed var(--border);border-radius:12px}
+  .mx-db-filters .field{margin:0;min-width:130px}.mx-db-filters .mx-db-ledger{min-width:220px;flex:1 1 220px}
+  .mx-db-factions{display:flex;gap:8px;flex-wrap:wrap}
+  .mx-db-views{display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%;font-size:12px}
+  .mx-view{display:inline-flex;align-items:center;gap:0}
+  .mx-x{border:0;background:none;color:var(--ink-faint);font-size:16px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:6px}.mx-x:hover{color:var(--debit)}
+  tr.mx-dayrow td{background:color-mix(in srgb, var(--accent1) 7%, var(--surface));font-size:12px;font-weight:600;padding:7px 12px;display:table-cell}
+  tr.mx-dayrow td span{margin-right:14px}.mx-dayrow-t{float:right;margin-right:0!important}
+  .mx-peek{width:640px}.mx-peek-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.mx-peek-amt{margin-left:auto;font-size:18px;font-weight:700}
+  .mx-peek-no{font-size:12px;background:color-mix(in srgb, var(--accent1) 8%, transparent);padding:2px 6px;border-radius:6px}
+  .mx-peek-narr{margin:8px 0 10px;font-size:13.5px}
+  .mx-peek-meta{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-faint);margin:10px 0}
+  .mx-peek-actions{gap:8px;flex-wrap:wrap}.mx-danger{color:var(--debit)!important}
+  .mx-hidden{display:none!important}
+  .mx-led-cats{margin-top:6px}.mx-led-cats .filter-chip{font-size:11px;padding:4px 9px}
+  .mx-check{display:flex;align-items:center;gap:6px;font-size:12px;text-transform:none;letter-spacing:normal;margin:6px 2px 0;cursor:pointer}
+  .mx-pin{cursor:pointer;color:var(--ink-faint);font-size:14px;line-height:1;margin-right:2px;align-self:center}.mx-pin.on{color:var(--gold)}.mx-pin:hover{color:var(--gold)}
+  .mx-led-tabs{display:flex;gap:4px;padding:6px 12px 0;border-bottom:1px solid var(--border)}
+  .mx-tab{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;font:inherit;font-size:13px;color:var(--ink-faint);cursor:pointer}.mx-tab.active{color:var(--ink);border-bottom-color:var(--accent1);font-weight:600}
+  .mx-range{display:inline-flex;gap:6px;align-items:center}.mx-range input{padding:5px 6px;font-size:12px}
+  .mx-led-actions{display:inline-flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+  .mx-kpis{display:flex;gap:10px 22px;flex-wrap:wrap;align-items:flex-end}
+  .mx-kpis>div{display:flex;flex-direction:column;min-width:110px}.mx-kpis span{font-size:10.5px;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.04em}.mx-kpis b{font-size:14px;margin-top:2px}
+  .mx-kpis b.pos,.mx-pl .pos,td.pos{color:var(--credit)}.mx-kpis b.neg,td.neg{color:var(--debit)}
+  .mx-kpis-ov{margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:12px}
+  .mx-limit i{display:block;height:5px;border-radius:9px;background:var(--border);margin-top:5px;overflow:hidden;width:140px}.mx-limit em{display:block;height:100%;background:var(--accent1)}.mx-limit em.warn{background:var(--gold)}.mx-limit em.over{background:var(--debit)}
+  .mx-stmt-row{cursor:pointer}.mx-stmt-row:hover td{background:color-mix(in srgb, var(--accent1) 5%, transparent)}
+  .mx-contra{font-weight:600}.mx-narr{font-size:11.5px;margin-top:2px}.mx-vt{font-size:12px}.mx-no{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;color:var(--ink-faint);white-space:nowrap}
+  .mx-bf td{font-style:italic}
+  .mx-led-chart,.mx-fc-chart{width:100%;height:auto;display:block;margin:8px 0}
+  .mx-b-dr{fill:var(--accent1)}.mx-b-cr{fill:var(--gold)}
+  .mx-legend{display:flex;gap:14px;font-size:11px;color:var(--ink-faint);margin-top:6px}.mx-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}.mx-legend i.mx-b-dr{background:var(--accent1)}.mx-legend i.mx-b-cr{background:var(--gold)}
+  .mx-ageing .mx-bills-act{margin-left:auto}
+  .mx-pos-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  .mx-keys{margin-left:auto;font-size:11px;color:var(--ink-faint)}.mx-keys kbd{font-size:10px;margin-left:6px}
+  .mx-ret-on{background:var(--debit)!important;border-color:var(--debit)!important;color:#fff!important}
+  .mx-ret-banner{padding:10px 14px;border-radius:12px;margin-bottom:12px;background:color-mix(in srgb, var(--debit) 10%, var(--surface));border:1px solid color-mix(in srgb, var(--debit) 35%, transparent);font-size:12.5px}
+  .mx-quick{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 10px;font-size:12px}
+  .mx-lbl{font-size:12.5px!important;text-transform:none!important;letter-spacing:normal!important;color:var(--ink-faint);font-weight:500;margin:0!important}
+  .mx-pos-disc{margin-top:10px}.mx-split{display:flex;flex-direction:column;gap:8px;margin:10px 0 6px}
+  .mx-pos-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.mx-pos-row label{font-size:12px}.mx-pos-row input[type=number]{width:110px;padding:6px 8px}.mx-pos-row select{padding:6px 8px;width:auto!important;max-width:170px}.mx-pos-row input[type=number]{width:100px!important}
+  .mx-pos-row .mx-check{margin:0}
+  .mx-pl{justify-content:space-between}
+  .mx-rates{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ink-faint);margin:4px 0}.mx-rates span{border:1px solid var(--border);border-radius:999px;padding:2px 8px}
+  .mx-upi{margin:4px 0 8px}.mx-upi summary{cursor:pointer;font-size:12.5px;font-weight:600}.mx-upi-body{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px;background:#fff;border-radius:10px;margin-top:8px;color:#333;font-size:11px}
+  .mx-trow td{font-weight:700}
+  .mx-cal-amt{display:flex;flex-direction:column;align-items:flex-start;margin-top:4px;font-size:10.5px;font-style:normal;line-height:1.3}
+  .mx-cal-amt i{font-style:normal;font-weight:600}.mx-cal-amt i.in{color:var(--credit)}.mx-cal-amt i.out{color:var(--debit)}
+  .calendar-day{position:relative}
+  .mx-hol{display:block;font-size:9.5px;color:var(--gold);font-weight:600;line-height:1.2;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mx-hol-pill{font-size:11px;background:color-mix(in srgb, var(--gold) 18%, var(--surface));color:var(--ink);padding:2px 8px;border-radius:999px;vertical-align:2px;margin-left:6px;font-weight:600}
+  .mx-day-act{display:inline-flex;gap:6px;margin-left:auto;margin-right:12px}
+  .mx-cal-row.is-done .title{text-decoration:line-through;color:var(--ink-faint)}
+  .mx-cal-done input{width:18px;height:18px;cursor:pointer;accent-color:var(--accent1)}
+  .mx-year{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+  .mx-ym{border:1px solid var(--border);border-radius:12px;padding:10px}
+  .mx-ym-h{display:flex;justify-content:space-between;align-items:baseline;width:100%;background:none;border:0;font:inherit;font-weight:700;font-size:13px;color:var(--ink);cursor:pointer;padding:0 0 6px}.mx-ym-h span{font-size:10.5px;font-weight:500}
+  .mx-ygrid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+  .mx-yd{font-size:10px;text-align:center;padding:3px 0;border-radius:5px;border:0;background:none;font-family:inherit;color:var(--ink);cursor:pointer;line-height:1.2}
+  .mx-yd.h{color:var(--ink-faint);font-weight:600;cursor:default}.mx-yd.e{cursor:default}
+  .mx-yd.l1{background:color-mix(in srgb, var(--accent1) 16%, transparent)}.mx-yd.l2{background:color-mix(in srgb, var(--accent1) 34%, transparent)}.mx-yd.l3{background:color-mix(in srgb, var(--accent1) 58%, transparent);color:#fff}
+  .mx-yd.ev{box-shadow:inset 0 -2px 0 var(--gold)}.mx-yd.od{box-shadow:inset 0 -2px 0 var(--debit)}.mx-yd.hol{color:var(--gold);font-weight:700}
+  .mx-yd.today{outline:2px solid var(--accent1);outline-offset:-1px;font-weight:700}
+  .mx-yd.sw{display:inline-block;width:12px;height:12px;padding:0;margin-right:5px;vertical-align:-2px;cursor:default}
+  .mx-forecast>summary{list-style:none;cursor:pointer}.mx-forecast>summary::-webkit-details-marker{display:none}
+  .mx-forecast>summary h2::before{content:'▸ ';color:var(--ink-faint)}.mx-forecast[open]>summary h2::before{content:'▾ '}
+  .mx-fc-line{fill:none;stroke:var(--accent1);stroke-width:2.5;stroke-linejoin:round}.mx-zero{stroke:var(--debit);stroke-dasharray:4 4;stroke-width:1}.mx-fc-low{fill:var(--gold);stroke:var(--surface);stroke-width:2}
+  .mx-hol-list{display:flex;gap:6px;flex-wrap:wrap}
+  .mx-form input[type=time]{padding:9px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--ink);font:inherit;min-height:40px}
+  @media (max-width:640px){ .mx-keys{display:none} .mx-led-actions{margin-left:0} .mx-peek{width:100%} .mx-day-act{margin-left:0} .mx-cal-amt{display:none} }`;
+  try{ const st = document.createElement('style'); st.id = 'mxStyles'; st.textContent = css; document.head.appendChild(st); }catch(e){}
 })();
 
 </script>
