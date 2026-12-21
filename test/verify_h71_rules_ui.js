@@ -30,7 +30,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   });
   ok(pc.mh.pf === 1440 && pc.mh.esi === 135 && pc.mh.employerESI === 585 && pc.mh.pt === 200, `₹18,000 gross: PF ₹1,440, ESI ₹135 + ₹585, Maharashtra PT ₹200 (${pc.mh.pf}/${pc.mh.esi}/${pc.mh.employerESI}/${pc.mh.pt})`);
   ok(pc.tn.pt === 208, 'Tamil Nadu (Chennai) half-yearly PT shown monthly: ₹1,250 ÷ 6 = ₹208: ' + pc.tn.pt);
-  ok(pc.hi.pf === 1800 && pc.hi.esi === 0 && pc.hi.pt === 200 && pc.hi.wage === 40000, `₹80,000 gross: Labour Codes wage ₹40,000 (50% rule), PF capped at ₹1,800, no ESI, Karnataka PT ₹200 (wage ${pc.hi.wage})`);
+  ok(pc.hi.pf === 3000 && pc.hi.esi === 0 && pc.hi.pt === 200 && pc.hi.wage === 40000, `₹80,000 gross: Labour Codes wage ₹40,000 (50% rule), PF capped at ₹3,000 (₹25,000 ceiling from 17 Sep 2026), no ESI, Karnataka PT ₹200 (wage ${pc.hi.wage})`);
   ok(pc.dl.pt === 0 && pc.dl.ptKnown, 'Delhi: no professional tax');
   // employee form + payroll rules on an own India company
   const form = await page.evaluate(async () => {
@@ -51,7 +51,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     return res;
   });
   ok(form.has && form.st === 'Tamil Nadu', 'India employee form has “Work out PF, ESI, professional tax and TDS”, with the company state chosen');
-  ok(form.pf === 1800 && form.esi === 0 && form.pt === 208 && form.tds === 8905 && form.epf === 1800, `the button fills PF ${form.pf}, ESI ${form.esi}, PT ${form.pt}, TDS ${form.tds}, employer PF ${form.epf}`);
+  ok(form.pf === 3000 && form.esi === 0 && form.pt === 208 && form.tds === 8905 && form.epf === 3000, `the button fills PF ${form.pf}, ESI ${form.esi}, PT ${form.pt}, TDS ${form.tds}, employer PF ${form.epf}`);
   ok(/Tax year 2026-27/.test(form.out), 'it explains the working: ' + form.out.slice(0, 70));
   ok(/Statutory Files & Rules/.test(form.tab) && /Form 130 replaces Form 16/.test(form.rules) && /Labour Codes/.test(form.rules) && /21 Nov 2025/.test(form.rules), 'Payroll → Statutory Files & Rules shows the 2026 India rules and forms');
   ok(!/<b>Traders<\/b>/.test(form.title) && /&lt;b&gt;Traders/.test(form.title), 'the company name in the title bar is escaped');

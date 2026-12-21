@@ -107,7 +107,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   });
   ok(Math.abs(pay.bonus - 6997.2) < 0.05 && pay.elig && pay.hi===false, `Bonus Act: ₹7,000 × 12 × 8.33% = ₹${pay.bonus}; salary above ₹21,000 not eligible`);
   ok(pay.A.rows.length===1 && pay.A.rows[0].lop===2 && pay.A.bad[0]==='NOBODY', 'Attendance file read: 2 LOP days; unknown employee reported');
-  ok(pay.sumOk && pay.C.basic===25000 && pay.C.erPF===1800 && Math.abs(pay.C.grat - 1202.5) < 0.01 && !pay.C.bad && !pay.C.over50, `CTC ₹6 lakh → basic ₹25,000, employer PF ₹1,800 (capped), gratuity ₹1,202.50, special ₹${pay.C.special}; adds back to CTC`);
+  ok(pay.sumOk && pay.C.basic===25000 && pay.C.erPF===3000 && Math.abs(pay.C.grat - 1202.5) < 0.01 && !pay.C.bad && !pay.C.over50, `CTC ₹6 lakh → basic ₹25,000, employer PF ₹3,000 (capped at the ₹25,000 ceiling from 17 Sep 2026), gratuity ₹1,202.50, special ₹${pay.C.special}; adds back to CTC`);
   ok(pay.g && pay.g.dbo > 0 && pay.g.dbo <= 2000000 && pay.lower > pay.dbo, `Gratuity (projected unit credit): DBO ₹${pay.g && pay.g.dbo} for 11 years' service; lower discount rate → higher liability`);
   const attUse = await page.evaluate(async () => { i98().att['2026-12'] = { emp_t98:{ work:26, pres:24, lop:2, ot:5 } }; I98_ACT.attUse({ dataset:{ m:'2026-12' } }); return payrollLopDays.emp_t98; });
   ok(attUse===2, 'Loss-of-pay days handed to Run Payroll');
