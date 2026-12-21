@@ -47,11 +47,23 @@
   const sub = (p, fn) => { if(!window.__liveMock) return () => {}; const o = { p, fn }; liveSubs.push(o); return () => { const i = liveSubs.indexOf(o); if(i >= 0) liveSubs.splice(i, 1); }; };
   // update(ref, fieldPath, value, …) and update(ref, {a:…}) both become one object
   const upd = args => { if(args.length===1) return args[0]; const o = {}; for(let i = 0; i < args.length; i += 2){ const f = args[i], parts = f instanceof FieldPath ? f.parts : String(f).split('.'); let cur = o; parts.slice(0, -1).forEach(k => { cur = cur[k] = cur[k] || {}; }); cur[parts[parts.length-1]] = args[i+1]; } return o; };
+  // Like the real SDK: each named field (or a.b path) is replaced whole; only set(…, {merge:true}) merges maps.
+  function applyUpdate(doc, args){
+    const out = deep(doc), pairs = [];
+    if(args.length===1) for(const k of Object.keys(args[0])) pairs.push([k.split('.'), args[0][k]]);
+    else for(let i = 0; i < args.length; i += 2) pairs.push([args[i] instanceof FieldPath ? args[i].parts : String(args[i]).split('.'), args[i+1]]);
+    for(const [parts, v] of pairs){
+      let cur = out; parts.slice(0, -1).forEach(k => { cur = cur[k] = cur[k] && typeof cur[k]==='object' ? cur[k] : {}; });
+      const last = parts[parts.length-1], r = v && v._fv ? applyFV(cur[last], v) : deep(v);
+      if(r===undefined) delete cur[last]; else cur[last] = r;
+    }
+    return out;
+  }
   class DocumentReference {
     constructor(p, id){ this.id = id; this._p = p; this.path = p + '/' + id; }
     async get(){ await lag(); return snapDoc(this._p, this.id); }
     async set(v, o){ const p = this._p, id = this.id; await lag(); window.__fsWrites.push({ op:'set', path:p+'/'+id, v:deep(v), merge:!!(o&&o.merge) }); coll(p)[id] = (o && o.merge) ? merge(coll(p)[id], v) : merge({}, v); fire(p); }
-    async update(...args){ const p = this._p, id = this.id, v = upd(args); await lag(); if(!coll(p)[id]) throw Object.assign(new Error('not-found'), { code:'not-found' }); window.__fsWrites.push({ op:'update', path:p+'/'+id, v:deep(v) }); coll(p)[id] = merge(coll(p)[id], v); fire(p); }
+    async update(...args){ const p = this._p, id = this.id, v = upd(args); await lag(); if(!coll(p)[id]) throw Object.assign(new Error('not-found'), { code:'not-found' }); window.__fsWrites.push({ op:'update', path:p+'/'+id, v:deep(v) }); coll(p)[id] = applyUpdate(coll(p)[id], args); fire(p); }
     async delete(){ delete coll(this._p)[this.id]; fire(this._p); }
     collection(sub){ return new CollectionReference(this.path + '/' + sub); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b, p = this._p, id = this.id; setTimeout(() => cb(snapDoc(p, id)), window.__fsLag || 0); return sub(p, () => cb(snapDoc(p, id))); }
