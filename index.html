@@ -52386,12 +52386,25 @@ function rocStatusFor(o, rec, today){
 /* ---- The obligations: every due date that applies to this entity in the tracked window ----
    ctx = { co, sec, today, books }. books=false (the Company Gateway) skips anything that would need
    the company's vouchers open, so it only counts what the user has told us applies. */
+/* MCA general circulars that moved a due date without additional fees — applied when later than the statutory date */
+const ROC_MCA_EXT = [
+  { forms:['AOC-4'], fy:'2025-26', due:'2026-12-31', ref:'MCA General Circular 05/2026' },
+  { forms:['MGT-7','MGT-7A'], fy:'2025-26', due:'2027-01-31', ref:'MCA General Circular 05/2026' },
+  { forms:['DPT-3'], fy:'2025-26', due:'2026-07-31', ref:'MCA General Circular 02/2026' },
+];
+function rocApplyMcaExt(o){
+  const x = ROC_MCA_EXT.find(e => e.fy===o.fy && e.forms.includes(o.form));
+  if(!x || !o.due || x.due <= o.due) return o;
+  o.statDue = o.due; o.due = x.due; o.ext = x.ref;
+  o.what = `${o.what || ''} Extended to ${rocDate(x.due)} without additional fees (${x.ref}); the statutory date was ${rocDate(o.statDue)}.`.trim();
+  return o;
+}
 function rocObligations(ctx){
   const co = ctx.co || {}, sec = rocNormalize(ctx.sec), st = sec.settings, today = ctx.today || rocToday();
   const ent = rocEntity(co, sec);
   if(!ent || ent==='none') return [];
   const out = [], books = !!ctx.books;
-  const add = o => { const rec = sec.filings[o.key] || null; o.rec = rec; o.status = rocStatusFor(o, rec, today); out.push(o); };
+  const add = o => { rocApplyMcaExt(o); const rec = sec.filings[o.key] || null; o.rec = rec; o.status = rocStatusFor(o, rec, today); out.push(o); };
   const curY = rocFyY(today);
   const inc = co.incorporationDate || '';
   const incY = inc ? rocFyY(inc) : null;
@@ -52787,7 +52800,7 @@ function rocCalendarView(sec, ent, today, obs){
     <div class="filter-chips" style="margin:12px 0 10px;">${rocMonth ? `<button type="button" class="filter-chip active" data-roc-month="">${new Date(rocMonth+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'})} ✕</button>` : [['open','Open'],['overdue','Overdue'],['soon','Due in 15 days'],['filed','Filed'],['na','Not applicable'],['all','All']].map(([k,l])=>`<button type="button" class="filter-chip ${rocFilter===k?'active':''}" data-roc-filter="${k}">${l} <span class="chip-count">${counts(k)}</span></button>`).join('')}</div>
     ${list.length ? `<div class="table-scroll"><table class="rb-card-table roc-table" id="rocCalTable"><tr><th>Form</th><th>What it is</th><th>Due</th><th>Status</th><th class="num">Late fee</th><th></th></tr>${rows}</table></div>`
       : emptyState({icon:'🗓️', title: rocFilter==='filed' ? 'Nothing marked filed yet' : 'Nothing to show here', text: rocFilter==='open' ? 'Every filing in the tracked years is filed or marked not applicable.' : 'Try another filter.'})}
-    <p class="muted roc-foot">Due dates follow the Companies Act, 2013 and LLP Act, 2008 as amended to 2026 (DIR-3 KYC is now once in three financial years). Holidays and MCA extensions are not applied — check the MCA portal before relying on a date. Late fees are estimates.</p>
+    <p class="muted roc-foot">Due dates follow the Companies Act, 2013 and LLP Act, 2008 as amended to 2026 (DIR-3 KYC is now once in three financial years). MCA extensions announced by general circular are applied (FY 2025-26: AOC-4 to 31 Dec 2026, MGT-7 / 7A to 31 Jan 2027, DPT-3 to 31 Jul 2026); holidays are not — check the MCA portal before relying on a date. Late fees are estimates.</p>
   </div></div>`;
 }
 function rocKycFor(obs, pid){ return obs.find(o=>o.kind==='kyc' && o.personId===pid); }
@@ -59470,7 +59483,7 @@ function labourCodeWage(emp){
   const total = basic + excl, cap = total*0.5;
   const addBack = Math.max(0, excl - cap);
   const wage = r2(basic + addBack);
-  const pfWage = Math.min(wage, 15000);
+  const pfWage = Math.min(wage, inPfWageCeiling(aiToday()));
   const yrs = emp.joinDate ? (Date.now() - new Date(emp.joinDate).getTime())/(365.25*86400000) : 0;
   const completed = Math.floor(yrs) + ((yrs - Math.floor(yrs)) > 0.5 ? 1 : 0);
   const fixedTerm = /fixed|contract/i.test(emp.employmentType||'');
@@ -59487,7 +59500,7 @@ function labourCodePanel(){
   const money = n => '₹'+fmt(n);
   return `<div class="panel" id="labourCodePanel"><div class="panel-head"><h2>Labour Codes check</h2><span class="muted" style="font-size:11.5px;">Code on Wages &amp; Social Security — in force from 21 Nov 2025</span></div><div class="panel-body">
     <div class="gstf-verdict ${over.length||pfShort.length?'bad':'ok'}">${over.length ? `⚠ ${over.length} salary structure${over.length===1?' pays':'s pay'} more than 50% as allowances — the excess counts as wages for PF and gratuity.` : '✓ Every salary structure keeps allowances within 50% of total pay.'}${pfShort.length?` ${pfShort.length} employee${pfShort.length===1?"'s":"s'"} PF is below 12% of statutory wages.`:''}</div>
-    <div class="table-scroll"><table class="rb-card-table" id="labourCodeTable"><tr><th>Employee</th><th class="num">Total pay</th><th class="num">Allowances %</th><th class="num">Statutory wages</th><th class="num">PF now</th><th class="num">PF on wages (12%, ₹15,000 cap)</th><th>Gratuity</th></tr>
+    <div class="table-scroll"><table class="rb-card-table" id="labourCodeTable"><tr><th>Employee</th><th class="num">Total pay</th><th class="num">Allowances %</th><th class="num">Statutory wages</th><th class="num">PF now</th><th class="num">PF on wages (12%, ₹${fmt(inPfWageCeiling(aiToday()))} cap)</th><th>Gratuity</th></tr>
       ${rows.map(({e,w})=>`<tr><td data-label="Employee">${escapeHtml(e.name)}<div class="muted" style="font-size:11px;">${escapeHtml(e.employmentType||'')}</div></td>
         <td class="num" data-label="Total pay">${money(w.total)}</td>
         <td class="num" data-label="Allowances %"><span class="pill ${w.addBack>0?'neg':'pos'}">${w.excludedPct}%</span></td>
@@ -59496,7 +59509,7 @@ function labourCodePanel(){
         <td class="num" data-label="PF on wages"><span class="${w.pfNow < w.pfDue-0.5 ? 'neg' : ''}">${money(w.pfDue)}</span></td>
         <td data-label="Gratuity">${w.gratuityEligible ? `${money(w.gratuity)} <span class="muted" style="font-size:11px;">(${w.completed} yr${w.completed===1?'':'s'})</span>` : `<span class="muted" style="font-size:11.5px;">${w.fixedTerm?'After 1 year (fixed-term)':'After 5 years'}</span>`}</td></tr>`).join('')}
     </table></div>
-    <p class="muted" style="font-size:11.5px;margin:10px 0 0;line-height:1.55;">Statutory wages = basic pay + any amount by which HRA, allowances and bonus exceed 50% of total pay. Gratuity = 15 days' wages (wages × 15/26) per completed year (more than six months counts as a year), capped at ₹20 lakh; fixed-term employees qualify pro rata after one year. PF is shown at 12% of wages up to the ₹15,000 ceiling — confirm ceilings and any state rules with your payroll adviser. This check changes nothing; edit the employee's salary to apply it.</p>
+    <p class="muted" style="font-size:11.5px;margin:10px 0 0;line-height:1.55;">Statutory wages = basic pay + any amount by which HRA, allowances and bonus exceed 50% of total pay. Gratuity = 15 days' wages (wages × 15/26) per completed year (more than six months counts as a year), capped at ₹20 lakh; fixed-term employees qualify pro rata after one year. PF is shown at 12% of wages up to the ₹${fmt(inPfWageCeiling(aiToday()))} ceiling (₹25,000 from 17 Sep 2026; ₹15,000 before) — confirm ceilings and any state rules with your payroll adviser. This check changes nothing; edit the employee's salary to apply it.</p>
   </div></div>`;
 }
 
@@ -61459,7 +61472,11 @@ const GSTCC_LAW = [
   { d:'2026-11-01', st:'force', t:'Scrap, used cooking oil and e-waste', b:'Reverse charge on buying these from unregistered sellers, and 2% GST TDS by registered buyers on contracts above ₹2.5 lakh.' },
   { d:'2026-11-01', st:'force', t:'Faster refunds and registration changes', b:'90% provisional refund for inverted duty, quicker acknowledgement, deemed approval for change of principal place; GSTR-4 now due 30 June.' },
   { d:'2026-12-01', st:'soon', t:'New refund form RFD-01', b:'Revised application with an added declaration on prosecution history.' },
-  { d:'2027-01-01', st:'soon', t:'e-Invoice for reverse-charge purchases', b:'e-Invoicing extends to purchases from unregistered persons under reverse charge and to imported services.' },
+  { d:'2027-01-01', st:'soon', t:'e-Invoice for reverse-charge purchases', b:'e-Invoicing extends to self-invoices for purchases from unregistered persons under reverse charge (RCMDOM) and for imported services (RCMIMP), uploaded by you as the recipient; the e-invoice format moves to version 1.2 (Notifications 04/2026 and 05/2026-CT). Optional from 15 Dec 2026. Built under GST tools → e-Invoice.' },
+  { d:'2027-01-01', st:'soon', t:'E-way bill numbers become 14 digits', b:'Individual e-way bill numbers move from 12 to 14 digits and consolidated e-way bills from 10 to 11 (GSTN advisory, 4 Nov 2026). Older bills keep their 12-digit numbers; the app accepts both.' },
+  { d:'2026-12-01', st:'force', t:'Cancellation of registration processed automatically', b:'Rule 20 substituted (Notification 08/2026-CT): an application to cancel is approved through the portal when every return is filed and all tax, interest and penalties are paid.' },
+  { d:'2026-11-01', st:'force', t:'57th GST Council — delivery through e-commerce at 5%', b:'Recommended on 8 Oct 2026 and reported in force from 1 Nov 2026: local delivery services supplied through an e-commerce operator at 5% without input tax credit; psyllium seeds nil-rated. Confirm the rate notification for your item before invoicing.' },
+  { d:'2026-02-01', st:'force', t:'Compensation cess ends — tobacco at 40%', b:'Compensation cess is nil on all goods. Cigarettes, pan masala and manufactured tobacco moved to 40% GST, with central excise on tobacco and a Health and National Security Cess on pan masala charged outside GST. Remove any cess rate from your items.' },
   { d:'2027-04-01', st:'proposed', t:'Revised GSTR-1 / 1A / IFF and stricter 3B rules', b:'Draft forms are out for comment. Proposed: GSTR-3B corrected to match GSTR-1 and GSTR-2B, IMS on a statutory footing, and auto-suspension of non-filers.' },
 ];
 
@@ -61626,6 +61643,7 @@ function gstccChecksPanel(){
       return item('bad', qrmpBad ? 'Quarterly filing (QRMP) is not allowed at your turnover' : compBad ? 'Turnover is above the composition limit' : 'Filing scheme fits your turnover', (qrmpBad||compBad)?1:0,
         qrmpBad ? 'QRMP is only for turnover up to ₹5 crore. Switch to monthly filing in File GST Return and file monthly from the next quarter.' : compBad ? 'Composition is generally limited to ₹1.5 crore turnover (₹50 lakh for services). Speak to your CA about moving to regular registration.' : `Checked against your turnover band (${escapeHtml(GSTCC_AATO_LABEL[s.aato])}${s.aatoAuto && s.aatoInfo && s.aatoInfo.source==='books' ? ', worked out from last year\'s books' : ''}).`); })()}
     ${item('warn','Invoices that may need an e-way bill', c.ewb.length, 'Goods moving with invoice value above ₹50,000 need an e-way bill (generate it on ewaybillgst.gov.in before the goods move; documents older than 180 days are not accepted).', vrows(c.ewb, x=>`<tr data-edit-voucher="${escapeAttr(x.v.id)}" style="cursor:pointer;"><td>${gstccDate(x.v.date)}</td><td>${escapeHtml((x.v.narration||'').slice(0,50))}</td><td class="num">₹${fmt(x.amount)}</td></tr>`))}
+    ${c.itemsCess ? item('warn','Compensation cess charged after 1 Feb 2026', c.itemsCess.length + (c.cessSales||[]).length, 'Compensation cess ended on 1 February 2026 for every item, tobacco included (now 40% GST plus excise or the Health and National Security Cess outside GST). Remove the cess rate from these items under Inventory.', c.itemsCess.length ? `<div class="gstcc-tags">${c.itemsCess.slice(0,20).map(i=>`<span class="gstcc-chip">${escapeHtml(i.name)} · cess ${Number(i.cessRate)}%</span>`).join('')}</div>` : '') : ''}
     ${item('warn','Items still on the old 12% / 28% slabs', c.itemsOld.length, 'GST 2.0 (22 Sep 2025) removed the 12% and 28% slabs — most items moved to 5% or 18%, luxury and sin goods to 40%. Update the item rate under Inventory.', c.itemsOld.length ? `<div class="gstcc-tags">${c.itemsOld.slice(0,20).map(i=>`<span class="gstcc-chip">${escapeHtml(i.name)} · ${Number(i.gstRate)}%</span>`).join('')}</div>` : '')}
     ${item('warn','Vouchers after 22 Sep 2025 at 12% / 28%', c.oldSlab.length, 'These were charged at an old slab after GST 2.0 took effect. Check the rate — a wrong rate means a wrong GSTR-1 and possible demand.', vrows(c.oldSlab, x=>`<tr data-edit-voucher="${escapeAttr(x.v.id)}" style="cursor:pointer;"><td>${gstccDate(x.v.date)}</td><td>${escapeHtml(x.v.type)}</td><td>${escapeHtml((x.v.narration||'').slice(0,50))}</td><td class="num">${x.rate}%</td></tr>`))}
   </div></div>`;
@@ -65129,7 +65147,7 @@ function viewPayroll(){
         <button class="btn secondary" id="downloadEsiFileBtn" type="button">⬇ ESI Contribution File (.txt)</button>
       </div>
       ${(missingUan||missingEsiNum) ? `<p class="muted" style="font-size:11.5px;margin-top:8px;">${missingUan?`${missingUan} employee${missingUan===1?'':'s'} missing UAN`:''}${missingUan&&missingEsiNum?' and ':''}${missingEsiNum?`${missingEsiNum} employee${missingEsiNum===1?'':'s'} missing ESI Number`:''} — the downloaded file marks those rows with a FILL_ placeholder; add the number on Employee Master (Bank &amp; Statutory Details) and re-download before uploading to the portal.</p>` : ''}
-      <p class="muted" style="font-size:11px;margin-top:10px;">PF ECR: EPF/EPS/EDLI wages are capped at the statutory ₹15,000 ceiling per member, computed off that employee's Basic. The employee's PF contribution comes straight from this payroll run; the employer's EPF/EPS split uses the standard 3.67%/8.33% statutory formula. ESI file: wages and contribution also come straight from this payroll run; the Reason Code is a simple 0 (contributed) / 1 (no contribution) — verify against the ESIC portal's own reason-code list for anyone who joined, left, or was on leave mid-month.</p>
+      <p class="muted" style="font-size:11px;margin-top:10px;">PF ECR: EPF/EPS/EDLI wages are capped at the statutory ceiling per member — ₹25,000 from 17 Sep 2026 (₹15,000 before; September 2026 is split by days), computed off that employee's Basic. The employee's PF contribution comes straight from this payroll run; the employer's EPF/EPS split uses the standard 3.67%/8.33% statutory formula. ESI file: wages and contribution also come straight from this payroll run; the Reason Code is a simple 0 (contributed) / 1 (no contribution) — verify against the ESIC portal's own reason-code list for anyone who joined, left, or was on leave mid-month.</p>
     </div></div>
     `}
       `;
@@ -65316,13 +65334,21 @@ function downloadPayrollTaxReport(svs, label){
    placeholder rather than guessed, exactly like the e-Invoice/e-Way Bill JSON's own placeholders.
    EPF/EPS wages are capped at the statutory ₹15,000 ceiling per member per month, computed off that
    employee's Basic (the closest field this app's salary structure has to EPFO's "Basic+DA"). */
-const EPF_EPS_WAGE_CEILING = 15000;
+const EPF_EPS_WAGE_CEILING = 15000;   // before 17 Sep 2026 — use inPfWageCeiling(date or month)
+/* EPF / EPS / EDLI wage ceiling: ₹15,000 until 16 Sep 2026, ₹25,000 from 17 Sep 2026 (S.O. 5109(E)).
+   For a month ('YYYY-MM') the ceiling of September 2026 is split by days: 16 days at ₹15,000, 14 at ₹25,000. */
+const IN_PF_CEILING_FROM = '2026-09-17';
+function inPfWageCeiling(d){
+  d = String(d || aiToday());
+  if(/^\d{4}-\d{2}$/.test(d)){ const m = IN_PF_CEILING_FROM.slice(0, 7); return d < m ? 15000 : d > m ? 25000 : Math.round((15000 * 16 + 25000 * 14) / 30); }
+  return d.slice(0, 10) >= IN_PF_CEILING_FROM ? 25000 : 15000;
+}
 function pfEcrRowsForMonth(month){
   const svs = state.salaryVouchers.filter(sv=>sv.month===month);
   return svs.map(sv=>{
     const e = state.employees.find(x=>x.id===sv.employeeId) || {};
     const gross = r2((sv.basic||0)+(sv.hra||0)+(sv.allowances||0)+(sv.bonus||0));
-    const epfWages = Math.round(Math.min(sv.basic||0, EPF_EPS_WAGE_CEILING));
+    const epfWages = Math.round(Math.min(sv.basic||0, inPfWageCeiling(month)));
     const epsWages = epfWages;
     const edliWages = epfWages;
     const epfContriRemitted = Math.round(sv.pf||0);
@@ -82693,7 +82719,7 @@ function inIncomeTax(annualGross, ty, regime, otherDed){
 function inPayCalc(s, o){
   const basic = +s.basic || 0, hra = +s.hra || 0, allow = +s.allowances || 0, bonus = +s.bonus || 0, gross = basic + hra + allow + bonus;
   const wage = o.lcWage ? labourCodeWage({ salary:s }).wage : basic;
-  const pfBase = o.pf === 'none' ? 0 : o.pf === 'full' ? wage : Math.min(wage, 15000);
+  const pfBase = o.pf === 'none' ? 0 : o.pf === 'full' ? wage : Math.min(wage, inPfWageCeiling(o.month || aiToday()));
   const pf = Math.round(pfBase * .12), employerPF = pf;
   const esiOn = gross <= (o.disabled ? 25000 : 21000);
   const esi = esiOn ? Math.ceil(gross * .0075) : 0, employerESI = esiOn ? Math.ceil(gross * .0325) : 0;
@@ -82711,7 +82737,7 @@ function inPayCalcHtml(){
       <div class="field" style="max-width:190px;"><label for="inPcState">Work state (professional tax)</label><select id="inPcState">${states.map(x => `<option ${x === st ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}<option value="" ${states.includes(st) ? '' : 'selected'}>Other state — enter by hand</option></select></div>
       <div class="field" style="max-width:170px;"><label for="inPcRegime">Income-tax regime</label><select id="inPcRegime"><option value="new">New regime (default)</option><option value="old">Old regime</option></select></div>
       <div class="field" style="max-width:170px;"><label for="inPcDed">Old regime: other deductions a year</label><input type="number" id="inPcDed" min="0" step="1" placeholder="80C, 80D, HRA …"></div>
-      <div class="field" style="max-width:190px;"><label for="inPcPf">PF on</label><select id="inPcPf"><option value="cap">Wages up to ₹15,000 (12%)</option><option value="full">Full wages (12%)</option><option value="none">Not covered by PF</option></select></div>
+      <div class="field" style="max-width:190px;"><label for="inPcPf">PF on</label><select id="inPcPf"><option value="cap">Wages up to ₹${fmt(inPfWageCeiling(aiToday()))} (12%)</option><option value="full">Full wages (12%)</option><option value="none">Not covered by PF</option></select></div>
       <div class="field" style="max-width:150px;"><label class="in-chk"><input type="checkbox" id="inPcLc" checked> Labour Codes wages</label><label class="in-chk"><input type="checkbox" id="inPcWoman"> Woman (Maharashtra PT)</label></div>
     </div>
     <button type="button" class="btn secondary small" id="inPcGo">Work out deductions</button> <span class="muted ai-small" id="inPcOut"></span></div>`;
@@ -82739,7 +82765,7 @@ function inPayRulesHtml(){
     ['Income tax on salary (TDS)', 'Income-tax Act 2025 from 1 Apr 2026: salary TDS is section 392 and the year is the “tax year” (2026-27). New regime (default): nil to ₹4 lakh, 5% to ₹8 lakh, 10% to ₹12 lakh, 15% to ₹16 lakh, 20% to ₹20 lakh, 25% to ₹24 lakh, 30% above; standard deduction ₹75,000; no tax up to ₹12 lakh taxable (rebate up to ₹60,000, with marginal relief); 4% cess. Old regime on request: ₹2.5 / 5 / 10 lakh slabs, standard deduction ₹50,000, rebate up to ₹5 lakh. Budget 2026 kept the slabs unchanged.'],
     ['Forms (from tax year 2026-27)', 'Form 130 replaces Form 16 (to employees by 15 June after the tax year); Form 138 replaces 24Q (quarterly salary TDS statement: 31 Jul, 31 Oct, 31 Jan, 31 May); Form 124 replaces 12BB (employee claims); Form 168 replaces 26AS. Salary for 2025-26 still uses Form 16 / 24Q under the 1961 Act.'],
     ['Deposit dates', 'TDS by the 7th of the next month (March by 30 April). PF ECR and ESI challan by the 15th of the next month. Professional tax as the state requires (monthly in Maharashtra and Karnataka, half-yearly in Tamil Nadu).'],
-    ['Provident Fund (EPF Act 1952)', '12% employee + 12% employer on wages up to ₹15,000 (or full wages if both agree); 8.33% of the employer share goes to EPS. EDLI 0.5% and admin 0.5% paid by the employer. Applies at 20 or more employees.'],
+    ['Provident Fund (EPF Act 1952)', '12% employee + 12% employer on wages up to ₹25,000 from 17 Sep 2026 (₹15,000 before; S.O. 5109(E)) — or full wages if both agree; 8.33% of the employer share goes to EPS. EDLI 0.5% and admin 0.5% paid by the employer. Applies at 20 or more employees.'],
     ['ESI', 'Employees earning ₹21,000 or less a month (₹25,000 for persons with disability): 0.75% employee + 3.25% employer on gross wages. Applies at 10 or more employees (20 in some states).'],
     ['Labour Codes (in force from 21 Nov 2025)', '“Wages” = basic + DA + retaining allowance; if HRA, conveyance, bonus and other excluded parts are more than 50% of total pay, the excess counts as wages for PF, gratuity, bonus and overtime. Appointment letters for every employee; wages on exit within two working days; leave above 30 days encashable on demand; fixed-term employees earn gratuity after one year. Central and state rules are still being notified.'],
     ['Gratuity', '15 days’ wages (wages × 15/26) per completed year, after 5 years’ service (1 year for fixed-term employees); exempt up to ₹20 lakh.'],
@@ -83073,7 +83099,7 @@ function inxArrears(a){
   while(true){ const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; if(mk > end || months.length > 60) break; months.push(mk); d.setMonth(d.getMonth() + 1); }
   const diff = r2(inxN(a.newAmt) - inxN(a.oldAmt)), gross = r2(diff * months.length);
   const e = inxEmp(a.emp), pfOn = a.comp==='basic' && e && inxN(e.salary && e.salary.pf) > 0;
-  const pf = pfOn ? r2(Math.min(diff, Math.max(0, 15000 - inxN(a.oldAmt))) * 0.12 * months.length) : 0;
+  const pf = pfOn ? r2(months.reduce((t, mk) => t + Math.min(diff, Math.max(0, inPfWageCeiling(mk) - inxN(a.oldAmt))) * 0.12, 0)) : 0;
   return { months, diff, gross, pf, net: r2(gross - pf) };
 }
 function inxLeaveBal(emp){
@@ -97445,7 +97471,7 @@ function rbAiLangInstr(){
 function i98(){
   const t = inx(), p = t.p98 || (t.p98 = {});
   ['amend','refunds','int88','cg43','mbp2','mbp4','transfers','se','ev','ctc','ewb'].forEach(k => { if(!Array.isArray(p[k])) p[k] = []; });
-  ['eco','rcm','g1a','g3b','r42','cnLink','dcPurpose','ship','pay','exp','ewbIrn','party','att','decl','bonus','r86b','drc','igst26'].forEach(k => { if(!p[k] || typeof p[k]!=='object' || Array.isArray(p[k])) p[k] = {}; });
+  ['eco','rcm','g1a','g3b','r42','cnLink','dcPurpose','ship','pay','exp','ewbIrn','party','att','decl','bonus','r86b','drc','igst26','rcmSi'].forEach(k => { if(!p[k] || typeof p[k]!=='object' || Array.isArray(p[k])) p[k] = {}; });
   if(!p.isd || typeof p.isd!=='object') p.isd = { gstin:'', invoices:[], units:[] };
   ['invoices','units'].forEach(k => { if(!Array.isArray(p.isd[k])) p.isd[k] = []; });
   if(!p.act || typeof p.act!=='object') p.act = { disc:7, esc:7, attr:5, retire:60, yrsLeft:25 };
@@ -98096,7 +98122,7 @@ function i98PrintRegister(kind, mk){
 // CTC template → monthly salary structure (employer PF, ESI and gratuity inside the CTC)
 function i98CtcCalc(tpl, ctcAnnual){
   const M = i98N(ctcAnnual) / 12, basic = r2(M * i98N(tpl.basicPct || 50) / 100);
-  const pfBase = tpl.pf==='none' ? 0 : tpl.pf==='full' ? basic : Math.min(basic, 15000);
+  const pfBase = tpl.pf==='none' ? 0 : tpl.pf==='full' ? basic : Math.min(basic, inPfWageCeiling(aiToday()));
   const erPF = r2(pfBase * 0.12), grat = tpl.gratuity===false ? 0 : r2(basic * 0.0481);
   let gross = r2(M - erPF - grat), erESI = 0;
   if(gross / 1.0325 <= 21000){ gross = r2((M - erPF - grat) / 1.0325); erESI = r2(gross * 0.0325); }
@@ -98431,7 +98457,7 @@ function i98EwbActions(e, st){
 }
 function i98EwbForm(f){
   const e = f.e, ch = i98EwbCheck(e), opt = (o, v) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${String(v)===k ? 'selected' : ''}>${l}</option>`).join('');
-  if(f.step==='gen') return `<div class="spend-form i98-form"><h3 class="i98-h">Record the e-way bill generated on the portal</h3><div class="i98-grid"><label class="us-in"><span>EWB number (12 digits)</span><input id="i98EwbNo" maxlength="12"></label><label class="us-in"><span>Generated on</span><input id="i98EwbAt" type="datetime-local" value="${i98Today()}T${new Date().toTimeString().slice(0, 5)}"></label><label class="us-in"><span>Distance (km)</span><input id="i98EwbKm2" type="number" value="${escapeAttr(e.km || '')}"></label><label class="us-in us-chk"><input type="checkbox" id="i98EwbOdc"> Over-dimensional cargo</label></div>${f.err ? `<p class="neg">${i98Esc(f.err)}</p>` : ''}<div class="spend-form-actions">${i98Btn('Cancel', 'formCancel')} ${i98Btn('Save', 'ewbGenSave', {}, 'primary')}</div></div>`;
+  if(f.step==='gen') return `<div class="spend-form i98-form"><h3 class="i98-h">Record the e-way bill generated on the portal</h3><div class="i98-grid"><label class="us-in"><span>EWB number (12 digits · 14 from 1 Jan 2027)</span><input id="i98EwbNo" maxlength="14"></label><label class="us-in"><span>Generated on</span><input id="i98EwbAt" type="datetime-local" value="${i98Today()}T${new Date().toTimeString().slice(0, 5)}"></label><label class="us-in"><span>Distance (km)</span><input id="i98EwbKm2" type="number" value="${escapeAttr(e.km || '')}"></label><label class="us-in us-chk"><input type="checkbox" id="i98EwbOdc"> Over-dimensional cargo</label></div>${f.err ? `<p class="neg">${i98Esc(f.err)}</p>` : ''}<div class="spend-form-actions">${i98Btn('Cancel', 'formCancel')} ${i98Btn('Save', 'ewbGenSave', {}, 'primary')}</div></div>`;
   if(f.step==='partb') return `<div class="spend-form i98-form"><h3 class="i98-h">Update Part-B (vehicle) — EWB ${i98Esc(e.ewbNo)}</h3><div class="i98-grid"><label class="us-in"><span>New vehicle no</span><input id="i98PbVeh"></label><label class="us-in"><span>From place</span><input id="i98PbFrom"></label><label class="us-in"><span>Reason</span><select id="i98PbWhy"><option>Due to break down</option><option>Due to transhipment</option><option>Others</option><option>First time</option></select></label></div>${f.err ? `<p class="neg">${i98Esc(f.err)}</p>` : ''}<div class="spend-form-actions">${i98Btn('Cancel', 'formCancel')} ${i98Btn('Save', 'ewbPartBSave', {}, 'primary')}</div></div>`;
   if(f.step==='ext') return `<div class="spend-form i98-form"><h3 class="i98-h">Extend validity — EWB ${i98Esc(e.ewbNo)}</h3><div class="i98-grid"><label class="us-in"><span>Remaining distance (km)</span><input id="i98ExKm" type="number"></label><label class="us-in"><span>Current place PIN</span><input id="i98ExPin" maxlength="6"></label><label class="us-in"><span>Reason</span><select id="i98ExWhy"><option>Natural calamity</option><option>Law and order</option><option>Transhipment</option><option>Accident</option><option>Others</option></select></label></div>${f.err ? `<p class="neg">${i98Esc(f.err)}</p>` : ''}<div class="spend-form-actions">${i98Btn('Cancel', 'formCancel')} ${i98Btn('Extend', 'ewbExtSave', {}, 'primary')}</div></div>`;
   if(f.step==='cewb') return `<div class="spend-form i98-form"><h3 class="i98-h">Consolidated e-way bill — ${f.ids.length} e-way bills</h3><div class="i98-grid"><label class="us-in"><span>Vehicle no</span><input id="i98CwVeh"></label><label class="us-in"><span>From place</span><input id="i98CwPlace" value="${escapeAttr(currentCompany.city || '')}"></label></div>${f.err ? `<p class="neg">${i98Esc(f.err)}</p>` : ''}<div class="spend-form-actions">${i98Btn('Cancel', 'formCancel')} ${i98Btn('⬇ Consolidated JSON', 'cewbSave', {}, 'primary')}</div></div>`;
@@ -98485,9 +98511,9 @@ function i98AttView(){
 function i98CtcView(){
   const P = i98(), sel = P.ctc.find(t => t.id===i98Ui.tpl) || P.ctc[0], ctcVal = i98N(P.set.ctcTry || 600000);
   const C = sel ? i98CtcCalc(sel, ctcVal) : null, emps = (state.employees || []).filter(e => e.active!==false);
-  return `<p class="muted i98-lead">Build salary structures from an annual cost-to-company: basic as a share of CTC, HRA as a share of basic, PF (capped at ₹15,000 or on full basic), ESI when gross is up to ₹21,000, gratuity at 4.81% of basic, and flexi heads (LTA, meal, fuel, phone, books). The rest becomes special allowance. Keeps basic at least 50% of pay for the Labour Codes.</p>
+  return `<p class="muted i98-lead">Build salary structures from an annual cost-to-company: basic as a share of CTC, HRA as a share of basic, PF (capped at ₹25,000 from 17 Sep 2026 — ₹15,000 before — or on full basic), ESI when gross is up to ₹21,000, gratuity at 4.81% of basic, and flexi heads (LTA, meal, fuel, phone, books). The rest becomes special allowance. Keeps basic at least 50% of pay for the Labour Codes.</p>
     <div class="i98-row">${P.ctc.map(t => `<button type="button" class="btn small ${sel && sel.id===t.id ? '' : 'secondary'}" data-i98-act="ctcPick" data-id="${t.id}">${i98Esc(t.name)}</button>`).join(' ')} ${i98Btn('+ New template', 'ctcNew')}</div>
-    ${sel ? `<div class="i98-grid">${i98In('Template name', `ctc.#${sel.id}.name`, sel.name, { type:'text' })}${i98In('Basic % of CTC', `ctc.#${sel.id}.basicPct`, sel.basicPct)}${i98In('HRA % of basic', `ctc.#${sel.id}.hraPct`, sel.hraPct)}${i98In('PF on', `ctc.#${sel.id}.pf`, sel.pf || 'capped', { opts:[['capped','Basic up to ₹15,000'],['full','Full basic'],['none','No PF']] })}${i98In('Gratuity inside CTC', `ctc.#${sel.id}.gratuity`, sel.gratuity!==false, { chk:true })}${i98In('Professional tax a month', `ctc.#${sel.id}.pt`, sel.pt ?? 200)}${['lta','meal','fuel','phone','books'].map(k => i98In(`Flexi — ${{ lta:'LTA', meal:'Meal card', fuel:'Fuel', phone:'Phone / internet', books:'Books & periodicals' }[k]} a month`, `ctc.#${sel.id}.flexi.${k}`, (sel.flexi || {})[k])).join('')}</div>
+    ${sel ? `<div class="i98-grid">${i98In('Template name', `ctc.#${sel.id}.name`, sel.name, { type:'text' })}${i98In('Basic % of CTC', `ctc.#${sel.id}.basicPct`, sel.basicPct)}${i98In('HRA % of basic', `ctc.#${sel.id}.hraPct`, sel.hraPct)}${i98In('PF on', `ctc.#${sel.id}.pf`, sel.pf || 'capped', { opts:[['capped',`Basic up to ₹${fmt(inPfWageCeiling(aiToday()))}`],['full','Full basic'],['none','No PF']] })}${i98In('Gratuity inside CTC', `ctc.#${sel.id}.gratuity`, sel.gratuity!==false, { chk:true })}${i98In('Professional tax a month', `ctc.#${sel.id}.pt`, sel.pt ?? 200)}${['lta','meal','fuel','phone','books'].map(k => i98In(`Flexi — ${{ lta:'LTA', meal:'Meal card', fuel:'Fuel', phone:'Phone / internet', books:'Books & periodicals' }[k]} a month`, `ctc.#${sel.id}.flexi.${k}`, (sel.flexi || {})[k])).join('')}</div>
       <div class="i98-grid">${i98In('Try an annual CTC of', 'set.ctcTry', ctcVal)}</div>
       ${i98Table(['Monthly component','Amount'], [['Basic', C.basic], ['HRA', C.hra], ['Flexi benefits', C.flexi], ['Special allowance', C.special], ['Gross pay', C.gross], ['Employer PF', C.erPF], ['Employer ESI', C.erESI], ['Gratuity (4.81% of basic)', C.grat], ['Cost to company a month', C.M], ['Employee PF', -C.eePF], ['Employee ESI', -C.eeESI], ['Professional tax', -C.pt], ['Take-home (before TDS)', C.net]].map(([a, b], k) => ({ cls:[4, 8, 12].includes(k) ? 'i98-total' : '', c:[a, i98M(b)] })), { num:[1] })}
       ${C.bad ? i98Pill('fix', 'Special allowance is negative — lower the basic or HRA share') : C.over50 ? i98Pill('warn', 'Allowances are more than 50% of pay — the excess counts as wages for PF and gratuity') : i98Pill('ok', 'Basic is at least 50% of pay')}
@@ -98642,7 +98668,7 @@ const I98_ACT = {
   async ewbSave(){ if(!i98Guard()) return; const e = i98Ui.form.e, P = i98(), k = P.ewb.findIndex(x => x.id===e.id); if(k >= 0) P.ewb[k] = e; else P.ewb.push(e); i98Ui.form = null; await i98Commit('E-way bill saved'); },
   async ewbDel(el){ if(!i98Guard()) return; const P = i98(); P.ewb = P.ewb.filter(x => x.id!==el.dataset.id); await i98Commit(); },
   ewbGen(el){ const e = i98().ewb.find(x => x.id===el.dataset.id); if(!e) return; const nf = i98EwbCheck(e).filter(x => x.level==='fix').length; if(nf){ toast(`Fix the ${nf} item${nf===1 ? '' : 's'} first`); return; } i98Ui.form = { kind:'ewb', step:'gen', e }; render(); },
-  async ewbGenSave(){ if(!i98Guard()) return; const f = i98Ui.form, e = i98().ewb.find(x => x.id===f.e.id), no = i98Val('i98EwbNo').replace(/\D/g, ''), at = i98Val('i98EwbAt'); if(!/^\d{12}$/.test(no)){ f.err = 'The e-way bill number has 12 digits.'; render(); return; } e.ewbNo = no; e.genAt = at; e.km = i98Val('i98EwbKm2') || e.km; e.odc = i98Val('i98EwbOdc'); e.validUpto = i98EwbValidTill(at, e.km, e.odc); e.status = 'generated'; i98Ui.form = null; await i98Commit(`Recorded — valid until ${humanDate(e.validUpto.slice(0, 10))} midnight`); },
+  async ewbGenSave(){ if(!i98Guard()) return; const f = i98Ui.form, e = i98().ewb.find(x => x.id===f.e.id), no = i98Val('i98EwbNo').replace(/\D/g, ''), at = i98Val('i98EwbAt'); if(!i98EwbNoOk(no, at)){ f.err = i98EwbNoMsg(no, at); render(); return; } e.ewbNo = no; e.genAt = at; e.km = i98Val('i98EwbKm2') || e.km; e.odc = i98Val('i98EwbOdc'); e.validUpto = i98EwbValidTill(at, e.km, e.odc); e.status = 'generated'; i98Ui.form = null; await i98Commit(`Recorded — valid until ${humanDate(e.validUpto.slice(0, 10))} midnight`); },
   ewbPartB(el){ const e = i98().ewb.find(x => x.id===el.dataset.id); i98Ui.form = { kind:'ewb', step:'partb', e }; render(); },
   async ewbPartBSave(){ if(!i98Guard()) return; const f = i98Ui.form, e = i98().ewb.find(x => x.id===f.e.id), veh = i98Val('i98PbVeh'); if(!i98VehOk(veh)){ f.err = 'Vehicle number format not valid.'; render(); return; } e.parts.push({ at:new Date().toISOString(), veh:veh.toUpperCase(), from:i98Val('i98PbFrom'), why:i98Val('i98PbWhy') }); e.veh = veh.toUpperCase(); i98Ui.form = null; await i98Commit('Part-B updated — update it on the portal too'); },
   ewbExt(el){ const e = i98().ewb.find(x => x.id===el.dataset.id); if(!i98EwbCanExtend(e) && i98EwbStatus(e)!=='expired'){ toast('Extension is allowed only 8 hours before or after expiry'); return; } i98Ui.form = { kind:'ewb', step:'ext', e }; render(); },
@@ -98738,6 +98764,128 @@ eInvoicePayloadForVoucher = (o => function(voucherId){
   }catch(e){ console.warn('IGST 2026 e-invoice', e); }
   return p;
 })(eInvoicePayloadForVoucher);
+
+/* ---------------- Dec 2026 compliance: e-invoice schema 1.2, reverse-charge self-invoices (RCMDOM / RCMIMP),
+   14-digit e-way bills and the end of compensation cess — each switches on by its date ---------------- */
+const EINV27 = { schemaFrom:'2027-01-01', rcmVoluntary:'2026-12-15', rcmFrom:'2027-01-01', ewb14From:'2027-01-01', cessEnd:'2026-02-01' };
+function einvSchemaVersion(today){ return (today || i98Today()) >= EINV27.schemaFrom ? '1.2' : '1.1'; }
+eInvoicePayloadForVoucher = (o => function(voucherId){
+  const p = o.apply(this, arguments);
+  try{ if(p && rbIsIndia()) p.Version = einvSchemaVersion(); }catch(e){}
+  return p;
+})(eInvoicePayloadForVoucher);
+// e-way bill numbers: 12 digits, or 14 digits for bills generated from 1 Jan 2027
+function i98EwbNoOk(no, at){ no = String(no || ''); if(/^\d{12}$/.test(no)) return true; return /^\d{14}$/.test(no) && String(at || i98Today()).slice(0, 10) >= EINV27.ewb14From; }
+function i98EwbNoMsg(no, at){ return /^\d{14}$/.test(String(no || '')) ? '14-digit e-way bill numbers start with bills generated on 1 Jan 2027 — check the number and the generated date.' : 'The e-way bill number has 12 digits (14 digits for e-way bills generated from 1 Jan 2027).'; }
+// compensation cess ended on 1 Feb 2026 for every item
+gstccChecks = (o => function(){
+  const c = o.apply(this, arguments);
+  try{
+    if(c){
+      c.itemsCess = (state.items || []).filter(i => i98N(i.cessRate) > 0);
+      const ids = new Set(c.itemsCess.map(i => i.id)), since = addDays(gstccToday(), -365);
+      c.cessSales = ids.size ? state.vouchers.filter(v => v.type==='Sales' && v.date >= EINV27.cessEnd && v.date >= since && (v.items || []).some(it => ids.has(it.itemId))) : [];
+    }
+  }catch(e){ console.warn('cess check', e); }
+  return c;
+})(gstccChecks);
+i98EinvCheck = (o => function(p, v){
+  const out = o.apply(this, arguments);
+  try{
+    if(p && p.ValDtls && p.ValDtls.CesVal > 0 && p.DocDtls){ const [dd, mm, yy] = String(p.DocDtls.Dt).split('/'); if(`${yy}-${mm}-${dd}` >= EINV27.cessEnd) out.push({ level:'fix', m:'Compensation cess ended on 1 Feb 2026 — remove the cess rate from the item (tobacco is now 40% GST, with excise or the health cess charged outside GST).' }); }
+  }catch(e){}
+  return out;
+})(i98EinvCheck);
+
+// ---- reverse-charge self-invoices: the recipient (you) reports them to the IRP from 1 Jan 2027 ----
+function i98RcmSelfKind(v, ledgerMap){
+  if(!v || v.type!=='Purchase' || !v.date) return '';
+  const t = gstVoucherTax(v); if(!(t.outTot > 0.004)) return '';      // output GST credited on a purchase = reverse charge
+  const party = gstVoucherParty(v, 'cr', ledgerMap || new Map(state.ledgers.map(l => [l.id, l])));
+  if(party && party.gstCategory==='overseas') return 'RCMIMP';
+  return isValidGSTIN(String((party && party.gstin) || '').trim().toUpperCase()) ? '' : 'RCMDOM';
+}
+function i98RcmSelfNo(v){
+  const P = i98(), own = P.rcmSi && P.rcmSi[v.id] && String(P.rcmSi[v.id].no || '').trim(); if(own) return own;
+  const y = i98FyStartY(v.date), from = `${y}-04-01`, to = `${y + 1}-03-31`, lm = new Map(state.ledgers.map(l => [l.id, l]));
+  const L = state.vouchers.filter(x => x.type==='Purchase' && x.date >= from && x.date <= to && i98RcmSelfKind(x, lm)).sort((a, b) => a.date===b.date ? String(a.id).localeCompare(String(b.id)) : (a.date < b.date ? -1 : 1));
+  return `RCM/${String(y % 100).padStart(2, '0')}-${String((y + 1) % 100).padStart(2, '0')}/${String(L.findIndex(x => x.id===v.id) + 1).padStart(4, '0')}`;
+}
+function i98RcmPayload(v){
+  const lm = new Map(state.ledgers.map(l => [l.id, l])), kind = i98RcmSelfKind(v, lm); if(!kind) return null;
+  const t = gstVoucherTax(v), party = gstVoucherParty(v, 'cr', lm), pi = i98PartyInfo(party), home = gstHome(), imp = kind==='RCMIMP';
+  const c = r2(Math.abs(t.out.c)), s = r2(Math.abs(t.out.s)), ig = r2(Math.abs(t.out.i)), tax = r2(c + s + ig);
+  const taxable = r2(voucherAmount(v) - Math.max(0, t.inTot));
+  const R = i98ItemRates(v, taxable, tax);
+  const items = R.items.length ? R.items : [{ name: v.narration || (imp ? 'Imported service' : 'Purchase under reverse charge'), qty:1, rate:taxable }];
+  const amts = R.items.length ? R.amts : [taxable], sum = amts.reduce((a, b) => a + b, 0) || 1, rates = R.items.length ? R.rates : [R.single];
+  const wTax = amts.map((a, k) => a * rates[k]), wSum = wTax.reduce((x, y) => x + y, 0) || 1;
+  const ItemList = items.map((it, k) => {
+    const m = R.masters && R.masters[k] || (it.itemId ? (state.items || []).find(x => x.id===it.itemId) : null);
+    const own = (i98().rcmSi || {})[v.id] || {};
+    const hsn = String(own.sac || (m && m.hsn) || gstFilingSettings().defaultHsn || '').replace(/\D/g, ''), ass = r2(taxable * amts[k] / sum), sh = wTax[k] / wSum;
+    const row = { SlNo:String(k + 1), PrdDesc:String(it.name).slice(0, 300), IsServc: imp || hsn.startsWith('99') ? 'Y' : 'N', HsnCd: hsn || 'FILL_HSN', Qty:Number(it.qty) || 0, FreeQty:0, Unit: imp || hsn.startsWith('99') ? 'NOS' : gstUqc(m && m.unit), UnitPrice:r2(Number(it.rate) || 0), TotAmt:ass, Discount:0, AssAmt:ass, GstRt:rates[k], IgstAmt:r2(ig * sh), CgstAmt:r2(c * sh), SgstAmt:r2(s * sh), CesRt:0, CesAmt:0, TotItemVal:0 };
+    row.TotItemVal = r2(row.AssAmt + row.IgstAmt + row.CgstAmt + row.SgstAmt);
+    return row;
+  });
+  const pStcd = imp ? '96' : ((party && party.state && GST_STATE_CODES[party.state]) || home.code || 'FILL_STATE_CODE');
+  return {
+    Version:'1.2',
+    TranDtls:{ TaxSch:'GST', SupTyp:kind, RegRev:'Y', EcmGstin:null, IgstOnIntra:'N' },
+    DocDtls:{ Typ:'INV', No:i98RcmSelfNo(v), Dt:formatDateDDMMYYYY(v.date) },
+    SellerDtls:{ Gstin:'URP', LglNm: party ? party.name : 'FILL_SUPPLIER_NAME', Addr1:(pi.addr || 'FILL_ADDRESS').slice(0, 100), Loc: pi.loc || 'FILL_LOCATION', Pin: imp ? 999999 : (pi.pin ? Number(pi.pin) : 0), Stcd:pStcd },
+    BuyerDtls:{ Gstin: currentCompany.gstin || 'FILL_RECIPIENT_GSTIN', LglNm: currentCompany.name || '', Pos: home.code || 'FILL_STATE_CODE', Addr1:(currentCompany.address || 'FILL_ADDRESS').slice(0, 100), Loc: currentCompany.city || currentCompany.state || 'FILL_LOCATION', Pin: currentCompany.pincode ? Number(String(currentCompany.pincode).replace(/\D/g, '')) : 0, Stcd: home.code || 'FILL_STATE_CODE' },
+    ItemList,
+    ValDtls:{ AssVal:taxable, CgstVal:c, SgstVal:s, IgstVal:ig, CesVal:0, StCesVal:0, Discount:0, OthChrg:0, RndOffAmt:0, TotInvVal:r2(taxable + tax) },
+  };
+}
+function i98RcmCheck(p, v){
+  const out = [], fix = m => out.push({ level:'fix', m }), warn = m => out.push({ level:'warn', m });
+  if(!p){ fix('Not a reverse-charge purchase from an unregistered or overseas supplier.'); return out; }
+  const [dd, mm, yy] = p.DocDtls.Dt.split('/'), iso = `${yy}-${mm}-${dd}`, today = i98Today(), imp = p.TranDtls.SupTyp==='RCMIMP';
+  if(iso < EINV27.rcmVoluntary) fix('Self-invoices dated before 15 Dec 2026 cannot be reported to the IRP.');
+  else if(iso < EINV27.rcmFrom) warn('Optional — reverse-charge e-invoicing becomes mandatory on 1 Jan 2027.');
+  if(iso > today) fix('Document date is in the future.');
+  if(!isValidGSTIN(p.BuyerDtls.Gstin)) fix('Your company GSTIN is missing or invalid (Company → Edit) — you upload this self-invoice as the recipient.');
+  if(!/^[A-Za-z0-9][A-Za-z0-9\/-]{0,15}$/.test(p.DocDtls.No) || /^[\/0-]/.test(p.DocDtls.No)) fix(`Self-invoice number "${p.DocDtls.No}" — 1 to 16 characters, letters, digits, / and - only.`);
+  if(!p.SellerDtls.LglNm || /^FILL/.test(p.SellerDtls.LglNm)) fix('Supplier name missing.');
+  if(!imp && !(p.SellerDtls.Pin >= 100000 && p.SellerDtls.Pin <= 999999)) fix('Supplier PIN code missing — set it on the supplier (GST tools → e-Invoice → Party details).');
+  if(!imp && !/^\d{2}$/.test(String(p.SellerDtls.Stcd))) fix('Supplier state missing — set the State on the supplier ledger.');
+  if(!(p.BuyerDtls.Pin >= 100000 && p.BuyerDtls.Pin <= 999999)) fix('Your PIN code is missing (Company → Edit).');
+  if(!p.BuyerDtls.Loc || /^FILL/.test(p.BuyerDtls.Loc)) fix('Your city is missing (Company → Edit).');
+  const V = p.ValDtls;
+  if(imp && (V.CgstVal || V.SgstVal)) fix('Import of services is inter-State — the reverse-charge tax must be IGST, not CGST + SGST.');
+  if(!imp && p.SellerDtls.Stcd!==p.BuyerDtls.Pos && (V.CgstVal || V.SgstVal) && /^\d{2}$/.test(String(p.SellerDtls.Stcd))) fix('Supplier is in another State — the reverse-charge tax must be IGST.');
+  if(!imp && p.SellerDtls.Stcd===p.BuyerDtls.Pos && V.IgstVal) fix('Supplier is in your State — use CGST + SGST, not IGST.');
+  p.ItemList.forEach(it => {
+    const hsn = String(it.HsnCd);
+    if(!/^\d{4,8}$/.test(hsn) || ![4, 6, 8].includes(hsn.length)) fix(`Line ${it.SlNo}: HSN / SAC ${/^FILL/.test(hsn) ? 'missing' : `"${hsn}" not valid`} — enter the SAC for this purchase below.`);
+    if(!GST_VALID_RATES.includes(Number(it.GstRt))) fix(`Line ${it.SlNo}: GST rate ${it.GstRt}% is not a valid rate.`);
+    if(Math.abs(it.AssAmt * it.GstRt / 100 - (it.IgstAmt + it.CgstAmt + it.SgstAmt)) > 1) fix(`Line ${it.SlNo}: tax does not equal ${it.GstRt}% of ${fmt(it.AssAmt)} (±₹1).`);
+  });
+  const s = gstccSettings(); if(gstccAatoAtLeast(s.aato, '10to20') && i98Days(iso, today) > 30 && iso >= EINV27.rcmFrom) warn('More than 30 days old — with turnover of ₹10 crore or more the IRP may not accept it.');
+  if(v && typeof einvRegister==='function'){ const r = einvRegister()[v.id]; if(r && r.irn) warn('An IRN is already recorded for this self-invoice.'); }
+  return out;
+}
+function i98RcmList(per){
+  const lm = new Map(state.ledgers.map(l => [l.id, l]));
+  return state.vouchers.filter(v => v.type==='Purchase' && v.date >= per.from && v.date <= per.to && v.date >= EINV27.rcmVoluntary && i98RcmSelfKind(v, lm)).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).map(v => {
+    const p = i98RcmPayload(v), ch = i98RcmCheck(p, v);
+    return { v, p, ch, fix:ch.filter(x => x.level==='fix').length, irn:(typeof einvRegister==='function' && (einvRegister()[v.id] || {}).irn) || '' };
+  });
+}
+function i98RcmSection(per){
+  const L = i98RcmList(per), bad = L.filter(x => x.fix), on = i98Today() >= EINV27.rcmFrom;
+  return `<h3 class="i98-h" id="i98RcmSi">Reverse-charge self-invoices (RCMDOM / RCMIMP)</h3>
+    <p class="muted i98-lead">${on ? 'From 1 Jan 2027' : 'From 1 Jan 2027 (optional from 15 Dec 2026)'} you report the self-invoice for a purchase from an unregistered supplier under reverse charge (RCMDOM) and for an imported service (RCMIMP) to the IRP yourself, as the recipient, in e-invoice format 1.2. Purchases that credit your output GST ledgers are picked up here. Check the file against your IRP's version 1.2 specification before uploading.</p>
+    <div class="i98-row">${L.length ? (bad.length ? i98Pill('fix', `${bad.length} of ${L.length} need fixing`) : i98Pill('ok', `All ${L.length} pass the checks`)) + ' ' + i98Btn(`⬇ All ${L.length - bad.length} ready (bulk JSON)`, 'dlRcmAll', {}, bad.length < L.length ? 'primary' : 'secondary') : ''}</div>
+    ${i98Table(['Self-invoice','Type','Supplier','Taxable value','Tax','IRN','Checks',''], L.map(x => ({ cls:x.fix ? 'neg' : '', c:[`${i98Esc(x.p.DocDtls.No)}<br><span class="muted ai-small">${humanDate(x.v.date)}</span>`, x.p.TranDtls.SupTyp==='RCMIMP' ? 'RCMIMP · import of services' : 'RCMDOM · unregistered supplier', `${i98Esc(x.p.SellerDtls.LglNm)}<br><span class="muted ai-small">URP · ${x.p.SellerDtls.Stcd==='96' ? 'outside India' : 'PIN ' + (x.p.SellerDtls.Pin || '—')}</span>`, i98M(x.p.ValDtls.AssVal), i98M(x.p.ValDtls.IgstVal + x.p.ValDtls.CgstVal + x.p.ValDtls.SgstVal), x.irn ? i98Pill('ok', 'IRN recorded') : '—', x.fix ? `${i98Pill('fix', `${x.fix} to fix`)}<div class="neg ai-small">${i98Esc(x.ch.filter(c => c.level==='fix')[0].m)}</div>` : x.ch.length ? `${i98Pill('warn', `${x.ch.length} note${x.ch.length===1 ? '' : 's'}`)}<div class="muted ai-small">${i98Esc(x.ch[0].m)}</div>` : i98Pill('ok', 'Ready'), `<input class="i98-mini" data-i98-f="rcmSi.${escapeAttr(x.v.id)}.sac" data-i98-t="text" placeholder="SAC / HSN" value="${escapeAttr(((i98().rcmSi || {})[x.v.id] || {}).sac || '')}" style="width:96px" ${isReadOnlyMode() ? 'disabled' : ''}> ${i98Btn('⬇ JSON', 'dlRcm', { id:x.v.id })}`] })), { empty:'No reverse-charge purchases from unregistered or overseas suppliers in this period.', num:[3, 4] })}`;
+}
+i98EinvView = (o => function(per){ let h = o.apply(this, arguments); try{ h += i98RcmSection(per); }catch(e){ console.warn('RCM self-invoices', e); } return h; })(i98EinvView);
+Object.assign(I98_ACT, {
+  dlRcm(el){ const v = state.vouchers.find(x => x.id===el.dataset.id), p = v && i98RcmPayload(v); if(!p) return; const nf = i98RcmCheck(p, v).filter(x => x.level==='fix').length; downloadJSON(p, `eInvoice_${p.DocDtls.No.replace(/[^A-Za-z0-9-]/g, '_')}.json`); toast(nf ? `Downloaded — but ${nf} item${nf===1 ? '' : 's'} will be rejected by the IRP; fix them first` : 'Self-invoice JSON downloaded — upload it on the IRP as the recipient', { type:nf ? 'error' : 'success' }); },
+  dlRcmAll(){ const per = gstActiveFilingPeriod().period, L = i98RcmList(per).filter(x => !x.fix); if(!L.length){ toast('Nothing ready to download'); return; } downloadJSON(L.map(x => x.p), `RCM_self_invoices_${per.fp}.json`); toast(`${L.length} self-invoice${L.length===1 ? '' : 's'} in one bulk file`); },
+});
 
 /* ---------------- h98: speed for big companies — date labels are built once and remembered
    (toLocaleDateString is slow when called for tens of thousands of rows) ---------------- */
