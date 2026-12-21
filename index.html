@@ -17743,6 +17743,7 @@ async function loadState(){
     // pending-approval data. See savePendingVouchers() / company.pendingVouchers (what loadCompanies()
     // puts on the companies[] array for companyPendingApprovalsCount()) for where this is written.
     state.pendingVouchers = Array.isArray(data.pendingVouchers) ? data.pendingVouchers : [];
+    state.vEntry = (data.vEntry && typeof data.vEntry==='object') ? data.vEntry : {};
     state.docVaultSalt = data.docVaultSalt || null;
     state.docVaultVerifier = data.docVaultVerifier || null;
     state.docVaultIter = data.docVaultIter || null;
@@ -17787,6 +17788,7 @@ async function loadState(){
     state.usTax = {}; state.usCorp = {};
     state.gbTax = {}; state.gbCorp = {}; state.inTax = {};
     state.pendingVouchers = [];
+    state.vEntry = {};
     state.docVaultSalt = null;
     state.docVaultVerifier = null;
     state.docVaultIter = null;
@@ -100320,6 +100322,1073 @@ diPanel = (o => function(){
   try{ if(currentUser.role==='admin' && diActiveAdminThreadId){ const t = (diAdminThreads || []).find(x => x.groupOwnerId===diActiveAdminThreadId), nm = (t && t.supportName) || rbDlName(diActiveAdminThreadId); if(nm) return h.replace('placeholder="Write to the Administrator…"', `placeholder="Write to ${escapeAttr(nm)}…"`); } }catch(e){}
   return h;
 })(diPanel);
+
+
+/* =====================================================================================================
+   Voucher entry round (Dec 2026): last-rate memory, bulk import, auto-reversing journals, "what this
+   voucher will do" preview, presets with Alt+1…9, comments on approvals, rate-difference notes,
+   smart narration, mistake checks and the bill-copy rule. Per-voucher extras live in their own
+   company field (state.vEntry), keyed by voucher id, because an edit replaces the voucher object.
+   ===================================================================================================== */
+function vxStore(){
+  if(!state.vEntry || typeof state.vEntry!=='object') state.vEntry = {};
+  const s = state.vEntry;
+  if(!s.meta || typeof s.meta!=='object') s.meta = {};
+  if(!Array.isArray(s.presets)) s.presets = [];
+  if(!s.rules || typeof s.rules!=='object') s.rules = {};
+  if(!Array.isArray(s.rules.billTypes)) s.rules.billTypes = ['Payment','Purchase','Journal'];
+  return s;
+}
+function vxMeta(id, make){ const s = vxStore(); if(!s.meta[id] && make) s.meta[id] = {}; return s.meta[id] || null; }
+const vxSave = () => uaeSaveField('vEntry');
+function vxToday(){ return rbLocalYMD(new Date()); }
+function vxNum(x){ return Number(x) || 0; }
+function vxPlain(n){ return (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
+function vxRs(n){ return '₹' + fmt(Math.abs(Number(n)||0)); }
+function vxDateShort(d){ try{ return new Date(d+'T00:00:00').toLocaleDateString('en-IN', { day:'numeric', month:'short' }); }catch(e){ return d; } }
+function vxIsTax(l){ return !!l && (GST_LEDGER_IDS.has(l.id) || l.group==='duties'); }
+function vxCat(l){ const g = l && groupOf(l.group); if(g) return g.cat; const p = l && groupOf(bucketOf(l)); return p ? p.cat : ''; }
+function vxIsParty(l){ return !!l && (!!l.partyType || l.group==='sundeb' || l.group==='sundcr'); }
+function vxUserName(){ return currentUser ? (currentUser.name || currentUser.username || 'User') : 'User'; }
+function vxFirstOfNextMonth(d){ const dt = new Date((d || vxToday()) + 'T00:00:00'); return rbLocalYMD(new Date(dt.getFullYear(), dt.getMonth() + 1, 1)); }
+function vxSingleEligible(){ return vform && ['Payment','Receipt','Contra'].includes(vform.type) && vform.mode==='single'; }
+
+/* The entries the form would post right now (in ₹), from either entry mode. */
+function vxFormEntries(){
+  if(!vform) return [];
+  let out;
+  if(vxSingleEligible()){
+    const s = vform.single || {}, amt = vxNum(s.amount);
+    if(!s.ledgerA || !s.ledgerB || !(amt > 0)) return [];
+    out = vform.type==='Receipt' ? [{ ledgerId:s.ledgerA, dr:amt, cr:0 }, { ledgerId:s.ledgerB, dr:0, cr:amt }]
+                                 : [{ ledgerId:s.ledgerB, dr:amt, cr:0 }, { ledgerId:s.ledgerA, dr:0, cr:amt }];
+  } else {
+    out = (vform.entries || []).filter(e => e.ledgerId && (vxNum(e.dr) || vxNum(e.cr))).map(e => ({ ledgerId:e.ledgerId, dr:vxNum(e.dr), cr:vxNum(e.cr) }));
+  }
+  const fx = (vform.currency && vform.currency!=='inr') ? (Number(vform.fxRate) || 1) : 1;
+  return fx===1 ? out : out.map(e => ({ ledgerId:e.ledgerId, dr:r2(e.dr*fx), cr:r2(e.cr*fx) }));
+}
+function vxFormTotal(){ return vxFormEntries().reduce((s, e) => s + e.dr, 0); }
+function vxFormItems(){
+  if(!vform) return [];
+  const g = vform.gst || {};
+  const list = (g.items && g.items.length) ? g.items : (vform.appliedItems || []);
+  return list.filter(it => it && (it.itemId || it.name) && vxNum(it.qty) > 0);
+}
+
+/* ---------- 1. Last-rate memory ---------- */
+function vxRateHistory(partyId, it, type){
+  if(!partyId || !it) return [];
+  const fam = ['Sales','Credit Note'].includes(type) ? 'Sales' : 'Purchase';
+  const key = it.itemId && it.itemId!=='__custom__' ? 'id:' + it.itemId : 'nm:' + String(it.name || '').trim().toLowerCase();
+  if(key==='nm:') return [];
+  const rows = [];
+  for(const v of state.vouchers){
+    if(v.type!==fam || !Array.isArray(v.items) || !v.items.length) continue;
+    if(vform && vform.id && v.id===vform.id) continue;
+    if(!(v.entries || []).some(e => e.ledgerId===partyId)) continue;
+    for(const x of v.items){
+      const k = x.itemId && x.itemId!=='__custom__' ? 'id:' + x.itemId : 'nm:' + String(x.name || '').trim().toLowerCase();
+      if(k===key && vxNum(x.rate) > 0) rows.push({ date:v.date, rate:vxNum(x.rate), qty:vxNum(x.qty), vid:v.id, at:v.createdAt || '' });
+    }
+  }
+  rows.sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at));
+  return rows.slice(0, 3);
+}
+function vxRateOff(rate, last){ if(!(last > 0) || !(rate > 0)) return 0; return (rate - last) / last * 100; }
+const VX_RATE_LIMIT = 15;
+function vxLastRateHtml(it, i){
+  try{
+    if(!vform || !['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type)) return '';
+    const party = vform.gst && vform.gst.party; if(!party) return '';
+    const hist = vxRateHistory(party, it, vform.type); if(!hist.length) return '';
+    const off = vxRateOff(vxNum(it.rate), hist[0].rate);
+    const pname = (ledgerOf(party) || {}).name || 'this party';
+    return `<div class="vx-lastrate" data-vx-lastrate="${i}"><span class="vx-lr-lab">🕘 Last rates for ${escapeHtml(pname)}:</span>${hist.map(h => `<button type="button" class="vx-chip" data-vx-rate="${i}" data-rate="${h.rate}" title="Use ₹${fmt(h.rate)} (${escapeAttr(vxDateShort(h.date))}, qty ${h.qty})">₹${fmt(h.rate)} <small>${escapeHtml(vxDateShort(h.date))}</small></button>`).join('')}${Math.abs(off) > VX_RATE_LIMIT ? `<span class="vx-warn-tag">⚠ ${Math.round(Math.abs(off))}% ${off > 0 ? 'above' : 'below'} the last rate</span>` : ''}</div>`;
+  }catch(e){ return ''; }
+}
+function vxRateIssues(){
+  const out = [];
+  if(!vform || !['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type)) return out;
+  const party = vform.gst && vform.gst.party; if(!party) return out;
+  (vform.gst.items || []).forEach(it => {
+    const hist = vxRateHistory(party, it, vform.type); if(!hist.length) return;
+    const off = vxRateOff(vxNum(it.rate), hist[0].rate);
+    if(Math.abs(off) > VX_RATE_LIMIT) out.push(`${it.name || 'Item'}: rate ₹${fmt(vxNum(it.rate))} is ${Math.round(Math.abs(off))}% ${off > 0 ? 'above' : 'below'} the last rate ₹${fmt(hist[0].rate)} for this party`);
+  });
+  return out;
+}
+
+/* ---------- 3. Auto-reversing journals ---------- */
+let vxInternalAudit = false;
+function vxReversalEntries(v){ return (v.entries || []).map(e => ({ ledgerId:e.ledgerId, dr:vxNum(e.cr), cr:vxNum(e.dr) })); }
+async function vxCreateReversal(vid, on){
+  const v = state.vouchers.find(x => x.id===vid); if(!v) return null;
+  if(currentCompany.lockDate && on <= currentCompany.lockDate){ toast(`The reversal date ${formatDateDDMMYYYY(on)} is inside the locked period — the reversal was not posted.`); return null; }
+  const rev = { id: uid('v'), date: on, type: 'Journal', narration: `Reversal of: ${v.narration || ('journal dated ' + formatDateDDMMYYYY(v.date))}`, entries: vxReversalEntries(v), createdAt: new Date().toISOString() };
+  if(v.costCenterId) rev.costCenterId = v.costCenterId;
+  state.vouchers.push(rev);
+  await saveVouchers();
+  vxInternalAudit = true; try{ logVoucherAudit('create', rev.id, null, voucherAuditSnapshot(rev)); } finally { vxInternalAudit = false; }
+  const m = vxMeta(vid, true); m.autoRev = { on, revId: rev.id };
+  vxMeta(rev.id, true).revOf = vid;
+  return rev;
+}
+async function vxSyncReversal(vid, on){
+  const m = vxMeta(vid, true), v = state.vouchers.find(x => x.id===vid); if(!v) return;
+  const revId = m.autoRev && m.autoRev.revId;
+  const rev = revId ? state.vouchers.find(x => x.id===revId) : null;
+  if(!rev){ await vxCreateReversal(vid, on); return; }
+  if(currentCompany.lockDate && (rev.date <= currentCompany.lockDate || on <= currentCompany.lockDate)){ toast('The linked reversal is in the locked period — it was left as it is.'); return; }
+  const idx = state.vouchers.indexOf(rev);
+  const before = voucherAuditSnapshot(rev);
+  state.vouchers[idx] = Object.assign({}, rev, { date:on, entries: vxReversalEntries(v), narration:`Reversal of: ${v.narration || ('journal dated ' + formatDateDDMMYYYY(v.date))}`, updatedAt:new Date().toISOString() });
+  await saveVouchers();
+  vxInternalAudit = true; try{ logVoucherAudit('update', rev.id, before, voucherAuditSnapshot(state.vouchers[idx])); } finally { vxInternalAudit = false; }
+  m.autoRev = { on, revId: rev.id };
+}
+async function vxDropReversal(vid){
+  const m = vxMeta(vid); if(!m || !m.autoRev) return;
+  const rev = state.vouchers.find(x => x.id===m.autoRev.revId);
+  if(rev && !(currentCompany.lockDate && rev.date <= currentCompany.lockDate)){
+    state.vouchers = state.vouchers.filter(x => x.id!==rev.id);
+    await saveVouchers();
+    vxInternalAudit = true; try{ logVoucherAudit('delete', rev.id, voucherAuditSnapshot(rev), null); } finally { vxInternalAudit = false; }
+    toast('Removed the automatic reversal dated ' + formatDateDDMMYYYY(rev.date));
+  }
+  delete m.autoRev;
+}
+function vxAutoRevHtml(){
+  if(!vform || vform.type!=='Journal') return '';
+  const m = vform.id ? vxMeta(vform.id) : null;
+  if(m && m.revOf){ const o = state.vouchers.find(x => x.id===m.revOf); return `<div class="vx-box vx-muted">↩ This journal is the automatic reversal of ${o ? `the journal dated ${escapeHtml(formatDateDDMMYYYY(o.date))}` : 'an earlier journal'}. Change the original and this one follows.</div>`; }
+  const on = vform.vxAutoRevDate || vxFirstOfNextMonth(vform.date);
+  return `<div class="vx-box" id="vxAutoRevBox"><label class="vx-check"><input type="checkbox" id="vxAutoRev" ${vform.vxAutoRev ? 'checked' : ''}> ↩ Reverse this journal automatically</label>
+    <span class="vx-inline">on <input type="date" id="vxAutoRevDate" value="${escapeAttr(on)}" ${vform.vxAutoRev ? '' : 'disabled'}></span>
+    <div class="vx-help">For provisions and accruals (e.g. salary or rent payable at month end). A reversing journal with Dr and Cr swapped is posted on that date${on===vxFirstOfNextMonth(vform.date) ? ' — the 1st of next month' : ''}, so you don't book it twice.</div></div>`;
+}
+
+/* ---------- 4. "What this voucher will do" ---------- */
+function vxImpactRows(){
+  const entries = vxFormEntries(); if(!entries.length) return [];
+  const newD = {}, oldD = {};
+  entries.forEach(e => { newD[e.ledgerId] = (newD[e.ledgerId] || 0) + e.dr - e.cr; });
+  const old = vform.id ? state.vouchers.find(x => x.id===vform.id) : null;
+  if(old) (old.entries || []).forEach(e => { oldD[e.ledgerId] = (oldD[e.ledgerId] || 0) + vxNum(e.dr) - vxNum(e.cr); });
+  const ids = Array.from(new Set(Object.keys(newD).concat(Object.keys(oldD))));
+  const rows = []; let gst = 0, profit = 0, hasGst = false, hasPl = false;
+  ids.forEach(id => {
+    const l = ledgerOf(id); if(!l) return;
+    const delta = (newD[id] || 0) - (oldD[id] || 0);
+    const now = ledgerBalance(id), after = now + delta;
+    const b = bucketOf(l), cat = vxCat(l);
+    if(vxIsTax(l)){ hasGst = true; gst -= delta; return; }
+    if(cat==='Income' || cat==='Expenses'){ hasPl = true; profit -= delta; return; }
+    if(b==='cash' || b==='bank'){
+      rows.push({ ico: b==='cash' ? '💵' : '🏦', text: `${escapeHtml(l.name)}: ${vxRs(now)}${now < 0 ? ' overdrawn' : ''} → <b>${vxRs(after)}</b>${after < 0 ? ' overdrawn' : ''}`, warn: after < -0.004 && b==='cash' ? 'Cash would go below zero' : (after < -0.004 ? 'This account would be overdrawn' : '') });
+      return;
+    }
+    if(vxIsParty(l)){
+      const word = x => x > 0.004 ? 'owes you ' + vxRs(x) : x < -0.004 ? 'you owe ' + vxRs(x) : 'settled (₹0)';
+      const lim = Number(l.creditLimit) || 0;
+      rows.push({ ico:'👤', text: `${escapeHtml(l.name)}: ${word(now)} → <b>${word(after)}</b>`, warn: lim > 0 && after > lim ? `Over the credit limit of ${vxRs(lim)}` : '' });
+      return;
+    }
+    if(Math.abs(delta) > 0.004) rows.push({ ico:'📒', text: `${escapeHtml(l.name)}: ${vxRs(now)} ${balanceLabel(now)} → <b>${vxRs(after)} ${balanceLabel(after)}</b>` });
+  });
+  if(hasGst && Math.abs(gst) > 0.004) rows.push({ ico:'🧾', text: gst > 0 ? `GST payable goes <b>up by ${vxRs(gst)}</b>` : `GST payable goes <b>down by ${vxRs(gst)}</b> (input tax credit)` });
+  if(hasPl && Math.abs(profit) > 0.004) rows.push({ ico: profit > 0 ? '📈' : '📉', text: `Profit ${profit > 0 ? 'goes <b>up' : 'goes <b>down'} by ${vxRs(profit)}</b>` });
+  // stock
+  const sign = ['Sales','Debit Note'].includes(vform.type) ? -1 : ['Purchase','Credit Note','Payment'].includes(vform.type) ? 1 : 0;
+  if(sign){
+    const byItem = {};
+    vxFormItems().forEach(it => { if(it.itemId && it.itemId!=='__custom__') byItem[it.itemId] = (byItem[it.itemId] || 0) + sign * vxNum(it.qty); });
+    if(old && Array.isArray(old.items)){ const os = ['Sales','Debit Note'].includes(old.type) ? -1 : 1; old.items.forEach(it => { if(it.itemId) byItem[it.itemId] = (byItem[it.itemId] || 0) - os * vxNum(it.qty); }); }
+    Object.keys(byItem).slice(0, 4).forEach(iid => {
+      const item = state.items.find(x => x.id===iid); if(!item || !byItem[iid]) return;
+      let closing = 0; try{ closing = stockSummaryForItem(item).closing; }catch(e){}
+      const after = closing + byItem[iid];
+      rows.push({ ico:'📦', text: `${escapeHtml(item.name)}: ${fmt(closing)} ${escapeHtml(item.unit || '')} in stock → <b>${fmt(after)}</b>`, warn: after < 0 ? 'Not enough stock' : (item.reorderLevel && after < item.reorderLevel ? 'Below the reorder level' : '') });
+    });
+  }
+  return rows;
+}
+function vxImpactInner(){
+  let rows = [];
+  try{ rows = vxImpactRows(); }catch(e){ rows = []; }
+  if(!rows.length) return '<span class="vx-muted">Fill in the ledgers and amounts — this shows the balances after you save.</span>';
+  return rows.map(r => `<div class="vx-imp-row${r.warn ? ' is-warn' : ''}"><span class="vx-imp-ico" aria-hidden="true">${r.ico}</span><span>${r.text}${r.warn ? ` <span class="vx-warn-tag">⚠ ${escapeHtml(r.warn)}</span>` : ''}</span></div>`).join('');
+}
+function vxImpactHtml(){ return `<details class="vx-box vx-impact" open><summary>🔍 What this voucher will do</summary><div id="vxImpact" aria-live="polite">${vxImpactInner()}</div></details>`; }
+
+/* ---------- 5. Presets (Alt+1 … Alt+9) ---------- */
+function vxPresetsHtml(){
+  if(!vform || vform.id) return '';
+  const list = vxStore().presets;
+  const ro = isReadOnlyMode();
+  return `<div class="vx-presets" aria-label="Voucher presets"><span class="vx-lr-lab">⚡ Presets:</span>${list.length ? list.map((p, i) => `<span class="vx-preset"><button type="button" class="vx-chip" data-vx-preset="${escapeAttr(p.id)}" title="Fill this form from the preset${i < 9 ? ' (Alt+' + (i + 1) + ')' : ''}">${i < 9 ? `<kbd>Alt+${i + 1}</kbd> ` : ''}${escapeHtml(p.name)}</button>${ro ? '' : `<button type="button" class="vx-x" data-vx-preset-del="${escapeAttr(p.id)}" aria-label="Remove preset ${escapeAttr(p.name)}" title="Remove preset">✕</button>`}</span>`).join('') : '<span class="vx-muted">none yet — fill a voucher you enter often, then save it as a preset</span>'}
+    ${ro ? '' : `<button type="button" class="btn secondary small" id="vxPresetSave">＋ Save as preset</button>`}
+    <span class="vx-tools"><button type="button" class="btn secondary small" data-vx-tool="import">📥 Import vouchers</button><button type="button" class="btn secondary small" data-vx-tool="bills">📎 Missing bills</button></span></div>`;
+}
+function vxPresetFromForm(name, keepAmounts){
+  const z = x => keepAmounts ? x : 0;
+  const g = vform.gst || {};
+  return {
+    id: uid('vp'), name, type: vform.type, mode: vform.mode || 'double', keepAmounts: !!keepAmounts,
+    narration: vform.narration || '',
+    single: { ledgerA: (vform.single || {}).ledgerA || '', ledgerB: (vform.single || {}).ledgerB || '', amount: keepAmounts ? ((vform.single || {}).amount || '') : '' },
+    entries: (vform.entries || []).filter(e => e.ledgerId).map(e => ({ ledgerId: e.ledgerId, dr: z(vxNum(e.dr)), cr: z(vxNum(e.cr)), side: entrySide(e) })),
+    gst: { party: g.party || '', taxableLedger: g.taxableLedger || '', rate: g.rate==null ? 18 : g.rate, supply: g.supply || 'intra', items: (g.items || []).filter(it => it.itemId || it.name).map(it => ({ itemId: it.itemId, name: it.name, qty: keepAmounts ? it.qty : '', rate: it.rate, disc: it.disc || 0 })) },
+    createdAt: new Date().toISOString(), by: vxUserName(),
+  };
+}
+function vxApplyPreset(id){
+  const p = vxStore().presets.find(x => x.id===id); if(!p) return;
+  const date = (vform && vform.date) || vxToday();
+  const entries = p.entries && p.entries.length ? p.entries.map(e => Object.assign({}, e)) : [{ ledgerId:'', dr:0, cr:0, side:'dr' }, { ledgerId:'', dr:0, cr:0, side:'cr' }];
+  if(!entries.some(e => entrySide(e)==='dr')) entries.unshift({ ledgerId:'', dr:0, cr:0, side:'dr' });
+  if(!entries.some(e => entrySide(e)==='cr')) entries.push({ ledgerId:'', dr:0, cr:0, side:'cr' });
+  vform = {
+    type: p.type, date, narration: p.narration ? vxFillNarration(p.narration, date, null) : '', entries, mode: p.mode,
+    single: Object.assign({ ledgerA:'', ledgerB:'', amount:'' }, p.single || {}),
+    gst: { party: (p.gst || {}).party || '', taxableLedger: (p.gst || {}).taxableLedger || '', amount:'', rate: (p.gst || {}).rate==null ? 18 : p.gst.rate, supply: (p.gst || {}).supply || 'intra', items: ((p.gst || {}).items || []).map(it => Object.assign({}, it)) },
+    vxPreset: p.id,
+  };
+  view = 'voucher';
+  render();
+  toast(`Filled from preset “${p.name}” — check the amounts and save`, { type:'info' });
+}
+document.addEventListener('keydown', e => {
+  if(typeof screen==='undefined' || screen!=='app' || typeof view==='undefined' || view!=='voucher' || modal || !vform || vform.id) return;
+  if(!e.altKey || e.ctrlKey || e.metaKey || !/^Digit[1-9]$/.test(e.code || '')) return;
+  if(document.getElementById('vxOverlay')) return;
+  const p = vxStore().presets[Number(e.code.slice(5)) - 1]; if(!p) return;
+  e.preventDefault(); e.stopPropagation();
+  vxApplyPreset(p.id);
+}, true);
+
+/* ---------- 6. Comments on a voucher / approval ---------- */
+function vxNotes(key){ const m = vxMeta(key); return (m && Array.isArray(m.notes)) ? m.notes : []; }
+function vxNotesListHtml(key){
+  const list = vxNotes(key);
+  if(!list.length) return '<div class="vx-muted">No comments yet.</div>';
+  return list.map(n => `<div class="vx-note${n.sys ? ' is-sys' : ''}"><b>${escapeHtml(n.byName || '')}</b>${n.role ? ` <span class="vx-role">${escapeHtml(n.role==='user' ? 'User' : n.role==='support' ? 'Support admin' : 'Approver')}</span>` : ''} <span class="vx-muted">${escapeHtml(fmtTimestamp(n.at))}</span><div>${escapeHtml(n.text)}</div></div>`).join('');
+}
+function vxThreadHtml(key, title){
+  return `<div class="vx-thread" data-vx-thread="${escapeAttr(key)}"><div class="vx-thread-h">💬 ${escapeHtml(title || 'Comments')} <span class="vx-muted">(${vxNotes(key).length})</span></div><div class="vx-thread-list">${vxNotesListHtml(key)}</div>
+    ${isReadOnlyMode() ? '' : `<div class="vx-thread-add"><input type="text" id="vxNoteIn-${escapeAttr(key)}" placeholder="Add a comment — e.g. “Bill attached, rate as per PO 42”" maxlength="500"><button type="button" class="btn secondary small" data-vx-note-add="${escapeAttr(key)}">Add</button></div>`}</div>`;
+}
+function vxAddNote(key, text, sys){
+  text = String(text || '').trim(); if(!text) return false;
+  const m = vxMeta(key, true); if(!Array.isArray(m.notes)) m.notes = [];
+  m.notes.push({ at: new Date().toISOString(), by: currentUser ? currentUser.id : null, byName: vxUserName(), role: currentUser ? currentUser.role : '', text: text.slice(0, 500), sys: !!sys });
+  return true;
+}
+async function vxNoteFromBox(key){
+  const inp = document.getElementById('vxNoteIn-' + key); if(!inp) return;
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  if(!vxAddNote(key, inp.value)) return;
+  inp.value = '';
+  await vxSave();
+  document.querySelectorAll(`[data-vx-thread="${CSS.escape(key)}"]`).forEach(t => { t.querySelector('.vx-thread-list').innerHTML = vxNotesListHtml(key); const c = t.querySelector('.vx-thread-h .vx-muted'); if(c) c.textContent = `(${vxNotes(key).length})`; });
+}
+function vxApproverNoteHtml(){
+  if(!vform || vform.id) return '';
+  const s = currentCompany && currentCompany.approvalSettings;
+  if(!s || !s.enabled || !currentUser || currentUser.role!=='user') return '';
+  return `<div class="field vx-box"><label for="vxNoteDraft">💬 Note for the approver <span class="vx-muted">(sent with the voucher if it needs approval)</span></label><input type="text" id="vxNoteDraft" maxlength="500" placeholder="e.g. Urgent — supplier needs payment today" value="${escapeAttr(vform.vxNote || '')}"></div>`;
+}
+
+/* ---------- 7. Rate-difference credit / debit notes ---------- */
+function vxSplitVoucher(v){
+  const salesLike = v.type==='Sales';
+  const partySide = salesLike ? 'dr' : 'cr', otherSide = salesLike ? 'cr' : 'dr';
+  const amt = (e, side) => side==='dr' ? vxNum(e.dr) : vxNum(e.cr);
+  let party = null;
+  (v.entries || []).forEach(e => { const l = ledgerOf(e.ledgerId); if(!l || vxIsTax(l)) return; if(amt(e, partySide) > 0 && (!party || amt(e, partySide) > amt(party, partySide))) party = e; });
+  const taxable = [], tax = [];
+  (v.entries || []).forEach(e => { const l = ledgerOf(e.ledgerId); if(!l || amt(e, otherSide) <= 0) return; (vxIsTax(l) ? tax : taxable).push({ ledgerId: e.ledgerId, amt: amt(e, otherSide) }); });
+  taxable.sort((a, b) => b.amt - a.amt);
+  const base = taxable.reduce((s, x) => s + x.amt, 0);
+  return { party: party && party.ledgerId, taxable, tax, base, salesLike };
+}
+function vxRateDiffPlan(v, diff){
+  const sp = vxSplitVoucher(v);
+  if(!sp.party || !sp.taxable.length || !sp.base || !diff) return null;
+  const D = r2(Math.abs(diff)), up = diff > 0;
+  const taxLines = sp.tax.map(t => ({ ledgerId: t.ledgerId, amt: r2(t.amt * D / sp.base) })).filter(t => t.amt > 0);
+  const T = r2(taxLines.reduce((s, t) => s + t.amt, 0));
+  const tl = sp.taxable[0].ledgerId;
+  let type, entries;
+  if(sp.salesLike){
+    if(up){ type = 'Sales'; entries = [{ ledgerId: sp.party, dr: r2(D + T), cr: 0, side:'dr' }, { ledgerId: tl, dr: 0, cr: D, side:'cr' }].concat(taxLines.map(t => ({ ledgerId: t.ledgerId, dr: 0, cr: t.amt, side:'cr' }))); }
+    else { type = 'Credit Note'; entries = [{ ledgerId: tl, dr: D, cr: 0, side:'dr' }].concat(taxLines.map(t => ({ ledgerId: t.ledgerId, dr: t.amt, cr: 0, side:'dr' }))).concat([{ ledgerId: sp.party, dr: 0, cr: r2(D + T), side:'cr' }]); }
+  } else {
+    if(up){ type = 'Purchase'; entries = [{ ledgerId: tl, dr: D, cr: 0, side:'dr' }].concat(taxLines.map(t => ({ ledgerId: t.ledgerId, dr: t.amt, cr: 0, side:'dr' }))).concat([{ ledgerId: sp.party, dr: 0, cr: r2(D + T), side:'cr' }]); }
+    else { type = 'Debit Note'; entries = [{ ledgerId: sp.party, dr: r2(D + T), cr: 0, side:'dr' }, { ledgerId: tl, dr: 0, cr: D, side:'cr' }].concat(taxLines.map(t => ({ ledgerId: t.ledgerId, dr: 0, cr: t.amt, side:'cr' }))); }
+  }
+  return { type, entries, D, T, party: sp.party, up };
+}
+function vxRateDiffHtml(){
+  if(!vform || !vform.id || !['Sales','Purchase'].includes(vform.type)) return '';
+  const m = vxMeta(vform.id);
+  const links = (m && Array.isArray(m.rateDiffs) ? m.rateDiffs : []).map(id => state.vouchers.find(x => x.id===id)).filter(Boolean);
+  const own = m && m.rateDiffOf ? state.vouchers.find(x => x.id===m.rateDiffOf) : null;
+  return `<div class="vx-box"><div class="vx-row"><button type="button" class="btn secondary small" id="vxRateDiffBtn">🧾 Rate difference note</button><span class="vx-help">Price changed after this ${vform.type==='Sales' ? 'invoice' : 'bill'}? Make the ${vform.type==='Sales' ? 'credit note (rate down) or supplementary invoice (rate up)' : 'debit note (rate down) or supplementary bill (rate up)'} from its lines, linked back here.</span></div>
+    ${links.length ? `<div class="vx-links">Linked notes: ${links.map(x => `<button type="button" class="vx-chip" data-vx-open-v="${escapeAttr(x.id)}">${escapeHtml(x.type)} · ${escapeHtml(vxDateShort(x.date))} · ₹${fmt(voucherAmount(x))}</button>`).join('')}</div>` : ''}
+    ${own ? `<div class="vx-links">Rate difference against: <button type="button" class="vx-chip" data-vx-open-v="${escapeAttr(own.id)}">${escapeHtml(own.type)} · ${escapeHtml(vxDateShort(own.date))} · ₹${fmt(voucherAmount(own))}</button></div>` : ''}</div>`;
+}
+function vxRateDiffCompute(v, ov){
+  if(Array.isArray(v.items) && v.items.length){
+    return r2(v.items.reduce((s, it, i) => { const nr = ov.rates && ov.rates[i]; if(nr==='' || nr==null || isNaN(Number(nr))) return s; return s + (Number(nr) - vxNum(it.rate)) * vxNum(it.qty) * (1 - vxNum(it.disc) / 100); }, 0));
+  }
+  return r2(Number(ov.lump) || 0);
+}
+function vxRdSummaryInner(plan){
+  return plan ? `<b>${plan.up ? '⬆ Rate went up' : '⬇ Rate went down'}</b> — this makes a <b>${escapeHtml(plan.type==='Sales' ? 'supplementary Sales invoice' : plan.type==='Purchase' ? 'supplementary Purchase bill' : plan.type)}</b> for ${vxRs(plan.D)}${plan.T ? ` + tax ${vxRs(plan.T)}` : ''} = <b>${vxRs(plan.D + plan.T)}</b> to ${escapeHtml((ledgerOf(plan.party) || {}).name || '')}.` : '<span class="vx-muted">No difference yet.</span>';
+}
+function vxRateDiffOvHtml(){
+  const v = state.vouchers.find(x => x.id===vxOv.vid); if(!v) return '<div class="empty">That voucher is no longer there.</div>';
+  const hasItems = Array.isArray(v.items) && v.items.length;
+  const diff = vxRateDiffCompute(v, vxOv);
+  const plan = diff ? vxRateDiffPlan(v, diff) : null;
+  return `<p class="vx-muted">${escapeHtml(v.type)} dated ${escapeHtml(formatDateDDMMYYYY(v.date))}${v.narration ? ' — ' + escapeHtml(v.narration) : ''}. Enter the corrected rate on the lines that changed.</p>
+    ${hasItems ? `<table class="vx-table"><tr><th>Item</th><th class="num">Qty</th><th class="num">Billed rate</th><th class="num">Correct rate</th><th class="num">Difference</th></tr>
+      ${v.items.map((it, i) => { const nr = vxOv.rates[i]; const d = (nr!=='' && nr!=null && !isNaN(Number(nr))) ? (Number(nr) - vxNum(it.rate)) * vxNum(it.qty) * (1 - vxNum(it.disc) / 100) : 0; return `<tr><td>${escapeHtml(it.name || '')}</td><td class="num">${fmt(vxNum(it.qty))}</td><td class="num">₹${fmt(vxNum(it.rate))}</td><td class="num"><input type="number" step="0.01" min="0" class="vx-rd-rate" data-i="${i}" value="${escapeAttr(nr==null ? '' : String(nr))}" placeholder="${escapeAttr(String(vxNum(it.rate)))}"></td><td class="num">${d ? (d > 0 ? '+' : '−') + '₹' + fmt(Math.abs(d)) : '—'}</td></tr>`; }).join('')}</table>`
+      : `<div class="field" style="max-width:260px;"><label>Change in taxable value (₹) — minus for a reduction</label><input type="number" step="0.01" id="vxRdLump" value="${escapeAttr(vxOv.lump || '')}"></div>`}
+    <div class="vx-box" id="vxRdSummary">${vxRdSummaryInner(plan)}</div>
+    <div class="vx-row" style="justify-content:flex-end"><button type="button" class="btn" data-vx-ov="rdMake" ${plan ? '' : 'disabled'}>Open the note to review</button></div>`;
+}
+function vxMakeRateDiff(){
+  const v = state.vouchers.find(x => x.id===vxOv.vid); if(!v) return;
+  const diff = vxRateDiffCompute(v, vxOv), plan = vxRateDiffPlan(v, diff); if(!plan) return;
+  const lines = (Array.isArray(v.items) ? v.items : []).map((it, i) => { const nr = vxOv.rates[i]; return (nr!=='' && nr!=null && Number(nr)!==vxNum(it.rate)) ? `${it.name} ₹${vxPlain(vxNum(it.rate))}→₹${vxPlain(Number(nr))}` : ''; }).filter(Boolean).join(', ');
+  const ref = v.narration ? ` (${v.narration.slice(0, 60)})` : '';
+  vform = {
+    type: plan.type, date: vxToday(), mode:'double',
+    narration: `Rate difference against ${v.type==='Sales' ? 'invoice' : 'bill'} dated ${formatDateDDMMYYYY(v.date)}${ref}${lines ? ': ' + lines : ''}`.slice(0, 240),
+    entries: plan.entries,
+    gst: { party: plan.party, taxableLedger:'', amount:'', rate:18, supply:'intra', items:[] },
+    vxRateDiffOf: v.id,
+  };
+  vxClose(); view = 'voucher'; render();
+  toast('Rate difference note ready — check it and click Save', { type:'info' });
+}
+
+/* ---------- 8. Smart narration ---------- */
+const VX_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const VX_INV_RE = /\b((?:inv(?:oice)?|bill|ref)\.?\s*(?:no\.?|number|#)?\s*[:#-]?\s*)([A-Z]{0,6}[-\/]?)(\d{1,9})\b/i;
+function vxFillNarration(text, date, nextNo){
+  if(!text) return '';
+  const d = new Date((date || vxToday()) + 'T00:00:00');
+  const dd = String(d.getDate()).padStart(2, '0'), mm = String(d.getMonth() + 1).padStart(2, '0'), yy = d.getFullYear();
+  let t = String(text);
+  t = t.replace(/\b(\d{1,2})([\/.-])(\d{1,2})\2(\d{4})\b/g, (m0, a, sep) => `${dd}${sep}${mm}${sep}${yy}`);
+  t = t.replace(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\b(\s*[-'’]?\s*)(\d{4}|\d{2})?/g, (m0, mon, sp, yr) => {
+    const full = mon.length > 4 || mon==='May' || mon==='June' || mon==='July';
+    const name = full ? VX_MONTHS[d.getMonth()] : VX_MONTHS[d.getMonth()].slice(0, 3);
+    if(!yr) return name + sp;
+    return name + sp + (yr.length===2 ? String(yy).slice(2) : yy);
+  });
+  if(nextNo) t = t.replace(VX_INV_RE, (m0, pre, pfx, num) => pre + pfx + nextNo(pfx, num));
+  return t;
+}
+function vxNarrKeyLedger(){
+  if(!vform) return '';
+  if(['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type) && vform.gst && vform.gst.party) return vform.gst.party;
+  if(vxSingleEligible()) return (vform.single || {}).ledgerB || '';
+  const e = (vform.entries || []).find(x => { const l = ledgerOf(x.ledgerId); return l && !aiIsMoney(l) && !vxIsTax(l); });
+  return e ? e.ledgerId : '';
+}
+function vxNarrSuggestions(){
+  const key = vxNarrKeyLedger(); if(!key) return [];
+  const past = state.vouchers.filter(v => v.narration && (!vform.id || v.id!==vform.id) && (v.entries || []).some(e => e.ledgerId===key))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  if(!past.length) return [];
+  const maxNo = {};
+  past.forEach(v => { const m = v.narration.match(VX_INV_RE); if(m){ const k = m[2].toUpperCase(); const n = parseInt(m[3], 10); if(!maxNo[k] || n > maxNo[k].n) maxNo[k] = { n, w: m[3].length }; } });
+  const nextNo = (pfx, num) => { const k = pfx.toUpperCase(); const mx = maxNo[k] || { n: parseInt(num, 10), w: num.length }; return String(mx.n + 1).padStart(num.length===mx.w ? mx.w : num.length, '0'); };
+  const out = [], seen = new Set();
+  for(const v of past){
+    const s = vxFillNarration(v.narration, vform.date, nextNo);
+    const k = s.toLowerCase(); if(seen.has(k)) continue; seen.add(k); out.push(s);
+    if(out.length >= 3) break;
+  }
+  const typed = String(vform.narration || '').trim().toLowerCase();
+  return out.filter(s => s.toLowerCase()!==typed && (typed.length < 3 || s.toLowerCase().startsWith(typed)));
+}
+function vxRefreshNarr(){
+  const holder = document.getElementById('vxNarr'); if(!holder || !vform) return;
+  let list = []; try{ list = vxNarrSuggestions(); }catch(e){ list = []; }
+  if(!list.length){ holder.innerHTML = ''; return; }
+  const who = (ledgerOf(vxNarrKeyLedger()) || {}).name || '';
+  holder.innerHTML = `<span class="vx-lr-lab">✍ Past narrations${who ? ' for ' + escapeHtml(who) : ''}:</span>` + list.map((s, i) => `<button type="button" class="vx-chip vx-narr-chip" data-vx-narr="${i}" title="Use this narration (numbers and dates filled in for this voucher)">${escapeHtml(s)}</button>`).join('');
+  holder.querySelectorAll('[data-vx-narr]').forEach(b => b.addEventListener('click', () => {
+    vform.narration = list[Number(b.dataset.vxNarr)];
+    const inp = document.getElementById('vnarr'); if(inp){ inp.value = vform.narration; inp.focus(); }
+    try{ updateNarrationSuggestion(); }catch(e){}
+    try{ refreshVoucherInlineState(); }catch(e){}
+  }));
+}
+
+/* ---------- 9. Mistake checks ---------- */
+const VX_EXP_WORDS = /\b(rent(?:al)?|salary|salaries|wages|electricity|power bill|telephone|internet|broadband|fuel|petrol|diesel|repairs?|maintenance|freight|courier|stationery|printing|insurance|audit fees?|travel(?:l?ing)?)\b/i;
+const VX_INC_WORDS = /\b(sale|sold|sales|commission received|interest received|rent received|discount received)\b/i;
+function vxMistakeIssues(){
+  const out = [];
+  if(!vform) return out;
+  const entries = vxFormEntries();
+  const narr = String(vform.narration || '');
+  const used = entries.map(e => ({ e, l: ledgerOf(e.ledgerId) })).filter(x => x.l && !aiIsMoney(x.l) && !vxIsTax(x.l) && !vxIsParty(x.l));
+  // wrong ledger: income vs expense mix-ups
+  if(vform.type==='Payment') used.filter(x => x.e.dr > 0 && vxCat(x.l)==='Income').forEach(x => out.push(`Payment debits “${x.l.name}”, an income ledger — did you mean an expense ledger?`));
+  if(vform.type==='Receipt') used.filter(x => x.e.cr > 0 && vxCat(x.l)==='Expenses').forEach(x => out.push(`Receipt credits “${x.l.name}”, an expense ledger — did you mean an income or party ledger?`));
+  const expM = narr.match(VX_EXP_WORDS), incM = narr.match(VX_INC_WORDS);
+  if(expM && !incM){
+    const bad = used.find(x => vxCat(x.l)==='Income');
+    if(bad){ const sug = state.ledgers.find(l => vxCat(l)==='Expenses' && l.name.toLowerCase().includes(expM[1].toLowerCase().slice(0, 4))); out.push(`Narration says “${expM[1]}” but “${bad.l.name}” is an income ledger${sug ? ` — should it be “${sug.name}”?` : ' — should it go to an expense ledger?'}`); }
+  } else if(incM && !expM){
+    const bad = used.find(x => vxCat(x.l)==='Expenses' && bucketOf(x.l)!=='purch');
+    if(bad) out.push(`Narration says “${incM[1]}” but “${bad.l.name}” is an expense ledger — should it go to an income ledger?`);
+  }
+  const india = (() => { try{ return rbIsIndia(); }catch(e){ return true; } })();
+  // GST rate vs the item's HSN set-up
+  if(india && ['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type) && vform.gst){
+    const vr = Number(vform.gst.rate);
+    const seen = new Set();
+    (vform.gst.items || []).forEach(it => {
+      const item = it.itemId ? state.items.find(x => x.id===it.itemId) : null;
+      if(!item || item.gstRate==null || item.gstRate==='' || seen.has(item.id)) return; seen.add(item.id);
+      if(!isNaN(vr) && Number(item.gstRate)!==vr) out.push(`${item.name}${item.hsn ? ` (HSN ${item.hsn})` : ''} is set up at ${item.gstRate}% GST, but this voucher uses ${vr}%`);
+    });
+    // round-off left out
+    if(entries.length >= 2){
+      const top = entries.reduce((m, e) => Math.max(m, e.dr, e.cr), 0);
+      const paise = Math.round((top - Math.floor(top)) * 100);
+      const hasRound = entries.some(e => /round/i.test((ledgerOf(e.ledgerId) || {}).name || ''));
+      if(paise && paise!==100 && !hasRound) out.push(`Bill total ₹${fmt(top)} has ${paise} paise and no Round Off line — add one if you round your bills`);
+    }
+  }
+  // TDS threshold crossed for this party this year (general guidance)
+  if(india && vform.type==='Payment' && !(vform.tax && vform.tax.enabled)){
+    const payee = entries.find(x => { const l = ledgerOf(x.ledgerId); return x.dr > 0 && l && (l.partyType==='supplier' || l.group==='sundcr'); });
+    if(payee){
+      const l = ledgerOf(payee.ledgerId);
+      let fy = null; try{ fy = fyBoundsForLabel(fyLabelForDate(vform.date)); }catch(e){}
+      const inFy = d => !fy || (d >= fy.start && d <= fy.end);
+      const paid = state.vouchers.filter(v => v.type==='Payment' && v.id!==vform.id && inFy(v.date)).reduce((s, v) => s + (v.entries || []).filter(e => e.ledgerId===l.id).reduce((a, e) => a + vxNum(e.dr), 0), 0);
+      const hasTds = (state.taxDeductions || []).some(t => t.partyLedgerId===l.id && t.kind==='TDS' && inFy(t.date));
+      const total = paid + payee.dr;
+      let sec = '194C'; try{ if(tdsUsesNewAct(vform.date) && TDS_NEW_ACT['194C']) sec = `${TDS_NEW_ACT['194C'].ref}, old 194C`; }catch(e){}
+      if(!hasTds && total > 100000) out.push(`Payments to ${l.name} reach ${vxRs(total)} this year — over the ₹1,00,000 yearly TDS limit for contractors (${sec}). Check whether TDS applies`);
+      else if(!hasTds && payee.dr > 30000) out.push(`This payment of ${vxRs(payee.dr)} to ${l.name} is over the ₹30,000 single-payment TDS limit for contractors (${sec}). Check whether TDS applies`);
+    }
+  }
+  return out;
+}
+
+/* ---------- 10. Bill copy rule + missing-bill list ---------- */
+function vxBillRule(){ const r = vxStore().rules; return { on: !!r.billOn, above: Number(r.billAbove) || 0, types: r.billTypes }; }
+function vxBillNeeded(type, amt){ const r = vxBillRule(); return r.on && r.types.includes(type) && amt >= r.above && amt > 0; }
+function vxBillIssue(){
+  if(!vform || isReadOnlyMode()) return null;
+  const amt = vxFormTotal(); if(!vxBillNeeded(vform.type, amt)) return null;
+  const r = vxBillRule();
+  if(!vform.id){
+    if((vform.pendingAttachments || []).length) return null;
+    if(vform.vxNoBill) return { tone:'warn', msg:'No bill attached — it will show on the Missing bills list' };
+    return { tone:'error', msg:`Attach the bill copy — required for ${vform.type} vouchers from ₹${fmt(r.above)}`, focus:'#vPendingAttachmentInput', field:'bill' };
+  }
+  const m = vxMeta(vform.id);
+  if(m && m.att===0) return { tone:'warn', msg:'This voucher has no bill copy attached yet' };
+  return null;
+}
+function vxNoBillHtml(){
+  if(!vform || vform.id) return '';
+  const r = vxBillRule(); if(!r.on || !r.types.includes(vform.type)) return '';
+  return `<div class="vx-help" style="margin-top:6px">📎 A bill copy is required for ${escapeHtml(vform.type)} vouchers from ₹${fmt(r.above)}. <label class="vx-check" style="display:inline-flex"><input type="checkbox" id="vxNoBill" ${vform.vxNoBill ? 'checked' : ''}> No bill right now — I'll attach it later</label></div>`;
+}
+async function vxCheckAttachments(ids){
+  let n = 0;
+  for(const id of ids.slice(0, 200)){
+    try{
+      const snap = await attachmentsCollection().where('voucherId', '==', id).get();
+      let c = 0; snap.forEach(() => c++);
+      vxMeta(id, true).att = c; n++;
+    }catch(e){ break; }
+  }
+  if(n) await vxSave();
+  return n;
+}
+function vxMissingList(month){
+  const r = vxBillRule();
+  const types = r.on ? r.types : ['Payment','Purchase','Journal'];
+  const above = r.on ? r.above : 0;
+  return state.vouchers.filter(v => v.date && v.date.slice(0, 7)===month && types.includes(v.type) && voucherAmount(v) >= above)
+    .map(v => { const m = vxMeta(v.id); return { v, att: m && typeof m.att==='number' ? m.att : null, noBill: !!(m && m.noBill) }; })
+    .filter(x => !(x.att > 0))
+    .sort((a, b) => a.v.date.localeCompare(b.v.date));
+}
+function vxBillsOvHtml(){
+  const r = vxBillRule();
+  const month = vxOv.month || vxToday().slice(0, 7);
+  const rows = vxMissingList(month);
+  const unchecked = rows.filter(x => x.att===null).length;
+  const canSet = !isReadOnlyMode() && (canApproveVouchers() || (currentUser && currentUser.role!=='user'));
+  return `<div class="vx-row" style="align-items:flex-end;flex-wrap:wrap;gap:12px">
+      <div class="field" style="margin:0"><label>Month</label><input type="month" id="vxBillMonth" value="${escapeAttr(month)}"></div>
+      ${unchecked ? `<button type="button" class="btn secondary small" data-vx-ov="billCheck">🔎 Check ${unchecked} voucher${unchecked===1 ? '' : 's'} for attachments</button>` : ''}
+      ${rows.length ? `<button type="button" class="btn secondary small" data-vx-ov="billCsv">⬇ Download list</button>` : ''}
+    </div>
+    <p class="vx-muted" style="margin:8px 0">${r.on ? `${escapeHtml(r.types.join(', '))} vouchers from ₹${fmt(r.above)}` : 'Payment, Purchase and Journal vouchers'} in ${escapeHtml(new Date(month + '-01T00:00:00').toLocaleDateString('en-IN', { month:'long', year:'numeric' }))} without a bill copy.</p>
+    ${rows.length ? `<table class="vx-table"><tr><th>Date</th><th>Type</th><th>Narration</th><th class="num">Amount</th><th>Status</th><th></th></tr>${rows.map(x => `<tr><td>${escapeHtml(formatDateDDMMYYYY(x.v.date))}</td><td>${escapeHtml(x.v.type)}</td><td>${escapeHtml((x.v.narration || '').slice(0, 60))}</td><td class="num">₹${fmt(voucherAmount(x.v))}</td><td>${x.att===null ? '<span class="vx-muted">not checked</span>' : `<span class="vx-warn-tag">missing${x.noBill ? ' (to follow)' : ''}</span>`}</td><td><button type="button" class="btn small secondary" data-vx-attach="${escapeAttr(x.v.id)}">📎 Attach</button></td></tr>`).join('')}</table>`
+      : `<div class="empty">✓ Nothing missing for this month.</div>`}
+    <details class="vx-box" ${r.on ? '' : 'open'} style="margin-top:14px"><summary>⚙ Bill copy rule</summary>
+      ${canSet ? `<label class="vx-check"><input type="checkbox" id="vxBillOn" ${r.on ? 'checked' : ''}> Require a bill copy before saving</label>
+      <div class="vx-row" style="gap:12px;flex-wrap:wrap;margin-top:8px"><div class="field" style="margin:0;max-width:180px"><label>From amount (₹)</label><input type="number" id="vxBillAbove" min="0" step="100" value="${r.above || 10000}"></div>
+      <div class="field" style="margin:0"><label>For voucher types</label><div class="vx-row" style="flex-wrap:wrap;gap:6px">${VOUCHER_TYPES.map(t => `<label class="vx-check vx-pilltype"><input type="checkbox" data-vx-billtype="${escapeAttr(t)}" ${r.types.includes(t) ? 'checked' : ''}> ${escapeHtml(t)}</label>`).join('')}</div></div></div>
+      <button type="button" class="btn small" data-vx-ov="billRule" style="margin-top:10px">Save rule</button>` : `<p class="vx-muted">${r.on ? 'A bill copy is required' : 'No bill copy rule is set'} — an Approver can change this.</p>`}
+    </details>`;
+}
+
+/* ---------- 2. Bulk voucher import ---------- */
+const VX_IMP_FIELDS = [
+  ['no','Voucher no.', /^(voucher\s*(no|number|#)|vch\s*(no|number)|entry\s*(no|number)|ref(erence)?(\s*no)?|v\.?\s*no\.?|no\.?)$/],
+  ['date','Date', /^(voucher\s*)?date$/],
+  ['type','Voucher type', /^(voucher\s*type|vch\s*type|type)$/],
+  ['ledger','Ledger', /^(ledger(\s*name)?|account(\s*name)?|particulars|head)$/],
+  ['dr','Debit', /^(debit|dr\.?|debit\s*\(dr\.?\)|debit\s*amount|dr\s*amount)$/],
+  ['cr','Credit', /^(credit|cr\.?|credit\s*\(cr\.?\)|credit\s*amount|cr\s*amount)$/],
+  ['drLedger','Debit ledger', /^(debit\s*(ledger|account)|dr\s*(ledger|account)|to\s*(ledger|account)?)$/],
+  ['crLedger','Credit ledger', /^(credit\s*(ledger|account)|cr\s*(ledger|account)|from\s*(ledger|account)?|paid\s*from)$/],
+  ['amount','Amount', /^(amount|amt|value|amount\s*\(₹\)|amount\s*\(rs\.?\))$/],
+  ['narration','Narration', /^(narration|description|remarks?|memo|details|notes?)$/],
+];
+function vxCsvParse(text){
+  const rows = []; let row = [], cell = '', q = false;
+  text = String(text || '').replace(/^\uFEFF/, '');
+  const sep = (() => { const first = text.split(/\r?\n/)[0] || ''; return (first.split('\t').length > first.split(',').length) ? '\t' : (first.split(';').length > first.split(',').length ? ';' : ','); })();
+  for(let i = 0; i < text.length; i++){
+    const ch = text[i];
+    if(q){ if(ch==='"'){ if(text[i + 1]==='"'){ cell += '"'; i++; } else q = false; } else cell += ch; continue; }
+    if(ch==='"'){ q = true; continue; }
+    if(ch===sep){ row.push(cell); cell = ''; continue; }
+    if(ch==='\n' || ch==='\r'){ if(ch==='\r' && text[i + 1]==='\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; continue; }
+    cell += ch;
+  }
+  if(cell!=='' || row.length){ row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => String(c).trim()!==''));
+}
+function vxImpLoadRows(rows, fileName){
+  rows = (rows || []).map(r => (r || []).map(c => c instanceof Date ? rbLocalYMD(c) : (c==null ? '' : c)));
+  let hi = 0, best = -1;
+  rows.slice(0, 10).forEach((r, i) => { const n = r.filter(c => VX_IMP_FIELDS.some(f => f[2].test(String(c).trim().toLowerCase()))).length; if(n > best){ best = n; hi = i; } });
+  const head = (rows[hi] || []).map(c => String(c).trim());
+  const map = {};
+  VX_IMP_FIELDS.forEach(([k, , re]) => { const ix = head.findIndex(h => re.test(h.toLowerCase())); if(ix > -1 && !Object.values(map).includes(ix)) map[k] = ix; });
+  vxOv.imp = { file: fileName || 'pasted data', head, rows: rows.slice(hi + 1), map, fix: {}, skip: {}, posted: null };
+}
+function vxOkDate(ymd){ const d = new Date(ymd + 'T00:00:00'); return (!isNaN(d) && rbLocalYMD(d)===ymd) ? ymd : 'bad'; }
+function vxParseDate(x){
+  if(x==null || x==='') return '';
+  if(typeof x==='number' && x > 20000 && x < 80000){ const d = new Date(Math.round((x - 25569) * 86400000)); return d.toISOString().slice(0, 10); }
+  const s = String(x).trim();
+  let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/); if(m) return vxOkDate(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
+  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/); if(m){ const y = m[3].length===2 ? '20' + m[3] : m[3]; return vxOkDate(`${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`); }
+  m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s,]*(\d{2,4})$/);
+  if(m){ const mi = VX_MONTHS.findIndex(n => n.slice(0, 3).toLowerCase()===m[2].slice(0, 3).toLowerCase()); if(mi > -1){ const y = m[3].length===2 ? '20' + m[3] : m[3]; return vxOkDate(`${y}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`); } }
+  return 'bad';
+}
+function vxParseAmt(x){ if(typeof x==='number') return x; const s = String(x || '').replace(/[₹,\s]|Rs\.?|INR/gi, ''); if(!s) return 0; const neg = /^\(.*\)$/.test(s); const n = Number(s.replace(/[()]/g, '')); return isNaN(n) ? NaN : (neg ? -n : n); }
+function vxParseType(x){
+  const s = String(x || '').trim().toLowerCase(); if(!s) return '';
+  const table = [['credit note', /^(credit\s*note|cn|sales\s*return)$/], ['debit note', /^(debit\s*note|dn|purchase\s*return)$/], ['payment', /^(payment|pmt|pay|paid)$/], ['receipt', /^(receipt|rcpt|rec|received)$/], ['contra', /^(contra|transfer)$/], ['sales', /^(sales?|sale\s*invoice|invoice)$/], ['purchase', /^(purchases?|purchase\s*bill|bill)$/], ['journal', /^(journal|jv|jnl|adjustment)$/]];
+  const hit = table.find(t => t[1].test(s)); if(!hit) return 'bad';
+  return VOUCHER_TYPES.find(t => t.toLowerCase()===hit[0]) || 'bad';
+}
+function vxNorm(s){ return String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim(); }
+function vxLev(a, b){ if(Math.abs(a.length - b.length) > 2) return 9; const d = Array.from({ length: b.length + 1 }, (_, j) => j); for(let i = 1; i <= a.length; i++){ let prev = d[0]; d[0] = i; for(let j = 1; j <= b.length; j++){ const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1]===b[j - 1] ? 0 : 1)); prev = t; } } return d[b.length]; }
+function vxFindLedger(name){
+  const n = vxNorm(name); if(!n) return { id:'' };
+  const exact = state.ledgers.find(l => vxNorm(l.name)===n); if(exact) return { id: exact.id };
+  const bare = x => vxNorm(String(x || '').replace(/\([^)]*\)/g, ' '));
+  const loose = state.ledgers.filter(l => bare(l.name)===bare(name)); if(loose.length===1) return { id: loose[0].id };
+  const toks = n.split(' ').filter(t => t.length > 1);
+  let best = null, bs = 0;
+  state.ledgers.forEach(l => { const ln = vxNorm(l.name); let sc = 0; if(ln.includes(n) || n.includes(ln)) sc += 2; const lt = ln.split(' '); toks.forEach(t => { if(lt.some(x => x===t)) sc += 1; else if(lt.some(x => x.length >= 5 && t.length >= 5 && vxLev(x, t) <= 2)) sc += 0.8; else if(lt.some(x => x.length >= 3 && t.length >= 3 && (x.startsWith(t) || t.startsWith(x)))) sc += 0.6; }); if(sc > bs){ bs = sc; best = l; } });
+  return { id:'', sug: bs >= 1 ? best.id : '' };
+}
+function vxImpBuild(){
+  const im = vxOv.imp; if(!im) return [];
+  const g = (r, k) => im.map[k]!=null ? r[im.map[k]] : '';
+  const pairs = im.map.drLedger!=null && im.map.crLedger!=null && im.map.amount!=null;
+  const vouchers = [];
+  if(pairs){
+    im.rows.forEach((r, i) => vouchers.push({ rows:[i], date: g(r, 'date'), type: g(r, 'type'), narration: g(r, 'narration'), lines: [{ name: g(r, 'drLedger'), dr: vxParseAmt(g(r, 'amount')), cr: 0 }, { name: g(r, 'crLedger'), dr: 0, cr: vxParseAmt(g(r, 'amount')) }] }));
+  } else {
+    let cur = null, key = null;
+    const balanced = c => c.lines.length >= 2 && Math.abs(c.lines.reduce((s, l) => s + (l.dr || 0) - (l.cr || 0), 0)) < 0.005;
+    im.rows.forEach((r, i) => {
+      const no = im.map.no!=null ? String(g(r, 'no')).trim() : '';
+      let dr = vxParseAmt(g(r, 'dr')), cr = vxParseAmt(g(r, 'cr'));
+      if(im.map.dr==null && im.map.cr==null && im.map.amount!=null){ const a = vxParseAmt(g(r, 'amount')); dr = a > 0 ? a : 0; cr = a < 0 ? -a : 0; }
+      const name = String(g(r, 'ledger')).trim();
+      const startNew = !cur || (im.map.no!=null ? (no!=='' && no!==key) : balanced(cur));
+      if(startNew){ cur = { rows:[], no, date:'', type:'', narration:'', lines:[] }; vouchers.push(cur); }
+      if(no!=='') key = no;
+      cur.rows.push(i);
+      if(!cur.date && g(r, 'date')!=='' && g(r, 'date')!=null) cur.date = g(r, 'date');
+      if(!cur.type && String(g(r, 'type')).trim()) cur.type = g(r, 'type');
+      if(!cur.narration && String(g(r, 'narration')).trim()) cur.narration = String(g(r, 'narration')).trim();
+      if(name || dr || cr) cur.lines.push({ name, dr: dr || 0, cr: cr || 0 });
+    });
+  }
+  return vouchers.map((v, n) => {
+    const issues = [], warns = [];
+    const date = vxParseDate(v.date);
+    if(!date) issues.push('No date'); else if(date==='bad') issues.push(`Can't read the date “${v.date}”`);
+    else if(currentCompany.lockDate && date <= currentCompany.lockDate) issues.push('Date is in the locked period');
+    let type = vxParseType(v.type);
+    if(type==='bad'){ issues.push(`Unknown voucher type “${v.type}”`); type = ''; }
+    const entries = [];
+    v.lines.forEach(l => {
+      if(isNaN(l.dr) || isNaN(l.cr)){ issues.push(`Can't read an amount for “${l.name}”`); return; }
+      if(l.dr < 0 || l.cr < 0){ const x = l.dr < 0 ? -l.dr : 0, y = l.cr < 0 ? -l.cr : 0; l.dr = l.dr < 0 ? y : l.dr; l.cr = l.cr < 0 ? x : l.cr; }
+      if(!(l.dr || l.cr)) return;
+      const nk = vxNorm(l.name);
+      let id = vxOv.imp.fix[nk] || vxFindLedger(l.name).id;
+      if(!l.name) issues.push('A line has an amount but no ledger');
+      else if(!id) issues.push(`Ledger “${l.name}” not found`);
+      entries.push({ name: l.name, nk, ledgerId: id || '', dr: r2(l.dr), cr: r2(l.cr) });
+    });
+    const dr = entries.reduce((s, e) => s + e.dr, 0), cr = entries.reduce((s, e) => s + e.cr, 0);
+    if(entries.length < 2) issues.push('Needs at least two lines');
+    else if(Math.abs(dr - cr) >= 0.005) issues.push(`Not balanced — Dr ₹${fmt(dr)} vs Cr ₹${fmt(cr)}`);
+    if(!type && !issues.length){
+      const money = entries.filter(e => aiIsMoney(ledgerOf(e.ledgerId)));
+      type = money.length===entries.length ? 'Contra' : money.some(e => e.cr > 0) && !money.some(e => e.dr > 0) ? 'Payment' : money.some(e => e.dr > 0) && !money.some(e => e.cr > 0) ? 'Receipt' : 'Journal';
+    }
+    if(!issues.length && date && type){
+      const ids = entries.map(e => e.ledgerId).sort().join('|');
+      const dup = state.vouchers.find(x => x.date===date && x.type===type && Math.abs(voucherAmount(x) - dr) < 0.005 && (x.entries || []).map(e => e.ledgerId).sort().join('|')===ids);
+      if(dup) warns.push('Looks like a voucher already in your books');
+    }
+    return { n, rows: v.rows, no: v.no || '', date, type, narration: String(v.narration || '').slice(0, 240), entries, total: dr, issues, warns };
+  });
+}
+function vxImpOvHtml(){
+  const im = vxOv.imp;
+  if(!im) return `<p class="vx-muted">Bring in many vouchers at once from Excel or CSV — one row per ledger line (with a Voucher no. to group lines), or one row per voucher with Debit ledger, Credit ledger and Amount. You map the columns, see every voucher before it posts, and fix anything flagged.</p>
+    <div class="vx-row" style="gap:10px;flex-wrap:wrap"><label class="btn small" style="cursor:pointer">📂 Choose Excel / CSV file<input type="file" id="vxImpFile" accept=".csv,.txt,.xlsx,.xls" hidden></label><button type="button" class="btn secondary small" data-vx-ov="impTemplate">⬇ Download template</button></div>
+    <div class="field" style="margin-top:12px"><label for="vxImpPaste">…or paste rows copied from a spreadsheet</label><textarea id="vxImpPaste" rows="4" placeholder="Voucher No,Date,Type,Ledger,Debit,Credit,Narration"></textarea><button type="button" class="btn secondary small" data-vx-ov="impPaste" style="margin-top:6px">Read pasted rows</button></div>`;
+  if(im.posted) return `<div class="vx-box"><b>✓ ${im.posted.n} voucher${im.posted.n===1 ? '' : 's'} posted</b>${im.posted.pending ? ` and ${im.posted.pending} sent for approval` : ''} from ${escapeHtml(im.file)}.</div><div class="vx-row" style="gap:8px"><button type="button" class="btn secondary small" data-vx-ov="impUndo" ${im.posted.n ? '' : 'disabled'}>↶ Undo this import</button><button type="button" class="btn secondary small" data-vx-ov="impReset">Import another file</button></div>`;
+  const list = vxImpBuild();
+  const ok = list.filter(v => !v.issues.length), bad = list.filter(v => v.issues.length);
+  const chosen = ok.filter(v => !im.skip[v.n] && !(v.warns.length && im.skip[v.n]!==false));
+  const unknown = {};
+  list.forEach(v => v.entries.forEach(e => { if(!e.ledgerId && e.name) unknown[e.nk] = e.name; }));
+  const unk = Object.keys(unknown);
+  const ledgerOpts = sel => state.ledgers.slice().sort((a, b) => a.name.localeCompare(b.name)).map(l => `<option value="${escapeAttr(l.id)}" ${sel===l.id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('');
+  const colOpts = k => `<option value="">— not in file —</option>` + im.head.map((h, i) => `<option value="${i}" ${im.map[k]===i ? 'selected' : ''}>${escapeHtml(h || 'Column ' + (i + 1))}</option>`).join('');
+  return `<div class="vx-muted" style="margin-bottom:8px">📄 ${escapeHtml(im.file)} · ${im.rows.length} row${im.rows.length===1 ? '' : 's'} · <button type="button" class="vx-linkbtn" data-vx-ov="impReset">choose another file</button></div>
+    <details class="vx-box" ${list.length && !bad.length ? '' : 'open'}><summary>🧭 Column mapping</summary><div class="vx-map">${VX_IMP_FIELDS.map(([k, label]) => `<label>${escapeHtml(label)}<select data-vx-map="${k}">${colOpts(k)}</select></label>`).join('')}</div>
+      <div class="vx-help">Map either <b>Ledger + Debit + Credit</b> (lines grouped by Voucher no.) or <b>Debit ledger + Credit ledger + Amount</b> (one voucher per row).</div></details>
+    ${unk.length ? `<div class="vx-box is-warn"><b>⚠ ${unk.length} ledger name${unk.length===1 ? '' : 's'} not found</b> — pick the ledger each one means:<div class="vx-map">${unk.map(k => { const s = vxFindLedger(unknown[k]).sug; return `<label>“${escapeHtml(unknown[k])}”<select data-vx-fix="${escapeAttr(k)}"><option value="">— pick a ledger —</option>${s ? `<option value="${escapeAttr(s)}">Suggested: ${escapeHtml((ledgerOf(s) || {}).name || '')}</option>` : ''}${ledgerOpts('')}</select></label>`; }).join('')}</div>${unk.some(k => vxFindLedger(unknown[k]).sug) ? `<button type="button" class="btn secondary small" data-vx-ov="impAcceptSug">✓ Use all suggestions</button>` : ''}</div>` : ''}
+    <div class="vx-row" style="gap:10px;margin:8px 0;flex-wrap:wrap"><span class="pill">✓ ${ok.length} ready</span>${bad.length ? `<span class="pill vx-pill-bad">✕ ${bad.length} need fixing</span>` : ''}</div>
+    <div class="vx-imp-list">${list.slice(0, 300).map(v => `<div class="vx-imp-v${v.issues.length ? ' is-bad' : v.warns.length ? ' is-warn' : ''}">
+      <label class="vx-check">${v.issues.length ? '<span aria-hidden="true">✕</span>' : `<input type="checkbox" data-vx-skip="${v.n}" ${chosen.includes(v) ? 'checked' : ''}>`} <b>${escapeHtml(v.type || '?')}</b> ${v.date && v.date!=='bad' ? escapeHtml(formatDateDDMMYYYY(v.date)) : ''} · ₹${fmt(v.total)}${v.no ? ` · #${escapeHtml(v.no)}` : ''} <span class="vx-muted">row${v.rows.length > 1 ? 's' : ''} ${v.rows[0] + 1}${v.rows.length > 1 ? '–' + (v.rows[v.rows.length - 1] + 1) : ''}</span></label>
+      <div class="vx-imp-lines">${v.entries.map(e => `<span>${escapeHtml(e.ledgerId ? (ledgerOf(e.ledgerId) || {}).name : e.name)} ${e.dr ? 'Dr ₹' + fmt(e.dr) : 'Cr ₹' + fmt(e.cr)}</span>`).join(' · ')}${v.narration ? ` <i>— ${escapeHtml(v.narration)}</i>` : ''}</div>
+      ${v.issues.map(x => `<div class="vx-imp-issue">✕ ${escapeHtml(x)}</div>`).join('')}${v.warns.map(x => `<div class="vx-imp-warn">⚠ ${escapeHtml(x)} — tick to import anyway</div>`).join('')}</div>`).join('')}${list.length > 300 ? `<div class="vx-muted">…and ${list.length - 300} more</div>` : ''}</div>
+    <div class="vx-row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button type="button" class="btn" data-vx-ov="impPost" ${chosen.length && !isReadOnlyMode() ? '' : 'disabled'}>Post ${chosen.length} voucher${chosen.length===1 ? '' : 's'}</button></div>`;
+}
+async function vxImpPost(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const im = vxOv.imp; const list = vxImpBuild().filter(v => !v.issues.length && !im.skip[v.n] && !(v.warns.length && im.skip[v.n]!==false));
+  if(!list.length) return;
+  const batch = uid('imp'), now = new Date().toISOString(), posted = [], pending = [];
+  list.forEach(x => {
+    const entries = x.entries.map(e => ({ ledgerId: e.ledgerId, dr: e.dr, cr: e.cr }));
+    if(voucherNeedsApproval(x.type, entries)){
+      pending.push({ id: uid('pv'), date: x.date, type: x.type, narration: x.narration, entries, createdAt: now, submittedBy: currentUser.id, submittedByName: vxUserName(), submittedAt: now });
+    } else posted.push({ id: uid('v'), date: x.date, type: x.type, narration: x.narration, entries, createdAt: now });
+  });
+  state.vouchers.push(...posted);
+  if(posted.length) await saveVouchers();
+  if(pending.length){ state.pendingVouchers.push(...pending); await savePendingVouchers(); }
+  vxInternalAudit = true;
+  try{ posted.forEach(v => { logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v)); vxMeta(v.id, true).imp = batch; }); } finally { vxInternalAudit = false; }
+  await vxSave();
+  try{ logAutomation('📥', `Imported ${posted.length} voucher${posted.length===1 ? '' : 's'}${pending.length ? ` (+${pending.length} sent for approval)` : ''} from ${im.file}`); }catch(e){}
+  im.posted = { n: posted.length, pending: pending.length, ids: posted.map(v => v.id), pids: pending.map(p => p.id) };
+  vxPaint(); render();
+  toast(`✓ Imported ${posted.length} voucher${posted.length===1 ? '' : 's'}`, { type:'success' });
+}
+async function vxImpUndo(){
+  const p = vxOv.imp && vxOv.imp.posted; if(!p) return;
+  const ids = new Set(p.ids), pids = new Set(p.pids || []);
+  const gone = state.vouchers.filter(v => ids.has(v.id));
+  if(gone.some(v => currentCompany.lockDate && v.date <= currentCompany.lockDate)){ toast('Some of these vouchers are now in the locked period — undo stopped.'); return; }
+  state.vouchers = state.vouchers.filter(v => !ids.has(v.id));
+  await saveVouchers();
+  if(pids.size){ state.pendingVouchers = state.pendingVouchers.filter(v => !pids.has(v.id)); await savePendingVouchers(); }
+  vxInternalAudit = true; try{ gone.forEach(v => logVoucherAudit('delete', v.id, voucherAuditSnapshot(v), null)); } finally { vxInternalAudit = false; }
+  vxOv.imp = null; vxPaint(); render();
+  toast('Import undone', { type:'success' });
+}
+function vxImpTemplate(){
+  const rows = [['Voucher No','Date','Type','Ledger','Debit','Credit','Narration'],
+    ['1','2026-12-01','Payment','Office Rent','25000','','Office rent for December'], ['1','2026-12-01','Payment','Cash','','25000',''],
+    ['2','2026-12-05','Receipt','Bank Account','50000','','Payment received from Demo Customer'], ['2','2026-12-05','Receipt','Demo Customer','','50000',''],
+    ['3','2026-12-31','Journal','Salary Expense','45000','','Salary payable for December'], ['3','2026-12-31','Journal','Salary Payable','','45000','']];
+  if(typeof XLSX!=='undefined'){
+    const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [{ wch:11 }, { wch:12 }, { wch:10 }, { wch:24 }, { wch:12 }, { wch:12 }, { wch:36 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Vouchers'); XLSX.writeFile(wb, 'Voucher_Import_Template.xlsx'); return;
+  }
+  vxDownload('Voucher_Import_Template.csv', rows.map(r => r.join(',')).join('\n'));
+}
+function vxDownload(name, text){
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type:'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+async function vxImpReadFile(file){
+  if(!file) return;
+  try{
+    if(/\.(xlsx|xls)$/i.test(file.name)){
+      if(typeof XLSX==='undefined'){ toast('The spreadsheet tool has not loaded yet — check the connection, or save the sheet as CSV.'); return; }
+      const wb = XLSX.read(await file.arrayBuffer(), { type:'array', cellDates:true });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      vxImpLoadRows(XLSX.utils.sheet_to_json(ws, { header:1, raw:true, defval:'' }), file.name);
+    } else vxImpLoadRows(vxCsvParse(await file.text()), file.name);
+    vxPaint();
+  }catch(e){ toast('Could not read that file — try saving it as CSV'); }
+}
+
+/* ---------- the tools sheet (import · missing bills · rate difference) ---------- */
+let vxOv = null;
+function vxOpen(tab, extra){ vxOv = Object.assign({ tab }, extra || {}); vxPaint(); }
+function vxClose(){ vxOv = null; const el = document.getElementById('vxOverlay'); if(el) el.remove(); }
+function vxOvHtml(){
+  const title = { import:'📥 Import vouchers', bills:'📎 Missing bills', ratediff:'🧾 Rate difference note' }[vxOv.tab] || '';
+  const body = vxOv.tab==='import' ? vxImpOvHtml() : vxOv.tab==='bills' ? vxBillsOvHtml() : vxOv.tab==='ratediff' ? vxRateDiffOvHtml() : '';
+  return `<div class="modal-overlay vx-ov-bg" data-vx-ov="bg" role="dialog" aria-modal="true" aria-label="${escapeAttr(title.replace(/^\S+\s/, ''))}"><div class="modal-card vx-ov-card"><div class="panel-head"><h2>${title}</h2><button type="button" class="btn secondary small" data-vx-ov="close" aria-label="Close">✕</button></div><div class="vx-ov-body">${body}</div></div></div>`;
+}
+function vxPaint(){
+  if(!vxOv) return;
+  let el = document.getElementById('vxOverlay');
+  if(!el){
+    el = document.createElement('div'); el.id = 'vxOverlay'; document.body.appendChild(el);
+    el.addEventListener('click', vxOvClick);
+    el.addEventListener('change', vxOvChange);
+    el.addEventListener('input', e => { const t = e.target; if(t && (t.classList.contains('vx-rd-rate') || t.id==='vxRdLump')) vxRdLive(t); });
+    el.addEventListener('keydown', e => { if(e.key==='Escape'){ e.preventDefault(); vxClose(); } e.stopPropagation(); });
+  }
+  const sc = el.querySelector('.vx-ov-body'), top = sc ? sc.scrollTop : 0;
+  el.innerHTML = vxOvHtml();
+  const nb = el.querySelector('.vx-ov-body'); if(nb) nb.scrollTop = top;
+}
+async function vxOvClick(e){
+  const t = e.target;
+  if(t.matches && t.matches('[data-vx-ov="bg"]')){ vxClose(); return; }
+  const b = t.closest('[data-vx-ov],[data-vx-attach]'); if(!b) return;
+  if(b.dataset.vxAttach){ const id = b.dataset.vxAttach; vxClose(); attachmentsVoucherId = id; modal = 'attachments'; render(); loadAttachmentsForVoucher(id); return; }
+  const a = b.dataset.vxOv;
+  if(a==='close') return vxClose();
+  if(a==='impTemplate') return vxImpTemplate();
+  if(a==='impReset'){ vxOv.imp = null; return vxPaint(); }
+  if(a==='impPaste'){ const v = document.getElementById('vxImpPaste').value; if(!v.trim()){ toast('Paste some rows first'); return; } vxImpLoadRows(vxCsvParse(v), 'pasted rows'); return vxPaint(); }
+  if(a==='impAcceptSug'){ vxImpBuild().forEach(v => v.entries.forEach(x => { if(!x.ledgerId && x.name){ const s = vxFindLedger(x.name).sug; if(s) vxOv.imp.fix[x.nk] = s; } })); return vxPaint(); }
+  if(a==='impPost'){ b.disabled = true; b.textContent = 'Posting…'; return vxImpPost(); }
+  if(a==='impUndo') return vxImpUndo();
+  if(a==='rdMake') return vxMakeRateDiff();
+  if(a==='billCheck'){
+    b.disabled = true; b.textContent = 'Checking…';
+    const ids = vxMissingList(vxOv.month || vxToday().slice(0, 7)).filter(x => x.att===null).map(x => x.v.id);
+    const n = await vxCheckAttachments(ids);
+    if(!n) toast('Could not check attachments — check your connection');
+    return vxPaint();
+  }
+  if(a==='billCsv'){
+    const rows = vxMissingList(vxOv.month || vxToday().slice(0, 7));
+    vxDownload(`Missing_bills_${vxOv.month || vxToday().slice(0, 7)}.csv`, [['Date','Type','Narration','Amount','Status']].concat(rows.map(x => [x.v.date, x.v.type, '"' + String(x.v.narration || '').replace(/"/g, '""') + '"', voucherAmount(x.v), x.att===null ? 'not checked' : 'missing'])).map(r => r.join(',')).join('\n'));
+    return;
+  }
+  if(a==='billRule'){
+    const r = vxStore().rules;
+    r.billOn = !!document.getElementById('vxBillOn')?.checked;
+    r.billAbove = Math.max(0, Number(document.getElementById('vxBillAbove')?.value) || 0);
+    r.billTypes = Array.from(document.querySelectorAll('[data-vx-billtype]')).filter(x => x.checked).map(x => x.dataset.vxBilltype);
+    if(!r.billTypes.length) r.billTypes = ['Payment','Purchase','Journal'];
+    await vxSave(); toast(r.billOn ? `✓ Bill copy now required from ₹${fmt(r.billAbove)}` : 'Bill copy rule switched off', { type:'success' });
+    vxPaint(); if(view==='voucher') render();
+  }
+}
+function vxRdLive(t){
+  if(!vxOv || vxOv.tab!=='ratediff') return;
+  if(t.id==='vxRdLump') vxOv.lump = t.value; else vxOv.rates[Number(t.dataset.i)] = t.value;
+  const v = state.vouchers.find(x => x.id===vxOv.vid); if(!v) return;
+  const diff = vxRateDiffCompute(v, vxOv), plan = diff ? vxRateDiffPlan(v, diff) : null;
+  const sm = document.getElementById('vxRdSummary'); if(sm) sm.innerHTML = vxRdSummaryInner(plan);
+  const b = document.querySelector('[data-vx-ov="rdMake"]'); if(b) b.disabled = !plan;
+  if(t.classList.contains('vx-rd-rate')){ const it = (v.items || [])[Number(t.dataset.i)], cell = t.closest('tr') && t.closest('tr').lastElementChild; if(it && cell){ const nr = t.value; const d = (nr!=='' && !isNaN(Number(nr))) ? (Number(nr) - vxNum(it.rate)) * vxNum(it.qty) * (1 - vxNum(it.disc) / 100) : 0; cell.textContent = d ? (d > 0 ? '+' : '−') + '₹' + fmt(Math.abs(d)) : '—'; } }
+}
+function vxOvChange(e){
+  const t = e.target;
+  if(t.id==='vxImpFile') return vxImpReadFile(t.files && t.files[0]);
+  if(t.dataset.vxMap){ const v = t.value; Object.keys(vxOv.imp.map).forEach(k => { if(String(vxOv.imp.map[k])===v && v!=='') delete vxOv.imp.map[k]; }); if(v==='') delete vxOv.imp.map[t.dataset.vxMap]; else vxOv.imp.map[t.dataset.vxMap] = Number(v); return vxPaint(); }
+  if(t.dataset.vxFix!=null){ if(t.value) vxOv.imp.fix[t.dataset.vxFix] = t.value; else delete vxOv.imp.fix[t.dataset.vxFix]; return vxPaint(); }
+  if(t.dataset.vxSkip!=null){ vxOv.imp.skip[t.dataset.vxSkip] = !t.checked ? true : false; return vxPaint(); }
+  if(t.id==='vxBillMonth'){ vxOv.month = t.value || vxToday().slice(0, 7); return vxPaint(); }
+  if(t.classList.contains('vx-rd-rate') || t.id==='vxRdLump') return vxRdLive(t);
+}
+
+/* ---------- hooks into the existing voucher screen ---------- */
+// form markup
+viewVoucher = (o => function(){
+  let h = o.apply(this, arguments);
+  try{
+    if(vform && vform.id && vform.vxAutoRev===undefined){ const m = vxMeta(vform.id); vform.vxAutoRev = !!(m && m.autoRev); if(m && m.autoRev) vform.vxAutoRevDate = m.autoRev.on; }
+    h = h.replace('<div class="field"><label for="vdate">Date</label>', vxPresetsHtml() + '<div class="field"><label for="vdate">Date</label>');
+    h = h.replace('<div class="narr-suggest" id="vnarrSuggest"></div>', '<div class="narr-suggest" id="vnarrSuggest"></div><div class="narr-suggest vx-narr" id="vxNarr"></div>');
+    h = h.replace('<input type="file" id="vPendingAttachmentInput" accept="image/*,.pdf">', '<input type="file" id="vPendingAttachmentInput" accept="image/*,.pdf">' + vxNoBillHtml());
+    const extra = vxAutoRevHtml() + vxImpactHtml() + vxRateDiffHtml() + vxApproverNoteHtml() + (vform && vform.id ? `<div class="vx-box">${vxThreadHtml(vform.id, 'Comments on this voucher')}</div>` : '');
+    const at = h.indexOf('<div class="rb-words"') > -1 ? h.indexOf('<div class="rb-words"') : h.indexOf('<div class="v-issues" id="vIssues"');
+    if(at > -1) h = h.slice(0, at) + extra + h.slice(at);
+  }catch(e){ console.error(e); }
+  return h;
+})(viewVoucher);
+// last-rate chips under each item line
+itemRow = (o => function(it, i){ return o.apply(this, arguments) + vxLastRateHtml(it, i); })(itemRow);
+// checks beside Save
+voucherFormIssues = (o => function(){
+  const out = o.apply(this, arguments);
+  try{
+    if(!vform) return out;
+    const add = (tone, msg, extra) => out.push(Object.assign({ tone, blocking: tone!=='warn', msg, focus: null }, extra || {}));
+    const bill = vxBillIssue(); if(bill) add(bill.tone, bill.msg, { focus: bill.focus || null, field: bill.field });
+    vxRateIssues().forEach(m => add('warn', m, { vx:'rate' }));
+    vxMistakeIssues().forEach(m => add('warn', m, { vx:'check' }));
+  }catch(e){ console.error(e); }
+  return out;
+})(voucherFormIssues);
+refreshVoucherInlineState = (o => function(){
+  const r = o.apply(this, arguments);
+  try{ const el = document.getElementById('vxImpact'); if(el) el.innerHTML = vxImpactInner(); }catch(e){}
+  return r;
+})(refreshVoucherInlineState);
+updateNarrationSuggestion = (o => function(){ const r = o.apply(this, arguments); try{ vxRefreshNarr(); }catch(e){} return r; })(updateNarrationSuggestion);
+wireVoucher58 = (o => function(){
+  const r = o.apply(this, arguments);
+  try{
+    document.querySelectorAll('[data-vx-preset]').forEach(b => b.addEventListener('click', () => vxApplyPreset(b.dataset.vxPreset)));
+    document.querySelectorAll('[data-vx-preset-del]').forEach(b => b.addEventListener('click', async () => {
+      const s = vxStore(), p = s.presets.find(x => x.id===b.dataset.vxPresetDel); if(!p || !confirm(`Remove the preset “${p.name}”?`)) return;
+      s.presets = s.presets.filter(x => x!==p); await vxSave(); render();
+    }));
+    document.getElementById('vxPresetSave')?.addEventListener('click', async () => {
+      if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+      const ready = vxSingleEligible() ? !!((vform.single || {}).ledgerA || (vform.single || {}).ledgerB) : (vform.entries || []).some(e => e.ledgerId) || !!(vform.gst && vform.gst.party);
+      if(!ready){ toast('Pick the ledgers first, then save the form as a preset'); return; }
+      const name = (prompt('Name this preset (e.g. “Monthly rent”, “Petty cash tea”):', vform.narration ? vform.narration.slice(0, 30) : vform.type) || '').trim();
+      if(!name) return;
+      const keep = vxFormTotal() > 0 && confirm('Keep the amounts in the preset too?\n\nOK = keep amounts · Cancel = ledgers and narration only');
+      const s = vxStore(); s.presets.push(vxPresetFromForm(name.slice(0, 40), keep));
+      if(s.presets.length > 30) s.presets.shift();
+      await vxSave(); render();
+      const n = s.presets.length; toast(`✓ Preset “${name}” saved${n <= 9 ? ` — press Alt+${n} to use it` : ''}`, { type:'success' });
+    });
+    document.querySelectorAll('[data-vx-tool]').forEach(b => b.addEventListener('click', () => vxOpen(b.dataset.vxTool, b.dataset.vxTool==='bills' ? { month: (vform && vform.date ? vform.date : vxToday()).slice(0, 7) } : {})));
+    const ar = document.getElementById('vxAutoRev');
+    ar?.addEventListener('change', () => { vform.vxAutoRev = ar.checked; if(ar.checked && !vform.vxAutoRevDate) vform.vxAutoRevDate = vxFirstOfNextMonth(vform.date); const d = document.getElementById('vxAutoRevDate'); if(d) d.disabled = !ar.checked; });
+    document.getElementById('vxAutoRevDate')?.addEventListener('change', e => { vform.vxAutoRevDate = e.target.value; });
+    document.getElementById('vxNoBill')?.addEventListener('change', e => { vform.vxNoBill = e.target.checked; refreshVoucherInlineState(); });
+    document.getElementById('vxNoteDraft')?.addEventListener('input', e => { vform.vxNote = e.target.value; });
+    document.querySelectorAll('[data-vx-note-add]').forEach(b => b.addEventListener('click', () => vxNoteFromBox(b.dataset.vxNoteAdd)));
+    document.querySelectorAll('[id^="vxNoteIn-"]').forEach(inp => inp.addEventListener('keydown', e => { if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); vxNoteFromBox(inp.id.slice(9)); } }));
+    document.getElementById('vxRateDiffBtn')?.addEventListener('click', () => vxOpen('ratediff', { vid: vform.id, rates: {}, lump: '' }));
+    document.querySelectorAll('[data-vx-open-v]').forEach(b => b.addEventListener('click', () => { if(typeof openVoucherForEditing==='function'){ openVoucherForEditing(b.dataset.vxOpenV); render(); } }));
+    document.querySelectorAll('[data-vx-rate]').forEach(b => b.addEventListener('click', () => {
+      const it = vform.gst && vform.gst.items && vform.gst.items[Number(b.dataset.vxRate)]; if(!it) return;
+      it.rate = Number(b.dataset.rate); render();
+    }));
+    // the date input moves the auto-reverse default along with it
+    document.getElementById('vdate')?.addEventListener('change', () => { if(vform && vform.type==='Journal' && !(vform.id && vxMeta(vform.id) && vxMeta(vform.id).autoRev)){ vform.vxAutoRevDate = vxFirstOfNextMonth(vform.date); const d = document.getElementById('vxAutoRevDate'); if(d) d.value = vform.vxAutoRevDate; } });
+    vxRefreshNarr();
+  }catch(e){ console.error(e); }
+  return r;
+})(wireVoucher58);
+document.addEventListener('input', e => { if(e.target && e.target.id==='vnarr' && vform){ try{ vxRefreshNarr(); }catch(_){} } });
+
+// remember what the form asked for at the moment Save is pressed (runs before the Save handler)
+let vxPendingSave = null;
+document.addEventListener('click', e => {
+  const b = e.target && e.target.closest && e.target.closest('#saveVoucher');
+  if(!b || !vform) return;
+  vxPendingSave = { form: vform, editingId: vform.id || null, type: vform.type, date: vform.date, autoRev: vform.type==='Journal' ? !!vform.vxAutoRev : false, autoRevOn: vform.vxAutoRevDate || vxFirstOfNextMonth(vform.date), note: String(vform.vxNote || '').trim(), att: (vform.pendingAttachments || []).length, noBill: !!vform.vxNoBill, rateDiffOf: vform.vxRateDiffOf || null, preset: vform.vxPreset || null };
+}, true);
+function vxSaveCtxFor(voucherId){
+  const s = vxPendingSave;
+  if(!s || s.form!==vform || typeof view==='undefined' || view!=='voucher') return null;
+  if(s.editingId && s.editingId!==voucherId) return null;
+  const v = state.vouchers.find(x => x.id===voucherId);
+  if(!v || v.date!==s.date || !(v.type===s.type || (s.type==='Payment' && v.type==='Purchase'))) return null;
+  return s;
+}
+async function vxAfterSave(voucherId, s, created){
+  vxPendingSave = null;
+  const m = vxMeta(voucherId, true);
+  if(s.att) m.att = s.att; else if(created) m.att = 0;
+  if(s.noBill && !s.att) m.noBill = true;
+  if(s.preset) m.preset = s.preset;
+  if(s.note && created) vxAddNote(voucherId, s.note);
+  if(s.rateDiffOf && created){ m.rateDiffOf = s.rateDiffOf; const om = vxMeta(s.rateDiffOf, true); om.rateDiffs = (om.rateDiffs || []).concat(voucherId); }
+  if(s.autoRev) await vxSyncReversal(voucherId, s.autoRevOn);
+  else if(m.autoRev) await vxDropReversal(voucherId);
+  await vxSave();
+}
+let vxApprovingPv = null;
+logVoucherAudit = (o => function(action, voucherId){
+  const r = o.apply(this, arguments);
+  if(vxInternalAudit) return r;
+  try{
+    if(vxApprovingPv && action==='create'){
+      const pid = vxApprovingPv; vxApprovingPv = null;
+      const s = vxStore(), pm = s.meta[pid];
+      if(pm){
+        s.meta[voucherId] = Object.assign({}, pm, { fromPv: pid }); delete s.meta[pid];
+        vxAddNote(voucherId, '✓ Approved and posted', true);
+        const nm = s.meta[voucherId];
+        const req = nm.autoRevReq; delete nm.autoRevReq;
+        Promise.resolve(req ? vxCreateReversal(voucherId, req) : null).then(() => vxSave());
+      }
+      return r;
+    }
+    if(action==='create' || action==='update'){
+      const s = vxSaveCtxFor(voucherId);
+      if(s) vxAfterSave(voucherId, s, action==='create');
+    }
+    if(action==='delete'){
+      const m = vxMeta(voucherId);
+      if(m && m.autoRev && m.autoRev.revId && state.vouchers.some(x => x.id===m.autoRev.revId)){
+        const revId = m.autoRev.revId;
+        toast('This journal had an automatic reversal.', { action: { label:'Delete the reversal too', run: async () => { const rev = state.vouchers.find(x => x.id===revId); if(!rev) return; if(currentCompany.lockDate && rev.date <= currentCompany.lockDate){ toast('The reversal is in the locked period.'); return; } state.vouchers = state.vouchers.filter(x => x.id!==revId); await saveVouchers(); vxInternalAudit = true; try{ logVoucherAudit('delete', revId, voucherAuditSnapshot(rev), null); } finally { vxInternalAudit = false; } render(); toast('Reversal deleted', { type:'success' }); } } });
+      }
+    }
+  }catch(e){ console.error(e); }
+  return r;
+})(logVoucherAudit);
+// maker-checker: carry the note / auto-reverse request with the parked voucher
+savePendingVouchers = (o => async function(){
+  const s = vxPendingSave;
+  const r = await o.apply(this, arguments);
+  try{
+    if(s && s.form===vform && !s.editingId && !vxApprovingPv){
+      const pv = state.pendingVouchers[state.pendingVouchers.length - 1];
+      if(pv && !vxMeta(pv.id) && pv.date===s.date && (pv.type===s.type || (s.type==='Payment' && pv.type==='Purchase')) && (pv.narration || '')===(vform.narration || '')){
+        vxPendingSave = null;
+        const m = vxMeta(pv.id, true);
+        if(s.note) vxAddNote(pv.id, s.note);
+        if(s.autoRev) m.autoRevReq = s.autoRevOn;
+        if(s.rateDiffOf) m.rateDiffOf = s.rateDiffOf;
+        if(s.noBill) m.noBill = true;
+        await vxSave();
+      }
+    }
+  }catch(e){ console.error(e); }
+  return r;
+})(savePendingVouchers);
+approvePendingVoucher = (o => async function(pvId){
+  vxApprovingPv = pvId;
+  try{ return await o.apply(this, arguments); } finally { vxApprovingPv = null; }
+})(approvePendingVoucher);
+rejectPendingVoucher = (o => async function(pvId){
+  const inp = document.getElementById('vxNoteIn-' + pvId);
+  const reason = inp ? inp.value.trim() : '';
+  const had = state.pendingVouchers.some(p => p.id===pvId);
+  const r = await o.apply(this, arguments);
+  try{
+    if(had && !state.pendingVouchers.some(p => p.id===pvId)){
+      if(reason) vxAddNote(pvId, reason);
+      if(reason || vxMeta(pvId)){ vxAddNote(pvId, '✕ Rejected', true); await vxSave(); }
+      if(reason){ try{ logAutomation('💬', `Rejection reason: ${reason}`); }catch(e){} }
+    }
+  }catch(e){ console.error(e); }
+  return r;
+})(rejectPendingVoucher);
+// comment threads inside the Approvals list
+wireApprovalsAccessTeamHandlers = (o => function(){
+  const r = o.apply(this, arguments);
+  try{
+    if(!(modal==='approvals' || (typeof groupAdminCompanyModalType!=='undefined' && groupAdminCompanyModalType==='approvals'))) return r;
+    const pending = state.pendingVouchers.slice().sort((a, b) => a.date < b.date ? 1 : -1);
+    const overlay = document.getElementById('adminCompanyModalOverlayBg') || document.getElementById('modalOverlayBg');
+    if(!overlay) return r;
+    const panels = Array.from(overlay.querySelectorAll('.modal-card .panel')).filter(p => /Submitted by|Awaiting approval|data-approve-voucher/.test(p.innerHTML));
+    if(panels.length!==pending.length) return r;
+    panels.forEach((p, i) => {
+      const body = p.querySelector('.panel-body'); if(!body || body.querySelector('.vx-thread')) return;
+      const div = document.createElement('div'); div.className = 'vx-thread-wrap'; div.innerHTML = vxThreadHtml(pending[i].id, 'Comments');
+      body.appendChild(div);
+    });
+    overlay.querySelectorAll('[data-vx-note-add]').forEach(b => b.addEventListener('click', () => vxNoteFromBox(b.dataset.vxNoteAdd)));
+    overlay.querySelectorAll('[id^="vxNoteIn-"]').forEach(inp => inp.addEventListener('keydown', e => { if(e.key==='Enter'){ e.preventDefault(); vxNoteFromBox(inp.id.slice(9)); } }));
+  }catch(e){ console.error(e); }
+  return r;
+})(wireApprovalsAccessTeamHandlers);
+// keep each voucher's bill-copy count current whenever its attachments are loaded
+loadAttachmentsForVoucher = (o => async function(voucherId){
+  const r = await o.apply(this, arguments);
+  try{
+    const rows = attachmentsCache[voucherId];
+    if(Array.isArray(rows) && !isReadOnlyMode()){ const m = vxMeta(voucherId, true); if(m.att!==rows.length){ m.att = rows.length; if(rows.length) delete m.noBill; vxSave(); } }
+  }catch(e){}
+  return r;
+})(loadAttachmentsForVoucher);
+
+(function(){
+  const css = `
+  .vx-box{margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-strong);font-size:12.5px}
+  .vx-box.is-warn{border-color:var(--gold)}
+  .vx-box>summary{cursor:pointer;font-weight:600}
+  .vx-muted{color:var(--ink-faint);font-size:12px}
+  .vx-help{color:var(--ink-faint);font-size:11.5px;margin-top:4px}
+  .vx-row{display:flex;align-items:center;gap:8px}
+  .vx-check,.field label.vx-check,.modal-card label.vx-check{display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;text-transform:none;letter-spacing:normal;font-size:12.5px;color:var(--ink);margin:0}
+  .vx-check input{width:auto;margin:0}
+  .vx-inline{margin-left:10px;font-size:12px}.vx-inline input{padding:3px 6px;font-size:12px;width:auto}
+  .vx-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--surface);color:var(--ink);border-radius:999px;padding:3px 10px;font-size:11.5px;cursor:pointer;line-height:1.4}
+  .vx-chip:hover{border-color:var(--gold)}
+  .vx-chip small{color:var(--ink-faint)}
+  .vx-chip kbd{font-size:10px;padding:0 4px}
+  .vx-lr-lab{font-size:11.5px;color:var(--ink-faint);font-weight:600}
+  .vx-lastrate,.vx-narr,.vx-presets,.vx-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0 8px}
+  .vx-presets{margin:0 0 12px;padding-bottom:10px;border-bottom:1px dashed var(--border)}
+  .vx-preset{display:inline-flex;align-items:center}
+  .vx-x{border:0;background:none;color:var(--ink-faint);cursor:pointer;font-size:11px;padding:2px 4px}
+  .vx-tools{margin-left:auto;display:inline-flex;gap:6px;flex-wrap:wrap}
+  .vx-warn-tag{display:inline-block;color:var(--debit);font-weight:600;font-size:11.5px}
+  .vx-impact .vx-imp-row{display:flex;gap:8px;align-items:flex-start;padding:3px 0}
+  .vx-imp-ico{width:20px;flex:0 0 20px;text-align:center}
+  .vx-thread-h{font-weight:600;margin-bottom:6px}
+  .vx-note{padding:6px 8px;border-left:3px solid var(--gold);background:var(--surface);border-radius:4px;margin-bottom:6px;font-size:12px}
+  .vx-note.is-sys{border-left-color:var(--border);color:var(--ink-faint)}
+  .vx-role{font-size:10px;border:1px solid var(--border);border-radius:999px;padding:0 6px}
+  .vx-thread-add{display:flex;gap:6px;margin-top:6px}.vx-thread-add input{flex:1;min-width:0}
+  .vx-thread-wrap{flex-basis:100%;width:100%;margin-top:8px}
+  .vx-ov-card{width:760px;max-width:100%;max-height:88vh;display:flex;flex-direction:column;padding:0}
+  .vx-ov-body{padding:14px 20px 20px;overflow-y:auto;flex:1;min-height:0;font-size:13px}
+  .vx-table{width:100%;border-collapse:collapse;font-size:12.5px}.vx-table th,.vx-table td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left}.vx-table .num{text-align:right}
+  .vx-table input{width:110px;text-align:right}
+  .vx-map{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-top:8px}.vx-map label{display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:600;text-transform:none;letter-spacing:normal}
+  .vx-imp-list{display:flex;flex-direction:column;gap:6px}
+  .vx-imp-v{border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px}
+  .vx-imp-v.is-bad{border-color:var(--debit)}.vx-imp-v.is-warn{border-color:var(--gold)}
+  .vx-imp-lines{color:var(--ink-soft);margin-top:3px}
+  .vx-imp-issue{color:var(--debit);font-weight:600;margin-top:3px}.vx-imp-warn{color:var(--gold);font-weight:600;margin-top:3px}
+  .vx-pill-bad{color:var(--debit)}
+  .vx-pilltype{font-weight:400;font-size:11.5px;border:1px solid var(--border);border-radius:6px;padding:2px 8px}
+  .vx-linkbtn{border:0;background:none;color:var(--gold);cursor:pointer;text-decoration:underline;padding:0;font-size:inherit}
+  @media (max-width:640px){ .vx-tools{margin-left:0} .vx-ov-card{max-height:94vh} .vx-table input{width:80px} }`;
+  try{ const st = document.createElement('style'); st.id = 'vxStyles'; st.textContent = css; document.head.appendChild(st); }catch(e){}
+})();
 
 </script>
 </body>
