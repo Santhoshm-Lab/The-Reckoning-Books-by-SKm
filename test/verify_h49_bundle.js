@@ -314,7 +314,7 @@ const shot = (page, n) => page.screenshot({ path: `${OUT}/${n}.png` });
   }
   // =================== 6. App Check, rules, Play checks (file content) ===================
   section('app check + rules');
-  const html = fs.readFileSync(AFTER, 'utf8');
+  const html = require('./harness').sourceOf(AFTER);
   ok(/firebase-app-check-compat\.js/.test(html) && /const RB_APPCHECK_SITE_KEY = '(6L[\w-]{30,})?';/.test(html), 'App Check is built in (key empty = off; h57 adds the Fraud Defense site key)');
   ok((html.match(/rbAppCheckFor\(secondaryApp\)/g) || []).length === 3, 'App Check also covers the 3 account-creation helpers');
   ok(/script-src[^;]*https:\/\/www\.google\.com/.test(html) && /frame-src[^;]*https:\/\/www\.google\.com/.test(html), 'Content Security Policy allows reCAPTCHA for App Check');

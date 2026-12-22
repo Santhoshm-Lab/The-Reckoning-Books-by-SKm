@@ -4,13 +4,11 @@
 // someone shares a photo (e.g. a receipt from WhatsApp) from their phone's share sheet — see
 // manifest.json's share_target block and index.html's openSharedReceiptIntoScan().
 
-const CACHE_NAME = 'rb-shell-v6'; // bump this string on any future shell-asset change to bust old caches
+const CACHE_NAME = 'rb-shell-v7'; // bump this string on any future shell-asset change to bust old caches
 const SHARE_CACHE_NAME = 'rb-share-target';
 const CHECK_WAIT_MS = 3000;    // how long opening waits for the server to say whether there is a newer version
 const DOWNLOAD_WAIT_MS = 8000; // how long opening waits, in all, for that newer version to arrive
 const SHELL_ASSETS = [
-  './',
-  './index.html',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
@@ -18,7 +16,10 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL_ASSETS)).catch(()=>{ /* best-effort — a missing icon file shouldn't block install */ })
+    caches.open(CACHE_NAME).then(async cache => {
+      await cache.addAll(SHELL_ASSETS).catch(()=>{ /* best-effort — a missing icon file shouldn't block install */ });
+      await savePage(cache, await fetch('./index.html', { cache: 'no-cache' }));
+    }).catch(()=>{ /* the page is saved on a later visit instead */ })
   );
   self.skipWaiting();
 });
@@ -62,6 +63,25 @@ const pageSig = r => r ? (r.headers.get('etag') || r.headers.get('last-modified'
 const isRealPage = r => !!(r && r.ok && r.type === 'basic' && (r.headers.get('content-type') || '').includes('text/html'));
 const wait = ms => new Promise(r => setTimeout(() => r('late'), ms));
 
+// The app's code is in its own file, app.<fingerprint>.js, named in the page (see tools/build.js). A page is only
+// saved once the code it names is saved too, so the saved copy always opens; code older than the previous version is removed.
+const CODE_FILE = /\/app\.[0-9a-f]+\.js/g;
+async function savePage(cache, resp){
+  if(!isRealPage(resp)) return false;
+  const codeOf = async r => [...new Set((await r.clone().text()).match(CODE_FILE) || [])].map(p => new URL(p, self.location.origin).href);
+  const need = await codeOf(resp), before = await cache.match('./index.html');
+  const keep = before ? need.concat(await codeOf(before)) : need; // the previous page may be opening at this very moment
+  for(const u of need){
+    if(await cache.match(u)) continue;
+    const r = await fetch(u);
+    if(!r.ok || !(r.headers.get('content-type') || '').includes('javascript')) return false;
+    await cache.put(u, r);
+  }
+  await cache.put('./index.html', resp);
+  for(const k of await cache.keys()) if(new URL(k.url).pathname.search(CODE_FILE) === 0 && !keep.includes(k.url)) await cache.delete(k);
+  return true;
+}
+
 // Opening the app: ask the server which version is the newest (only the reply's headers are needed, so
 // this is quick), then
 //   same version as the saved copy  -> open the saved copy at once, nothing is downloaded;
@@ -78,7 +98,7 @@ async function openAppPage(event){
   const network = fetch(event.request, { cache: 'no-cache' }).catch(() => null);
   if(!cached){ // first visit: the page comes straight from the server
     const fresh = await network;
-    if(isRealPage(fresh)) event.waitUntil(cache.put('./index.html', fresh.clone()).catch(() => {}));
+    if(isRealPage(fresh)) event.waitUntil(savePage(cache, fresh.clone()).catch(() => {}));
     return fresh || Response.error();
   }
   let openedSaved = false;
@@ -86,7 +106,7 @@ async function openAppPage(event){
   const update = network.then(async resp => {
     if(!isRealPage(resp)) return false;
     if(pageSig(resp) && pageSig(resp) === pageSig(cached)){ if(resp.body) resp.body.cancel().catch(() => {}); return false; }
-    await cache.put('./index.html', resp);
+    if(!await savePage(cache, resp)) return false;
     await tellWindows(openedSaved ? undefined : (event.resultingClientId || event.clientId));
     return true;
   }).catch(() => false); // a download that breaks off leaves the saved copy as it was

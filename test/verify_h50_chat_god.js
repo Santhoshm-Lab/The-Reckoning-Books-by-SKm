@@ -250,7 +250,7 @@ const lastMine = (page) => page.evaluate(() => { const b = [...document.querySel
   }
   // rules
   section('rules');
-  const rules = fs.readFileSync(AFTER, 'utf8').match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
+  const rules = require('./harness').sourceOf(AFTER).match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
   ok(/'diLastSeen','lastActiveAt'\]/.test(rules), 'rules: people may record their own “last active”');
   ok(/settings\/platform\) && get\(\/databases\/\$\(database\)\/documents\/settings\/platform\)\.data\.get\('signupsOff', false\) == true/.test(rules), 'rules: “Pause new sign-ups” is enforced by the database');
   ok((rules.match(/get\('frozen', false\) != true/g) || []).length >= 3, 'rules: frozen companies are read-only for everyone but the Administrator (books, attachments, archives, storage pieces)');
