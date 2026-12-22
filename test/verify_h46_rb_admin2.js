@@ -18,7 +18,7 @@ function seed(){
       t0:{id:'t0',type:'subscription_payment',userId:'sup',approved:true,status:'resolved',approvedAt:iso(800),amountReceived:299,planApplied:'monthly'},
       t3:{id:'t3',userId:'u2',userName:'Priya Sharma',subject:'GST report shows wrong total',message:'The GSTR-1 total does not match.',status:'open',createdAt:iso(300)} },
     interchangeThreads:{ admin_sup:{id:'admin_sup',type:'admin',groupOwnerId:'sup',supportName:'Meena Iyer',groupName:"Meena's team",lastSenderId:'sup',lastSenderName:'Meena Iyer',lastMessageText:'Can you add 3 more seats for my team?',updatedAt:iso(4)},
-      admin_sup2:{id:'admin_sup2',type:'admin',groupOwnerId:'sup2',supportName:'Arun Prakash',groupName:'Arun & Co',lastSenderId:'ad',lastSenderName:'Santhosh Kumar',lastMessageText:'Done — renewed till March.',updatedAt:iso(60*26)} },
+      admin_sup2:{id:'admin_sup2',type:'admin',groupOwnerId:'sup2',supportName:'Arun Prakash',groupName:'Arun & Co',lastSenderId:'ad',lastSenderName:'Santhosh Kumar',lastMessageText:'Done — renewed till March.',updatedAt:iso(60*24)} },
     interchangeMessages:{ m1:{threadId:'admin_sup',threadType:'admin',groupOwnerId:'sup',senderId:'sup',senderName:'Meena Iyer',text:'Good morning sir',createdAt:iso(30),attachments:[]},
       m2:{threadId:'admin_sup',threadType:'admin',groupOwnerId:'sup',senderId:'ad',senderName:'Santhosh Kumar',text:'Good morning Meena. How can I help?',createdAt:iso(25),attachments:[]},
       m3:{threadId:'admin_sup',threadType:'admin',groupOwnerId:'sup',senderId:'sup',senderName:'Meena Iyer',text:'Can you add 3 more seats for my team?',createdAt:iso(4),attachments:[]} },
