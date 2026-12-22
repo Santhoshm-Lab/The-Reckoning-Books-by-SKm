@@ -102067,9 +102067,33 @@ function vxChequePaintPreview(){
 }
 
 /* ---------- 9. Cash denominations + daily cash tally ---------- */
-const VX_NOTES = [500, 200, 100, 50, 20, 10, 5, 2, 1];
-function vxDenomTotal(c){ return VX_NOTES.reduce((s, n) => s + n * (Number(c && c[n]) || 0), 0); }
-function vxDenomGrid(prefix, counts){ return `<div class="vx-denoms">${VX_NOTES.map(n => `<label><span>₹${n}${n < 10 ? ' coin' : ''} ×</span><input type="number" min="0" step="1" inputmode="numeric" data-${prefix}="${n}" value="${escapeAttr(counts && counts[n] ? String(counts[n]) : '')}"></label>`).join('')}</div>`; }
+// [values that exist as notes, values that exist only as coins] — everyday money of each country (checked Dec 2026).
+// Rare pieces go in "Other notes & coins", which also serves any currency without a list here.
+const VX_CASH = {
+  INR:[[500, 200, 100, 50, 20, 10], [5, 2, 1]],
+  AED:[[1000, 500, 200, 100, 50, 20, 10, 5], [1, 0.5, 0.25]],
+  KES:[[1000, 500, 200, 100, 50, 20, 10], [40, 5, 1, 0.5]],
+  BWP:[[200, 100, 50, 20, 10], [5, 2, 1, 0.5, 0.25, 0.1, 0.05]],
+  GHS:[[200, 100, 50, 20, 10, 5, 2, 1], [0.5, 0.2, 0.1]],
+  NGN:[[1000, 500, 200, 100, 50, 20, 10, 5], [2, 1, 0.5]],
+  USD:[[100, 50, 20, 10, 5, 2, 1], [0.5, 0.25, 0.1, 0.05, 0.01]],
+  GBP:[[50, 20, 10, 5], [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01]],
+  EUR:[[500, 200, 100, 50, 20, 10, 5], [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01]],
+  RUB:[[5000, 2000, 1000, 500, 200, 100, 50, 10, 5], [2, 1]],
+  SAR:[[500, 200, 100, 50, 10, 5, 1], [2, 0.5, 0.25, 0.1, 0.05]],
+  SGD:[[100, 50, 10, 5, 2], [1, 0.5, 0.2, 0.1, 0.05]],
+  ZAR:[[200, 100, 50, 20, 10], [5, 2, 1, 0.5, 0.2, 0.1]],
+};
+const VX_CASH_ANY = [[1000, 500, 200, 100, 50, 20, 10, 5, 2, 1], []];
+function vxCash(){ return VX_CASH[rbCurCode()] || VX_CASH_ANY; }
+function vxDenomEach(k, q){ q = Number(q) || 0; return k==='other' ? q : (Number(k) || 0) * q; } // "other" holds an amount, the rest hold a count
+function vxDenomTotal(c){ return r2(Object.keys(c || {}).reduce((s, k) => s + vxDenomEach(k, c[k]), 0)); }
+function vxDenomGrid(prefix, counts){
+  const [notes, coins] = vxCash(), c = counts || {}, listed = notes.concat(coins);
+  const old = Object.keys(c).filter(k => k!=='other' && Number(c[k]) > 0 && !listed.includes(Number(k))).map(Number); // counted before this country had its own list
+  const box = (key, label, step) => `<label><span>${label}</span><input type="number" min="0" step="${step}" inputmode="${step==='1' ? 'numeric' : 'decimal'}" data-${prefix}="${key}" value="${escapeAttr(Number(c[key]) > 0 ? String(c[key]) : '')}"></label>`;
+  return `<div class="vx-denoms">${listed.concat(old).sort((a, b) => b - a).map(n => box(n, `${rbSym()}${n < 1 ? n.toFixed(2) : n.toLocaleString('en-US')}${coins.includes(n) ? ' coin' : ''} ×`, '1')).join('')}${rbCurCode()==='INR' ? '' : box('other', `Other notes &amp; coins, total ${rbSym().trim()}`, '0.01')}</div>`;
+}
 function vxDenomHtml(){
   if(!vform || !['Payment','Receipt','Contra'].includes(vform.type)) return '';
   const cashInvolved = vxSingleEligible() ? !!(ledgerOf((vform.single || {}).ledgerA) && bucketOf(ledgerOf(vform.single.ledgerA))==='cash') || !!(ledgerOf((vform.single || {}).ledgerB) && bucketOf(ledgerOf(vform.single.ledgerB))==='cash') : (vform.entries || []).some(e => bucketOf(ledgerOf(e.ledgerId))==='cash');
@@ -102102,7 +102126,7 @@ function vxTallyOvHtml(){
       <div class="field" style="margin:0"><label>Date</label><input type="date" id="vxTallyDate" value="${escapeAttr(date)}"></div>
       ${cashL.length > 1 ? `<div class="field" style="margin:0"><label>Cash account</label><select id="vxTallyLedger">${cashL.map(l => `<option value="${escapeAttr(l.id)}" ${l.id===lid ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}</select></div>` : ''}
     </div>
-    <p class="vx-muted" style="margin:8px 0">${dayV.length} cash voucher${dayV.length===1 ? '' : 's'} that day${counted ? ` (${counted} with notes counted)` : ''}. Count the drawer and enter the notes:</p>
+    <p class="vx-muted" style="margin:8px 0">${dayV.length} cash voucher${dayV.length===1 ? '' : 's'} that day${counted ? ` (${counted} with notes counted)` : ''}. Count the drawer and enter how many of each:</p>
     ${vxDenomGrid('vx-tl', counts)}
     <div class="vx-box" id="vxTallySum">${vxTallySumInner(tot, book, diff, saved)}</div>
     <div class="vx-row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="btn small" data-vx-ov="tallySave" ${isReadOnlyMode() || !lid ? 'disabled' : ''}>Save today's count</button></div>`;
@@ -102235,6 +102259,7 @@ vxOvClick = (o => async function(e){
     if(a==='tallySave'){
       const lid = vxOv.ledger || ((state.ledgers.find(l => bucketOf(l)==='cash') || {}).id); const date = vxOv.date || vxToday();
       const counts = {}; Object.keys(vxOv.counts || {}).forEach(k => { if(Number(vxOv.counts[k]) > 0) counts[k] = Number(vxOv.counts[k]); });
+      Object.keys((vx2().tallies[date + '|' + lid] || {}).counts || {}).forEach(k => { if(!(k in counts)) counts[k] = 0; }); // saving merges maps, so a cleared box must be written as 0
       const book = vxCashBookBalance(lid, date), total = vxDenomTotal(counts);
       vx2().tallies[date + '|' + lid] = { counts, total, book, diff: r2(total - book), at: new Date().toISOString(), by: vxUserName() };
       await vxSave();
@@ -102384,7 +102409,7 @@ vxAfterSave = (o => async function(voucherId, s, created){
   const r = await o.apply(this, arguments);
   try{
     let dirty = false;
-    if(form && form.vxDenoms && vxDenomTotal(form.vxDenoms) > 0){ const m = vxMeta(voucherId, true); m.denoms = {}; VX_NOTES.forEach(n => { if(Number(form.vxDenoms[n]) > 0) m.denoms[n] = Number(form.vxDenoms[n]); }); dirty = true; }
+    if(form && form.vxDenoms && vxDenomTotal(form.vxDenoms) > 0){ const m = vxMeta(voucherId, true); const had = Object.keys(m.denoms || {}); m.denoms = {}; had.forEach(n => { m.denoms[n] = 0; }); Object.keys(form.vxDenoms).forEach(n => { if(Number(form.vxDenoms[n]) > 0) m.denoms[n] = Number(form.vxDenoms[n]); }); dirty = true; }
     if(form && form.vxDraftId && vxDraftDrop(form.vxDraftId)) dirty = true;
     if(form && form.vxFromMemo && created){ const st = vx2(); st.memos = st.memos.filter(m => m.id!==form.vxFromMemo); dirty = true; }
     if(dirty) await vxSave();
@@ -102460,7 +102485,7 @@ render = (o => function(){
   .vx-grid tr.is-ok td:last-child{color:var(--credit);font-weight:700}
   .vx-denoms{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 14px;margin-top:8px}
   .vx-denoms label{display:flex;align-items:center;gap:6px;font-size:12px;text-transform:none;letter-spacing:normal;margin:0}
-  .vx-denoms label span{min-width:66px}
+  .vx-denoms label span{min-width:92px}
   .vx-denoms input{width:70px;padding:4px 6px}
   .vx-cheque-prev{margin:10px 0;border:1px solid var(--border);border-radius:8px;overflow:auto;background:#fff}
   .vx-cheque-prev iframe{width:100%;aspect-ratio:203/93;border:0;display:block}
