@@ -26,7 +26,9 @@ async function boot(file, opts) {
   return h;
 }
 const enter = (page, uid, cid, extra) => page.evaluate(async ({ uid, cid, extra }) => {
-  const d = { ...JSON.parse(JSON.stringify(__fsStore.users[uid])), ...(extra || {}) };
+  // the saved user gets the same extras: the app keeps the signed-in user in step with the saved one, a moment later on a busy computer
+  const base = (window.__baseUsers = window.__baseUsers || {}); base[uid] = base[uid] || JSON.stringify(__fsStore.users[uid]);
+  const d = { ...JSON.parse(base[uid]), ...(extra || {}) }; __fsStore.users[uid] = JSON.parse(JSON.stringify(d));
   currentUser = { ...d, isAdmin: d.role === 'admin' || d.role === 'support' };
   subUi = null; try { subRender(); } catch (e) {} modal = null;
   await loadFeatureFlags(); await subEnsureProfile(true);

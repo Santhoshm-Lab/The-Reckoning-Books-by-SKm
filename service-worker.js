@@ -155,6 +155,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(openAppPage(event));
     return;
   }
+  if(event.request.mode === 'navigate' && url.pathname.startsWith(scopePath + 'i/')) return; // a customer's online invoice: never the app page instead
   // Any other page: straight to the network, falling back to the saved app page only when offline.
   if(event.request.mode === 'navigate'){
     event.respondWith(fetch(event.request).catch(() => caches.match('./index.html')));

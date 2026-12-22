@@ -77,8 +77,8 @@ const firebaseLink = (sentUrl) => '?apiKey=x&oobCode=abc&mode=signIn&continueUrl
   }
   // rules text
   {
-    const rules = fs.readFileSync('/home/claude/rb/index.h48.html', 'utf8').match(  /* h49 changed the rules on purpose — verify_h49 checks those edits *//const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
-    const before = fs.readFileSync(BEFORE, 'utf8').match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
+    const rules = (fs.existsSync('/home/claude/rb/index.h48.html') ? fs.readFileSync('/home/claude/rb/index.h48.html', 'utf8') : require('./harness').sourceOf(AFTER)).match(  /* h49 changed the rules on purpose — verify_h49 checks those edits *//const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
+    const before = HAS_OLD ? fs.readFileSync(BEFORE, 'utf8').match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1] : '';
     const block = rules.match(/    \/\/ Sign-up step-1 details[\s\S]*?match \/signupDrafts\/\{token\} \{[\s\S]*?\n    \}\n/);
     if (HAS_OLD) ok(block && rules.replace(block[0], '') === before, 'rules: only the new signupDrafts block was added; everything else identical');
     ok(/allow get, delete: if request\.auth != null && request\.auth\.token\.email != null\s+&& request\.auth\.token\.email\.lower\(\) == resource\.data\.email;/.test(block[0]) && /allow list: if isAdmin\(\);/.test(block[0]) && /allow update: if false;/.test(block[0]), 'rules: read/delete only by the same verified email; no listing except the Administrator; no updates');

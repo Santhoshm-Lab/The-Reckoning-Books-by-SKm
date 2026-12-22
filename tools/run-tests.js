@@ -10,7 +10,9 @@ const ROOT = path.join(__dirname, '..'), arg = (n, d) => { const i = process.arg
 const PAGE = path.resolve(ROOT, arg('--page', 'dist/index.html')), [part, parts] = arg('--part', '1/1').split('/').map(Number), only = arg('--only', ''), together = Number(arg('--together', 3));
 if (!fs.existsSync(PAGE)) { console.error(PAGE + ' is missing — run "node tools/build.js" first'); process.exit(1); }
 let secs = {}; try { secs = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/seconds.json'), 'utf8')); } catch (e) {}
-const all = fs.readdirSync(path.join(ROOT, 'test')).filter(f => /^verify_.*\.js$/.test(f) && f.includes(only)).sort((a, b) => (secs[b] || 20) - (secs[a] || 20) || (a < b ? -1 : 1));
+// These download real voice models from other sites, so another site's bad day would stop a release: run them by name.
+const OUTSIDE = ['verify_voice_real_models.js'];
+const all = fs.readdirSync(path.join(ROOT, 'test')).filter(f => /^verify_.*\.js$/.test(f) && f.includes(only) && (only || !OUTSIDE.includes(f))).sort((a, b) => (secs[b] || 20) - (secs[a] || 20) || (a < b ? -1 : 1));
 const bins = Array.from({ length: parts }, () => ({ t: 0, f: [] })); for (const f of all) { const b = bins.reduce((m, x) => x.t < m.t ? x : m); b.t += secs[f] || 20; b.f.push(f); }
 const mine = bins[part - 1].f, bad = [], took = {};
 const env = { ...process.env, RB_FILE: PAGE, NODE_PATH: [path.join(ROOT, 'tools/node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter) };

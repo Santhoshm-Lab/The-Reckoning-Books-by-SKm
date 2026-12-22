@@ -2,6 +2,8 @@
 const { chromium } = require('playwright'); const fs = require('fs'), path = require('path');
 const MOCK = fs.readFileSync(path.join(__dirname, 'mock-firebase.js'), 'utf8');
 async function open(file, opts = {}) {
+  // an old copy (index.hNN.html) that isn't on this computer: open the page under test, see hasBefore()
+  if (!fs.existsSync(file) && /index\.(h\d+|before)\.html$/.test(file)) file = process.env.RB_FILE || path.join(__dirname, '..', 'index.html');
   const browser = opts.browser || await chromium.launch();
   const ctx = await browser.newContext({ viewport: opts.viewport || { width: 1366, height: 900 }, colorScheme: opts.dark ? 'dark' : 'light', ...(opts.ctx || {}) });
   const page = await ctx.newPage(); const errors = [];
