@@ -1,7 +1,7 @@
 const { open } = require('./harness');
 (async () => {
   const { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:360, height:640 }, ctx:{ deviceScaleFactor:3, isMobile:true, hasTouch:true }, allowFonts:true });
-  const O = '/home/claude/rb/play/shots/';
+  const O = (process.env.RB_OUT || '/home/claude/rb') + '/play/shots/';
   await page.evaluate(async () => {
     __fsStore.users = { u1:{ id:'u1', name:'Santhosh Kumar', username:'santhosh', role:'admin', plan:'lifetime' } };
     currentUser = { ...__fsStore.users.u1, isAdmin:true };

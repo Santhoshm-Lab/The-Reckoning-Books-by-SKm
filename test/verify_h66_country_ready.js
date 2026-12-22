@@ -1,6 +1,6 @@
 // h66 — client-ready UAE, Kenya and Botswana: country invoices, POS VAT, currency everywhere, reports, exports, sign-up phone.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out66'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out66'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const INDIA_RX = /₹|\bGSTIN\b|CGST|SGST|IGST|Rupee|Paise|\d+(\.\d+)? L\b|\d+(\.\d+)? Cr\b|\bHSN\b/;
 (async () => {

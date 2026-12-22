@@ -1,6 +1,6 @@
 // h60 — the sidebar "+ New" button is gone; vouchers still open from the Voucher module.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out60'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out60'; fs.mkdirSync(OUT, { recursive:true });
 const HAS_OLD = require('./harness').hasBefore('/home/claude/rb/index.h59.html', (process.env.RB_FILE || '/home/claude/rb/index.html'));
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
 if (!HAS_OLD) console.log('  (No old copy of the app is here, so the “before” checks are skipped.)');

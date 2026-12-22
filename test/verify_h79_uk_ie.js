@@ -1,6 +1,6 @@
 // h79 — United Kingdom + Republic of Ireland packs: Tax Centre, Company Secretarial, PAYE / NIC / RTI and PAYE / USC / PRSI payroll, UK and Ireland Model demos.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out79'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out79'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

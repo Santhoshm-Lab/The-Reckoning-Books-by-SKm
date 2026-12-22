@@ -9,7 +9,7 @@ const { open } = require('./harness');
     await loadSubscriptionSettings(); screen = 'gateway'; renderGateway(); openSubscribe('GST');
   });
   await page.waitForTimeout(500);
-  await page.screenshot({ path: '/home/claude/rb/probe.png' });
+  await page.screenshot({ path: (process.env.RB_OUT || '/home/claude/rb') + '/probe.png' });
   console.log(errors);
   await browser.close();
 })();

@@ -1,6 +1,6 @@
 // h81 — UK & Ireland section B (pay runs, court orders, BACS / SEPA, OSS, CGS, CT extras, deferred tax, FRS 102 notes, SA extras, consolidation, sole-trader demo) and C (rates & thresholds, accountant review).
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out81'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out81'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

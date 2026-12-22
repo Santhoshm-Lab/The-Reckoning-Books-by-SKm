@@ -30,7 +30,7 @@ const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + '
   let D = await page.evaluate(() => ({ theme:document.documentElement.getAttribute('data-theme'), bars:window.__calls.filter(c => c[0] === 'setBars').length, live:getComputedStyle(document.querySelector('.ra-live button')).backgroundColor, bg:getComputedStyle(document.querySelector('.rba')).backgroundColor }));
   ok(D.theme === 'dark' && D.bars >= 1, 'Auto: the phone goes dark → RB Admin goes dark and the status bar follows');
   ok(!/255, 255, 255/.test(D.live) && /10, 12, 11/.test(D.bg), 'dark: live strip cards are dark too (were white): ' + D.live);
-  await page.screenshot({ path:'/home/claude/rb/out89/t_dark_home.png' });
+  await page.screenshot({ path:(process.env.RB_OUT || '/home/claude/rb') + '/out89/t_dark_home.png' });
   // More → Appearance
   await page.evaluate(() => { rbaTab = 'more'; rbaSub = ''; rbaRepaint(); }); await page.waitForTimeout(250);
   const M = await page.evaluate(() => ({ row:!!document.querySelector('.ra-ap-row'), old:!!document.querySelector('[data-rba-theme]'), on:(document.querySelector('[data-rba89-ap].is-on') || {}).textContent, n:document.querySelectorAll('[data-rba89-ap]').length }));
@@ -49,7 +49,7 @@ const boot = async (page) => page.evaluate(async (seed) => { eval('(' + seed + '
   await page.evaluate(async () => { await rbaPinSave('ad', '135790'); rbaLockShow('unlock'); }); await page.waitForTimeout(200);
   const K = await page.evaluate(() => ({ logo:!!document.querySelector('#rbaLock .rl-mark-logo svg.rba-logo'), bg:getComputedStyle(document.getElementById('rbaLock')).backgroundImage, blank:[...document.querySelectorAll('#rbaLock .rl-key.is-blank')].every(k => getComputedStyle(k).backgroundColor === 'rgba(0, 0, 0, 0)') }));
   ok(K.logo && /gradient/.test(K.bg) && K.blank, 'lock screen: new logo, black-and-green background, no ghost key');
-  await page.screenshot({ path:'/home/claude/rb/out89/t_lock.png' });
+  await page.screenshot({ path:(process.env.RB_OUT || '/home/claude/rb') + '/out89/t_lock.png' });
   await page.evaluate(async () => { for(const d of '135790') await rbaPinDigit(d); }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'fits the phone');
   const e1 = clean(errors); await browser.close();

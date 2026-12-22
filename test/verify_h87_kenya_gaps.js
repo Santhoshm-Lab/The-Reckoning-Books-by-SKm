@@ -1,7 +1,7 @@
 // h87 — Kenya: KRA validation, IT1, PAYE deductions & benefits, FA 2026 VAT tools, CGT, capital allowances, interest restriction,
 // company change filings / registers / secretary & audit checks, eTIMS buyer-initiated invoices, credit-note links and list matching.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out87'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out87'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

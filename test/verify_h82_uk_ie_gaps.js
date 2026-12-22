@@ -1,7 +1,7 @@
 // h82 — UK & Ireland: 2027 rates, week-53 payroll, FRS 102 revenue contracts, fuller consolidation, gains register,
 // patent box / KDB workings, more deferred tax, bank & pension file layouts, Ireland Sole Trader Model demo.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out82'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out82'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

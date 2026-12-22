@@ -1,6 +1,6 @@
 // h34 — Pro-only features: ROC, Spend Control, non-core Reports groups, Dashboard AI tools. Free users keep the core.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h33.html', OUT = '/home/claude/rb/out34';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h33.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out34';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

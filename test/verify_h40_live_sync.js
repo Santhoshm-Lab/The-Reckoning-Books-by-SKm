@@ -1,6 +1,6 @@
 // h40 — a signed-in Support user loses Support the moment the Administrator sets the plan to Free (no sign-out needed).
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h39.html', OUT = '/home/claude/rb/out40';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h39.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out40';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

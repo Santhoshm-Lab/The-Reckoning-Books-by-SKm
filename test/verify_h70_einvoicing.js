@@ -1,6 +1,6 @@
 // h70 — E-Invoicing Hub for India (IRP), UAE (PINT AE / ASP), Kenya (eTIMS), Ghana (E-VAT) and Botswana (BURS e-billing).
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out70'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out70'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const IRN = 'a'.repeat(32) + '0123456789abcdef0123456789abcdef';

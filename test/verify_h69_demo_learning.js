@@ -1,6 +1,6 @@
 // h69 — all five demo companies for demo visitors, "Demo for Learning" folder, India = "(Indian Model)", nothing Pro-locked inside demos (view-only).
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out69'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out69'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const DEMOS = ['co_skdemo','co_demo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo'];

@@ -1,6 +1,6 @@
 // h84 — each country's own flag colours on its Tax / Company screens (UK and Ireland had the USA theme; Kenya, Botswana, Ghana the UAE one).
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out84'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out84'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));

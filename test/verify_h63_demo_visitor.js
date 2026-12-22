@@ -1,6 +1,6 @@
 // h63 — Try Demo asks for name + email (+ India/UAE demo), records the visit in the audit log, and RB Admin lists the visitors.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out63'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out63'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   // ---- 1. the visitor's side (landing page)

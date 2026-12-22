@@ -11,6 +11,6 @@ const { open } = require('./harness');
   });
   console.log(r, errors.slice(0,5));
   await page.waitForTimeout(800);
-  await page.screenshot({ path:'/home/claude/rb/probe34.png' });
+  await page.screenshot({ path:(process.env.RB_OUT || '/home/claude/rb') + '/probe34.png' });
   await browser.close();
 })();

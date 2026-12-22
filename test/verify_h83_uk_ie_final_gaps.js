@@ -1,7 +1,7 @@
 // h83 — UK & Ireland: payrolled benefits / Irish notional pay, savings income, trading allowance, 40%/50% FYA and leasing,
 // Founders' Relief + BADR limit, editable mortgage-interest credit, Irish R&D credit (Budget 2027), associates & joint ventures.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out83'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out83'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

@@ -1,6 +1,6 @@
 // h74 — RB Admin logo + app 1.6 support (phone) and Admin Panel next level (web).
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out74'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out74'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));

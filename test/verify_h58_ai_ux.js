@@ -1,6 +1,6 @@
 // h58 — AI command centre, anomaly watch, AI chat, module redesign; dashboard AI strip, voucher speed, polish.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out58'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out58'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 async function books(o){
   const h = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 }, ...(o||{}) });

@@ -15,7 +15,8 @@ const OUTSIDE = ['verify_voice_real_models.js'];
 const all = fs.readdirSync(path.join(ROOT, 'test')).filter(f => /^verify_.*\.js$/.test(f) && f.includes(only) && (only || !OUTSIDE.includes(f))).sort((a, b) => (secs[b] || 20) - (secs[a] || 20) || (a < b ? -1 : 1));
 const bins = Array.from({ length: parts }, () => ({ t: 0, f: [] })); for (const f of all) { const b = bins.reduce((m, x) => x.t < m.t ? x : m); b.t += secs[f] || 20; b.f.push(f); }
 const mine = bins[part - 1].f, bad = [], took = {};
-const env = { ...process.env, RB_FILE: PAGE, NODE_PATH: [path.join(ROOT, 'tools/node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter) };
+const OUT = process.env.RB_OUT || path.join(require('os').tmpdir(), 'rb-test-pictures'); fs.mkdirSync(OUT, { recursive: true }); // screenshots some tests take
+const env = { ...process.env, RB_FILE: PAGE, RB_OUT: OUT, NODE_PATH: [path.join(ROOT, 'tools/node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter) };
 const run = f => new Promise(done => { const t = Date.now(), p = spawn('node', [path.join('test', f), PAGE], { cwd: ROOT, env }); let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
   const kill = setTimeout(() => { out += '\n(stopped after 6 minutes)'; p.kill('SIGKILL'); }, 360000); p.on('close', c => { clearTimeout(kill); took[f] = Math.round((Date.now() - t) / 1000); done({ f, ok: c === 0, out }); }); });
 (async () => {

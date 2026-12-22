@@ -1,6 +1,6 @@
 // h67 — Ghana: VAT (VAT + NHIL + GETFund, rate history), withholding, corporate tax + GSL, ORC compliance, PAYE + SSNIT, Ghana Model demo.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out67'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out67'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const strip = h => (h || '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 (async () => {

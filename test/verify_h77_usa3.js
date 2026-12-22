@@ -2,7 +2,7 @@
 // Pillar Two, E&P / PTEP, other 1099s; multi-state payroll, localities, CA / NJ / OR methods, state filings & RS files, W-2c / 941-X, RSU vest,
 // fringes, 401(k) testing & 5500; ASC 805 / 350 / 815 / 820 / 360 / 450 / 280 / 260 and voucher currencies.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out77'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out77'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {

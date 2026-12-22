@@ -1,7 +1,7 @@
 // h49 — Tally/Excel import · Audit Log complete · "Administrator" on chats · UPI Pay now + WhatsApp invoices & reminders ·
 //       App Check · Firestore rules fixes · Play launch needs · Tamil & Hindi.
 const { open } = require('./harness'); const fs = require('fs'); const path = require('path');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h48.html', OUT = '/home/claude/rb/out49', FX = path.join(__dirname, 'fixtures49');
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h48.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out49', FX = path.join(__dirname, 'fixtures49');
 const V = path.join(__dirname, 'vendor');
 const REAL = [[/xlsx\/0\.18\.5\/xlsx\.full\.min\.js/, V+'/xlsx.full.min.js'], [/jspdf\/2\.5\.1\/jspdf\.umd\.min\.js/, V+'/jspdf.umd.min.js'], [/html2canvas\/1\.4\.1\/html2canvas\.min\.js/, V+'/html2canvas.min.js']];
 fs.mkdirSync(OUT, { recursive: true });

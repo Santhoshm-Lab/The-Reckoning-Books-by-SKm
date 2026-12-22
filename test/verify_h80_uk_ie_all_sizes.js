@@ -1,6 +1,6 @@
 // h80 — UK & Ireland for every size of business: sole traders, partnerships, LLPs, start-ups, small / medium / large companies.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out80'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out80'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const near = (a, b, t) => Math.abs(a - b) <= (t == null ? 0.011 : t);

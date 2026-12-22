@@ -1,7 +1,7 @@
 // h62 — UAE payroll (WPS SIF, gratuity, GPSSA, documents), IFRS statements for UAE companies, and the shared
 // demo "Demo Trading Co. (UAE Model)" with ten years of data, visible to all and editable only by the Administrator.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out62'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out62'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
