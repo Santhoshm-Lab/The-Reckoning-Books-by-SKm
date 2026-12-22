@@ -127,7 +127,8 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
 
   // ---- 9. Everyday work: voucher screen, Day Book, POS, Calendar, safety net, rules by date
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } }));
-  await land(page); await page.evaluate(() => document.getElementById('everyday').scrollIntoView()); await page.waitForTimeout(900);
+  await land(page); await page.evaluate(() => document.getElementById('everyday').scrollIntoView());
+  await page.waitForFunction(() => [...document.querySelectorAll('#everyday .an-card')].every(c => +getComputedStyle(c).opacity > .99), null, { timeout:8000 }).catch(() => {}); // fade-in finished
   const E0 = await page.evaluate(() => { const e = document.getElementById('everyday'); return { t:e.innerText, cards:e.querySelectorAll('.an-card').length, vis:[...e.querySelectorAll('.an-card')].every(c => +getComputedStyle(c).opacity > .9 && c.getBoundingClientRect().width > 100), menu:!!document.querySelector('.landing-mobile-menu a[href="#everyday"]'), mods:LANDING_MODULE_CATEGORIES.flatMap(c => c.modules.map(m => m.name)) }; });
   ok(E0.cards === 6 && E0.vis && E0.menu, 'Everyday work: six visible cards, linked from the phone menu');
   ok(['See it before you save it','Nothing gets lost','Day Book & Ledgers','POS that keeps up','A Calendar that looks ahead','switched on by date'].every(x => E0.t.includes(x)), 'it covers vouchers, safety net, Day Book, Ledgers, POS, Calendar and rules by date');
