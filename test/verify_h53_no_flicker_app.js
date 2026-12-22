@@ -47,7 +47,9 @@ const ACTIONS = [
       ok(res.before.every(([n, r]) => !r.kept), 'before (problem reproduced): every click rebuilt the whole screen, frame included');
       ok(res.after.every(([n, r]) => r.kept), 'after: the screen frame (title bar, menus, sidebar) is never rebuilt');
       if (HAS_OLD) ok(res.after.every(([n, r], i) => r.removed < res.before[i][1].removed), 'after: every click rebuilds less — when moving to another module only the module area changes');
-      if (HAS_OLD) ok([1,3,5].every(i => res.after[i][1].removed < res.before[i][1].removed / 3), 'after: clicks inside a module rebuild only what changed');
+      // Dec 2026: a Receipt now shows its own panels (bills it clears, cash notes), so switching Payment → Receipt
+      // rightly redraws more of the form than a filter chip or a ledger pick does — it still rebuilds well under half.
+      if (HAS_OLD) ok([1,3].every(i => res.after[i][1].removed < res.before[i][1].removed / 3) && res.after[5][1].removed < res.before[5][1].removed / 2, 'after: clicks inside a module rebuild only what changed');
       ok(res.after[1][1].removed < 300 && res.after[3][1].removed < 400 && res.after[5][1].removed < 400, 'after: small actions (filter, pick a ledger, voucher type) touch only a small part');
       // every button still works exactly once, after many redraws
       for (let i = 0; i < 4; i++) await page.evaluate(() => render());
