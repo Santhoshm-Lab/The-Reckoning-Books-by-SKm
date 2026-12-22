@@ -13,7 +13,7 @@ const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 
     window.__prints = []; printHTMLDocument = h => { window.__prints.push(h); }; window.__dl = []; uaeDownload = (n, t) => { window.__dl.push({ n, t }); };
     await loadFeatureFlags(); await loadCompanies(); });
   const docs = await page.evaluate(() => ({ ids:companies.map(c => c.id), ke:__fsStore.companies.co_kedemo, bw:__fsStore.companies.co_bwdemo }));
-  for(const [k, d, name] of [['ke', docs.ke, 'SKm Group of Companies (Kenya Model)'], ['bw', docs.bw, 'SKm Group of Companies (Botswana Model)']]){
+  for(const [k, d, name] of [['ke', docs.ke, 'Demo Trading Co. (Kenya Model)'], ['bw', docs.bw, 'Demo Trading Co. (Botswana Model)']]){
     ok(d && d.name===name && d.ownerId===null && docs.ids.includes(d.id), `${name} is created and shown to every user`);
     ok(fsz(d) < 850000, `${name} fits a Firestore document: ~${fsz(d)} bytes`);
   }

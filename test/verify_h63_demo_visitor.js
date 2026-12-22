@@ -21,8 +21,8 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.waitForTimeout(600);
   const v = await page.evaluate(() => { const a = Object.values(__fsStore.auditLog || {}).find(x => x.action==='demo_login') || {}; const u = (__fsStore.users || {}).anon_1 || {};
     return { co:currentCompany && currentCompany.name, ro:isReadOnlyMode(), demo:isDemoUser, detail:a.detail, target:a.targetName, uName:u.name, uEmail:u.email, role:u.role, closed:!document.getElementById('rbDemoAsk'), saved:localStorage.getItem('rb_demo_visitor') }; });
-  ok(v.closed && v.demo && v.co==='SKm Group of Companies (UAE Model)' && v.ro, 'after “Open demo company” the chosen UAE demo opens, view-only: ' + v.co);
-  ok(v.detail==='Try Demo — Priya Sharma <priya@acmetraders.in> opened SKm Group of Companies (UAE Model)' && v.target==='Priya Sharma', 'the visit is written to the audit log with name, email and company: ' + v.detail);
+  ok(v.closed && v.demo && v.co==='Demo Trading Co. (UAE Model)' && v.ro, 'after “Open demo company” the chosen UAE demo opens, view-only: ' + v.co);
+  ok(v.detail==='Try Demo — Priya Sharma <priya@acmetraders.in> opened Demo Trading Co. (UAE Model)' && v.target==='Priya Sharma', 'the visit is written to the audit log with name, email and company: ' + v.detail);
   ok(v.uName==='Priya Sharma' && v.uEmail==='priya@acmetraders.in' && v.role==='user', 'the demo profile carries the visitor’s name and email (still a plain view-only user)');
   await page.screenshot({ path: OUT + '/t_after_open.png' });
   // second visit, India demo, details remembered on this device; Escape closes the window
@@ -35,7 +35,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.evaluate(() => document.getElementById('landingFooterTryDemoBtn').click()); await page.waitForTimeout(200);
   await page.evaluate(() => { document.querySelector('input[name="rbdCo"][value="india"]').checked = true; document.getElementById('rbdGo').click(); });
   await page.waitForFunction(() => !document.getElementById('rbDemoAsk'), null, { timeout:20000 }).catch(() => {}); await page.waitForTimeout(500);
-  ok(await page.evaluate(() => currentCompany && currentCompany.name==='SKm Group of Companies (Indian Model)' && Object.values(__fsStore.auditLog).filter(x => x.action==='demo_login').length===2), 'choosing India opens SKm Group of Companies; the second visit is logged too');
+  ok(await page.evaluate(() => currentCompany && currentCompany.name==='Demo Trading Co. (Indian Model)' && Object.values(__fsStore.auditLog).filter(x => x.action==='demo_login').length===2), 'choosing India opens Demo Trading Co.; the second visit is logged too');
   // phone
   await page.setViewportSize({ width:390, height:844 });
   await page.evaluate(() => { isDemoUser = false; currentCompany = null; screen='landing'; renderLanding(); rbDemoAsk(); }); await page.waitForTimeout(300);

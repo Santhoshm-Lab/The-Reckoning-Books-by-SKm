@@ -24,7 +24,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     await ensureSkDemoCompany(); await loadCompanies();
   });
   const meta = await page.evaluate(() => { const d = __fsStore.companies.co_usdemo; return d ? { size:JSON.stringify(d).length, country:d.country, n:d.vouchers.length, sv:d.salaryVouchers.length, name:d.name } : null; });
-  ok(meta && meta.country === 'United States of America' && meta.name === 'SKm Group of Companies (USA Model)', 'USA Model demo company created for the Administrator');
+  ok(meta && meta.country === 'United States of America' && meta.name === 'Demo Trading Co. (USA Model)', 'USA Model demo company created for the Administrator');
   ok(meta && meta.size < 950000, `demo fits one Firestore document: ${meta && Math.round(meta.size / 1024)} KB, ${meta && meta.n} vouchers, ${meta && meta.sv} pay records`);
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id === 'co_usdemo')))); tourStep = -1; modal = null; });
   await page.waitForTimeout(400);

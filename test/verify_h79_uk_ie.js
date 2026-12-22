@@ -44,7 +44,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true };
     await ensureSkDemoCompany(); await loadCompanies();
   });
-  for(const [id, nm, cty, tag] of [['co_ukdemo', 'SKm Group of Companies (UK Model)', 'United Kingdom', 'uk'], ['co_iedemo', 'SKm Group of Companies (Ireland Model)', 'Ireland', 'ie']]){
+  for(const [id, nm, cty, tag] of [['co_ukdemo', 'Demo Trading Co. (UK Model)', 'United Kingdom', 'uk'], ['co_iedemo', 'Demo Trading Co. (Ireland Model)', 'Ireland', 'ie']]){
     const meta = await page.evaluate(id => { const d = __fsStore.companies[id]; return d ? { size:JSON.stringify(d).length, country:d.country, n:d.vouchers.length, sv:d.salaryVouchers.length, name:d.name } : null; }, id);
     ok(meta && meta.country === cty && meta.name === nm && meta.size < 950000, `${nm}: created for the Administrator, ${meta && Math.round(meta.size / 1024)} KB, ${meta && meta.n} vouchers, ${meta && meta.sv} pay records`);
     await page.evaluate(async id => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id === id)))); tourStep = -1; modal = null; }, id);

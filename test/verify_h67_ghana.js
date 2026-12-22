@@ -12,7 +12,7 @@ const strip = h => (h || '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[
     window.__prints = []; printHTMLDocument = h => { window.__prints.push(h); }; window.__dl = []; uaeDownload = (n, t) => { window.__dl.push({ n, t }); };
     await loadFeatureFlags(); await loadCompanies(); });
   const d0 = await page.evaluate(() => ({ ids:companies.map(c => c.id), d:__fsStore.companies.co_ghdemo, rules:/co_ghdemo/.test(RECOMMENDED_FIRESTORE_RULES) }));
-  ok(d0.d && d0.d.name==='SKm Group of Companies (Ghana Model)' && d0.d.ownerId===null && d0.d.country==='Ghana' && d0.ids.includes('co_ghdemo'), 'Ghana Model demo is created and listed for every user');
+  ok(d0.d && d0.d.name==='Demo Trading Co. (Ghana Model)' && d0.d.ownerId===null && d0.d.country==='Ghana' && d0.ids.includes('co_ghdemo'), 'Ghana Model demo is created and listed for every user');
   ok(JSON.stringify(d0.d).length < 850000 && d0.rules, `fits a Firestore document (${JSON.stringify(d0.d).length} bytes); recommended rules allow co_ghdemo`);
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id==='co_ghdemo')))); tourStep=-1; modal=null; view='dashboard'; render(); });
   await page.waitForTimeout(400);

@@ -1,5 +1,5 @@
 // h62 — UAE payroll (WPS SIF, gratuity, GPSSA, documents), IFRS statements for UAE companies, and the shared
-// demo "SKm Group of Companies (UAE Model)" with ten years of data, visible to all and editable only by the Administrator.
+// demo "Demo Trading Co. (UAE Model)" with ten years of data, visible to all and editable only by the Administrator.
 const { open } = require('./harness'); const fs = require('fs');
 const OUT = '/home/claude/rb/out62'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
@@ -16,7 +16,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
 
   // ---- 1. the shared UAE demo company exists for a normal user, under the rules-allowed id co_demo
   const sh = await page.evaluate(() => { const d = __fsStore.companies.co_demo || {}; return { ids:companies.map(c => c.id), name:d.name, owner:d.ownerId, country:d.country, size:JSON.stringify(d).length, ver:d.demoVersion }; });
-  ok(sh.ids.includes('co_demo') && sh.name==='SKm Group of Companies (UAE Model)' && sh.owner===null && sh.country==='United Arab Emirates', 'a normal user sees “SKm Group of Companies (UAE Model)” in the company list: ' + JSON.stringify({ ...sh, ids:sh.ids.join(',') }));
+  ok(sh.ids.includes('co_demo') && sh.name==='Demo Trading Co. (UAE Model)' && sh.owner===null && sh.country==='United Arab Emirates', 'a normal user sees “Demo Trading Co. (UAE Model)” in the company list: ' + JSON.stringify({ ...sh, ids:sh.ids.join(',') }));
   ok(sh.size < 850000, 'the demo document stays well inside Firestore’s 1 MiB limit: ' + sh.size + ' bytes');
   ok(await page.evaluate(() => /companyId == 'co_demo'/.test(RECOMMENDED_FIRESTORE_RULES) && (RECOMMENDED_FIRESTORE_RULES.match(/companyId == 'co_demo'/g)||[]).length===2), 'co_demo is already readable and creatable under the published Firestore rules (no rules change needed)');
   ok(await page.evaluate(async () => { await retireOldDemoCompany(); return !!__fsStore.companies.co_demo; }), 'the old “retire co_demo” clean-up no longer deletes it');
@@ -24,7 +24,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   // ---- 2. open it: read-only for a user, editable for the Administrator
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id==='co_demo')))); tourStep=-1; modal=null; view='dashboard'; render(); });
   await page.waitForTimeout(500);
-  ok(await page.evaluate(() => isReadOnlyMode() && /SKm Group of Companies \(UAE Model\)/.test(document.getElementById('app').textContent)), 'opened by a user it is view-only, with the shared-demo banner');
+  ok(await page.evaluate(() => isReadOnlyMode() && /Demo Trading Co. \(UAE Model\)/.test(document.getElementById('app').textContent)), 'opened by a user it is view-only, with the shared-demo banner');
   ok(await page.evaluate(() => { const u = currentUser; currentUser = { ...u, role:'admin', isAdmin:true }; const r = !isReadOnlyMode(); currentUser = u; return r; }), 'the Administrator can edit it');
   const t = await page.evaluate(() => [...document.querySelectorAll('#appSidebar .navtab')].map(b => b.dataset.tab));
   ok(t.includes('vat') && t.includes('uaecorp') && !t.includes('gst') && !t.includes('roc'), 'it shows the VAT & Tax and Company Compliance modules');

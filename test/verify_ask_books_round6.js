@@ -191,7 +191,7 @@ const lastCard = page => page.evaluate(() => { const c = [...document.querySelec
   });
   ok(pk.btn, 'Pack answer has “📄 Build the pack (PDF)”');
   ok(['Trial balance as of 30 Nov 2026', 'Customers owe you', 'You owe suppliers', 'Bank &amp; cash balances', 'VAT summary', 'Unusual entries', 'Books check'].every(x => pk.html.includes(x)), 'The PDF has all seven sections');
-  ok(/Prepared with The Reckoning Books/.test(pk.html) && !/SKm/.test(pk.html.replace(/SKm Group of Companies[^<]*/g, '')) && /page-break-before/.test(pk.html), 'PDF footer, no “SKm”, one section per page ' + JSON.stringify([/Prepared with The Reckoning Books/.test(pk.html), (pk.html.match(/[^\n]{0,60}SKm[^\n]{0,30}/) || [''])[0], /page-break-before/.test(pk.html)]));
+  ok(/Prepared with The Reckoning Books/.test(pk.html) && !/SKm/.test(pk.html.replace(/Demo Trading Co.[^<]*/g, '')) && /page-break-before/.test(pk.html), 'PDF footer, no “SKm”, one section per page ' + JSON.stringify([/Prepared with The Reckoning Books/.test(pk.html), (pk.html.match(/[^\n]{0,60}SKm[^\n]{0,30}/) || [''])[0], /page-break-before/.test(pk.html)]));
   ok(pk.msgs === 2, 'Building the pack does not add messages to the conversation');
 
   // ---------- fuller answers in every language ----------
