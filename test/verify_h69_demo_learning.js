@@ -18,7 +18,7 @@ const ALL_PAID = () => { const f = {}; Object.keys(DEFAULT_FEATURE_FLAGS).forEac
   await page.waitForFunction(() => !document.getElementById('rbDemoAsk'), null, { timeout:30000 }).catch(() => {}); await page.waitForTimeout(600);
   const g = await page.evaluate(() => ({ demo:isDemoUser, co:currentCompany && currentCompany.id, ro:isReadOnlyMode(), vis:visibleCompanies().map(c => c.id).sort(), detail:(Object.values(__fsStore.auditLog||{}).find(a => a.action==='demo_login')||{}).detail }));
   ok(g.demo && g.co==='co_ghdemo' && g.ro, 'choosing Ghana opens the Ghana Model, view-only');
-  ok(/opened SKm Group of Companies \(Ghana Model\)$/.test(g.detail || ''), 'the visit records which demo was opened: ' + g.detail);
+  ok(/opened Demo Trading Co. \(Ghana Model\)$/.test(g.detail || ''), 'the visit records which demo was opened: ' + g.detail);
   ok(JSON.stringify(g.vis)===JSON.stringify([...DEMOS].sort()), 'the demo visitor can see all five demo companies: ' + g.vis.join(','));
   // company list
   await page.evaluate(() => { currentCompany = null; screen='gateway'; modal=null; gatewayActiveFolder=null; renderGateway(); });
@@ -26,7 +26,7 @@ const ALL_PAID = () => { const f = {}; Object.keys(DEFAULT_FEATURE_FLAGS).forEac
   const gw = await page.evaluate(() => ({ cards:document.querySelectorAll('[data-pin-co]').length, chips:[...document.querySelectorAll('.gw-folder-chip')].map(c => c.textContent.replace(/\s+/g, ' ').trim()), names:companies.filter(c => isSharedDemoId(c.id)).map(c => c.name) }));
   ok(gw.cards===13, 'the company list shows the five demo companies: ' + gw.cards);
   ok(gw.chips.some(c => /🎓 Demo for Learning 13/.test(c)), 'a “🎓 Demo for Learning” folder holds all five: ' + gw.chips.join(' | '));
-  ok(gw.names.includes('SKm Group of Companies (Indian Model)') && !gw.names.includes('SKm Group of Companies'), 'the India sample is now “SKm Group of Companies (Indian Model)”');
+  ok(gw.names.includes('Demo Trading Co. (Indian Model)') && !gw.names.includes('Demo Trading Co.'), 'the India sample is now “Demo Trading Co. (Indian Model)”');
   await page.screenshot({ path: OUT + '/t_demo_gateway.png' });
   await page.evaluate(() => document.querySelector('[data-folder-chip="__demo"]').click()); await page.waitForTimeout(300);
   ok(await page.evaluate(() => gatewayActiveFolder==='__demo' && document.querySelectorAll('[data-pin-co]').length===13), 'opening the folder lists the five demo companies');
@@ -47,7 +47,7 @@ const ALL_PAID = () => { const f = {}; Object.keys(DEFAULT_FEATURE_FLAGS).forEac
   ok(each.every(x => !x.gated.length && !x.locked), 'inside every demo company no module or feature is locked behind Pro: ' + JSON.stringify(each.filter(x => x.gated.length || x.locked).map(x => x.id + ':' + x.gated.slice(0,3))));
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id==='co_skdemo')))); tourStep=-1; modal=null; view='reports'; render(); });
   await page.waitForTimeout(400);
-  ok(await page.evaluate(() => currentCompany.name==='SKm Group of Companies (Indian Model)' && /Indian Model/.test(document.getElementById('app').textContent)), 'the Indian Model opens under its new name');
+  ok(await page.evaluate(() => currentCompany.name==='Demo Trading Co. (Indian Model)' && /Indian Model/.test(document.getElementById('app').textContent)), 'the Indian Model opens under its new name');
   await page.screenshot({ path: OUT + '/t_demo_reports.png' });
   await page.setViewportSize({ width:390, height:844 });
   await page.evaluate(() => { isDemoUser=false; currentUser=null; currentCompany=null; screen='landing'; renderLanding(); rbDemoAsk(); }); await page.waitForTimeout(300);
@@ -95,7 +95,7 @@ const ALL_PAID = () => { const f = {}; Object.keys(DEFAULT_FEATURE_FLAGS).forEac
     return { ro:isReadOnlyMode(), saved:__fsStore.companies.co_skdemo.name };
   });
   ok(!a.ro, 'the Administrator can still edit the demo companies');
-  ok(a.saved==='SKm Group of Companies (Indian Model)', 'the Administrator’s login saves the new India name: ' + a.saved);
+  ok(a.saved==='Demo Trading Co. (Indian Model)', 'the Administrator’s login saves the new India name: ' + a.saved);
   ok(await page.evaluate(() => (/^h69/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD)) || /^h[7-9]/.test(RB_BUILD)), 'build label h69 or later');
   const errs = [...errs1, ...errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e))];
   ok(!errs.length, 'no script errors: ' + errs.slice(0, 3).join(' | '));

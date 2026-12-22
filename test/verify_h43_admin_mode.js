@@ -1,6 +1,6 @@
 // h43 — RB Admin lives inside index.html (/?app=admin): same sign-in, same rules, same functions as the desktop app.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', OUT = '/home/claude/rb/out43';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), OUT = '/home/claude/rb/out43';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const SEED = {

@@ -33,7 +33,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(await page.evaluate(() => { const b = [...document.querySelectorAll('.rb96-langbar [data-rb-lang]')].map(x => x.dataset.rbLang + (x.classList.contains('is-on') ? '*' : '')); return b.join(',')==='en*,ar'; }), 'Side menu offers English | العربية, English on');
   await pick('ar'); s = await scan();
   ok(s.lang==='ar' && s.dir==='rtl' && s.html==='ar' && s.ar > 150, `Choosing العربية: the UAE company in Arabic, right to left (${s.ar} Arabic words)`);
-  ok(/لوحة التحكم/.test(s.t) && /SKm Group of Companies/.test(s.t), 'Screen titles in Arabic; company and party names unchanged');
+  ok(/لوحة التحكم/.test(s.t) && /Demo Trading Co./.test(s.t), 'Screen titles in Arabic; company and party names unchanged');
   const views = await page.evaluate(async () => { const out = {}; for(const v of ['vat','uaecorp','payroll','einv','reports','daybook','ai']){ try{ view = v; render(); await new Promise(r => setTimeout(r, 40)); const t = document.getElementById('app').textContent; out[v] = (t.match(/[؀-ۿ]+/g) || []).length; }catch(e){ out[v] = 'ERR ' + e.message; } } view = 'dashboard'; render(); return out; });
   ok(Object.values(views).every(n => typeof n==='number' && n > 30), `Every module in Arabic: ${JSON.stringify(views)}`);
   ok(await page.evaluate(() => !!document.querySelector('.rb96-langbar [data-rb-lang="ar"].is-on') && !!document.querySelector('.rb96-langbar [data-rb-lang="en"]')), 'Arabic now marked as chosen');

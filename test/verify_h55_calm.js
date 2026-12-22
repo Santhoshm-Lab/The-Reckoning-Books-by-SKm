@@ -1,7 +1,7 @@
 // h55 — calm screen: no page jumps, no fade-ins, no colour fades, no blank screen when opening a company.
 const { open } = require('./harness');
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
-const F = '/home/claude/rb/index.html';
+const F = (process.env.RB_FILE || '/home/claude/rb/index.html');
 async function books(o){
   const h = await open(F, { viewport:{ width:1366, height:860 }, ...(o||{}) });
   await h.page.evaluate(async () => {

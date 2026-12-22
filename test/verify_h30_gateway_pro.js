@@ -1,6 +1,6 @@
 // h30 — Gateway "Get Pro" banner + top-bar pill; Administrator pop-up and badge for new payment requests.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h29.html', OUT = '/home/claude/rb/out30';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h29.html', OUT = '/home/claude/rb/out30';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const SEED = {

@@ -4,7 +4,7 @@ const OUT = '/home/claude/rb/out63'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   // ---- 1. the visitor's side (landing page)
-  let { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  let { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
   await page.evaluate(() => { fbAuth.signInAnonymously = async () => ({ user:{ uid:'anon_1' } }); try{ localStorage.removeItem('rb_demo_visitor'); }catch(e){} screen='landing'; renderLanding(); });
   await page.waitForTimeout(400);
   await page.evaluate(() => document.getElementById('landingHeroTryDemoBtn').click()); await page.waitForTimeout(250);
@@ -21,8 +21,8 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.waitForTimeout(600);
   const v = await page.evaluate(() => { const a = Object.values(__fsStore.auditLog || {}).find(x => x.action==='demo_login') || {}; const u = (__fsStore.users || {}).anon_1 || {};
     return { co:currentCompany && currentCompany.name, ro:isReadOnlyMode(), demo:isDemoUser, detail:a.detail, target:a.targetName, uName:u.name, uEmail:u.email, role:u.role, closed:!document.getElementById('rbDemoAsk'), saved:localStorage.getItem('rb_demo_visitor') }; });
-  ok(v.closed && v.demo && v.co==='SKm Group of Companies (UAE Model)' && v.ro, 'after “Open demo company” the chosen UAE demo opens, view-only: ' + v.co);
-  ok(v.detail==='Try Demo — Priya Sharma <priya@acmetraders.in> opened SKm Group of Companies (UAE Model)' && v.target==='Priya Sharma', 'the visit is written to the audit log with name, email and company: ' + v.detail);
+  ok(v.closed && v.demo && v.co==='Demo Trading Co. (UAE Model)' && v.ro, 'after “Open demo company” the chosen UAE demo opens, view-only: ' + v.co);
+  ok(v.detail==='Try Demo — Priya Sharma <priya@acmetraders.in> opened Demo Trading Co. (UAE Model)' && v.target==='Priya Sharma', 'the visit is written to the audit log with name, email and company: ' + v.detail);
   ok(v.uName==='Priya Sharma' && v.uEmail==='priya@acmetraders.in' && v.role==='user', 'the demo profile carries the visitor’s name and email (still a plain view-only user)');
   await page.screenshot({ path: OUT + '/t_after_open.png' });
   // second visit, India demo, details remembered on this device; Escape closes the window
@@ -35,7 +35,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.evaluate(() => document.getElementById('landingFooterTryDemoBtn').click()); await page.waitForTimeout(200);
   await page.evaluate(() => { document.querySelector('input[name="rbdCo"][value="india"]').checked = true; document.getElementById('rbdGo').click(); });
   await page.waitForFunction(() => !document.getElementById('rbDemoAsk'), null, { timeout:20000 }).catch(() => {}); await page.waitForTimeout(500);
-  ok(await page.evaluate(() => currentCompany && currentCompany.name==='SKm Group of Companies (Indian Model)' && Object.values(__fsStore.auditLog).filter(x => x.action==='demo_login').length===2), 'choosing India opens SKm Group of Companies; the second visit is logged too');
+  ok(await page.evaluate(() => currentCompany && currentCompany.name==='Demo Trading Co. (Indian Model)' && Object.values(__fsStore.auditLog).filter(x => x.action==='demo_login').length===2), 'choosing India opens Demo Trading Co.; the second visit is logged too');
   // phone
   await page.setViewportSize({ width:390, height:844 });
   await page.evaluate(() => { isDemoUser = false; currentCompany = null; screen='landing'; renderLanding(); rbDemoAsk(); }); await page.waitForTimeout(300);
@@ -44,12 +44,12 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   // ?demo=uae link
   const errs1 = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   await browser.close();
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 }, query:'?demo=uae', waitFor:() => typeof rbDemoAsk==='function' && !!document.getElementById('rbDemoAsk') }));
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 }, query:'?demo=uae', waitFor:() => typeof rbDemoAsk==='function' && !!document.getElementById('rbDemoAsk') }));
   ok(await page.evaluate(() => !!document.getElementById('rbDemoAsk') && document.querySelector('input[name="rbdCo"]:checked').value==='uae' && !isDemoUser), 'the ?demo=uae link also asks for name and email first, with the UAE demo selected');
   await browser.close();
 
   // ---- 2. the Administrator's side (RB Admin)
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin' }));
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin' }));
   await page.evaluate(async () => {
     const now = Date.now(), iso = h => new Date(now - h*3600000).toISOString();
     __fsStore.auditLog = {

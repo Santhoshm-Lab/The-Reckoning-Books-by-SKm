@@ -4,7 +4,7 @@ const OUT = '/home/claude/rb/out65'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 : typeof v==='string' ? Buffer.byteLength(v) + 1 : Array.isArray(v) ? v.reduce((s, x) => s + fsz(x), 0) : typeof v==='object' ? Object.entries(v).reduce((s, [k, x]) => x===undefined ? s : s + Buffer.byteLength(k) + 1 + fsz(x), 0) : 0;
 (async () => {
-  const { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
   await page.clock.setFixedTime(new Date('2026-12-18T10:00:00Z')); // the demo books pay November's VAT from the 20th, so keep the date before it
   page.on('dialog', d => d.accept().catch(()=>{}));
   await page.evaluate(async () => {
@@ -13,7 +13,7 @@ const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 
     window.__prints = []; printHTMLDocument = h => { window.__prints.push(h); }; window.__dl = []; uaeDownload = (n, t) => { window.__dl.push({ n, t }); };
     await loadFeatureFlags(); await loadCompanies(); });
   const docs = await page.evaluate(() => ({ ids:companies.map(c => c.id), ke:__fsStore.companies.co_kedemo, bw:__fsStore.companies.co_bwdemo }));
-  for(const [k, d, name] of [['ke', docs.ke, 'SKm Group of Companies (Kenya Model)'], ['bw', docs.bw, 'SKm Group of Companies (Botswana Model)']]){
+  for(const [k, d, name] of [['ke', docs.ke, 'Demo Trading Co. (Kenya Model)'], ['bw', docs.bw, 'Demo Trading Co. (Botswana Model)']]){
     ok(d && d.name===name && d.ownerId===null && docs.ids.includes(d.id), `${name} is created and shown to every user`);
     ok(fsz(d) < 850000, `${name} fits a Firestore document: ~${fsz(d)} bytes`);
   }

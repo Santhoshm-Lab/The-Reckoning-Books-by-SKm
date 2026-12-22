@@ -27,7 +27,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     const a = u95CasList().find(x => x.id==='cas_t'), s = u95CasSchedule(a), r = s.rows.find(x => x.use != null), due = uaeVatPeriods(12).map(p => u95CasDueFor(p).length).reduce((x, y) => x + y, 0);
     U.cas = U.cas.filter(x => x.id!=='cas_t'); return { N:s.N, n:s.rows.length, per:s.per, use:r && r.use, adj:r && r.adj, chk: r && Math.abs(r.adj - 30000 * (r.use - 100) / 100) < 0.02, due }; });
   ok(cas.N===10 && cas.n===9 && cas.per===30000 && cas.chk && cas.adj < 0 && cas.due > 0, `Capital Assets Scheme: AED 6m building, 10 intervals, AED 30,000 per interval; use ${cas.use}% → adjustment ${cas.adj}`);
-  const grp = await page.evaluate(() => { const U = u95T(), c1 = ledgerOf('ae_c1'); U.grp = { on:true, trn:'100999888700003', rep:'SKm Holdings', members:[{ name:c1.name, trn:c1.gstin }] };
+  const grp = await page.evaluate(() => { const U = u95T(), c1 = ledgerOf('ae_c1'); U.grp = { on:true, trn:'100999888700003', rep:'Demo Holdings', members:[{ name:c1.name, trn:c1.gstin }] };
     const v = state.vouchers.filter(x => x.type==='Sales' && x.date >= '2026-07-01' && (x.entries || []).some(e => e.ledgerId==='ae_c1')).pop(), r = uaeVatRow(v), per = uaeVatPeriodFor(v.date), k = uaeVatChecks(uaeVat201(per)).map(c => c.key), hx = einvRow(v, einvHub(), einvRegime(einvHub()));
     U.grp = { members:[] }; return { grp:!!r.grp, k:k.includes('grp'), need:hx && hx.need, hg:hx && hx.grp }; });
   ok(grp.grp && grp.k && grp.hg && !grp.need, 'VAT group: VAT charged to a group member is flagged; group supplies left out of e-invoicing until 2028');

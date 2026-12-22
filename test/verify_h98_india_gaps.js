@@ -127,7 +127,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(mca.inCal && mca.status==='overdue' && /2× the normal fee/.test(mca.fee), `PAS-3 (15 days) in the ROC calendar: overdue, ${mca.fee}`);
   ok(mca.D.mbpLate && mca.D.dir8Miss, 'MBP-1 received after the first board meeting and missing DIR-8 flagged');
   ok(mca.sft===1, 'SFT: cash receipt of ₹2.5 lakh for a sale is reportable');
-  ok(/SKm Group of Companies/.test(mca.res) && /Sec 134/.test(mca.res), 'Draft board resolution filled with the company name');
+  ok(/Demo Trading Co./.test(mca.res) && /Sec 134/.test(mca.res), 'Draft board resolution filled with the company name');
   ok(mca.se==='expired', 'Shops & Establishment registration past its validity flagged');
   // ---------- screens ----------
   const ui = await page.evaluate(async () => { const out = []; view = 'gst'; for(const t of I98_GTABS.map(x => x[0])){ i98Ui.gtab = t; render(); await new Promise(r => setTimeout(r, 10)); const b = document.getElementById('i98GstBody'); if(!b || /Could not draw/.test(b.textContent)) out.push('gst:' + t); }
