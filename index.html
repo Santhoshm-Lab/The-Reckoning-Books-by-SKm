@@ -16566,7 +16566,12 @@ async function restoreHistorySnapshot(snap){
         renderGateway();
         return;
       }
-      currentCompany = c; showCompanyOpeningSkeleton(c.name); await loadState();
+      const seq = ++companyOpenSeq; let books;
+      showCompanyOpeningSkeleton(c.name);
+      try{ books = await readCompanyBooks(c.id); }
+      catch(e){ if(seq===companyOpenSeq) companyOpenFailed(c, e, () => enterCompanyApp(c)); return; }
+      if(seq!==companyOpenSeq) return;
+      currentCompany = c; await loadState(books);
       activeFY = null; // don't carry an FY filter over from whatever company was open before
     }
     screen = 'app';
@@ -17600,7 +17605,7 @@ async function demoLogin(){
     await logAudit('demo_login', rbDemoAuditDetail(), cred.user.uid, vName);
     const demoCo = rbDemoPick(); // h69: any of the five demo companies
     if(!demoCo){ toast('Could not load the demo company — please try again in a moment.'); screen='landing'; renderLanding(); return; }
-    await enterCompanyApp(demoCo);
+    if(!(await enterCompanyApp(demoCo))) return;
     toast(`Welcome ${vName.split(' ')[0]} — you are viewing the ${demoCo.name} demo (read-only). All demo companies are in the “Demo for Learning” folder. Sign up for your own free account to enter real data.`, { duration:6500 });
   }catch(err){
     toast('Could not start the demo — please try again in a moment.');
@@ -17664,9 +17669,8 @@ async function refreshCurrentSession(btnId){
     }
     await loadFeatureFlags();
     if(currentCompany){
-      const cdoc = await db.collection('companies').doc(currentCompany.id).get();
-      if(cdoc.exists) currentCompany = cdoc.data();
-      await loadState();
+      const cid = currentCompany.id, books = await readCompanyBooks(cid); // if this fails, the books on screen stay
+      if(currentCompany && currentCompany.id===cid){ currentCompany = { ...books }; await loadState(books); }
     }
     if(screen==='gateway') await loadCompanies();
     if(modal==='adminPanel') await loadAdminPanelData();
@@ -17692,17 +17696,22 @@ async function refreshCurrentSession(btnId){
   }
 }
 // `saved` (optional): the company record when the caller already has it (restore), so it isn't read again.
+// Throws when the books can't be read, before anything in memory is touched. It must never fall back to blank
+// books: the next save would write them over the real ones.
+async function readCompanyBooks(cid){
+  const doc = await db.collection('companies').doc(cid).get();
+  if(!doc.exists) throw Object.assign(new Error('Company not found: ' + cid), { companyMissing:true });
+  return doc.data();
+}
 async function loadState(saved){
-  const cid = currentCompany.id;
+  const cid = currentCompany.id, data = saved || await readCompanyBooks(cid);
   archivedFYCache = {}; // kept by year only, so never carry it over to another company
   reconFilter='all'; reconQuery=''; reconLimit=RECON_PAGE;
   fcFlowFilter='all'; fcBucketFilter=0; eclQuery=''; eclFilter='all'; eclLimit=ECL_PAGE; auditTrailFilter='all'; auditTrailQuery=''; auditTrailFrom=''; auditTrailTo=''; moduleTourIdx=0; spendSubTab='claims'; spendFilter='all'; spendForm=null; gst2b=null; gst2bFilter='all'; gstFilingPeriodKey=null; gstFilingFreqLocal=null; gstFilingSettingsDraft=null; groupUserFilter='all'; groupUserLimit=GROUP_PAGE; groupCompanySearch=''; groupCompanyFilter='all'; groupCompanyLimit=GROUP_PAGE; groupAuditLimit=50;
   ordersFilter='all'; ordersLimit=ORDERS_PAGE; assetFilter='all'; assetQuery=''; calAgendaQuery=''; calAgendaSeverity='all';
   reconcileLedgerId = null; // reset so the Reconcile tab re-picks a bank ledger belonging to this company
   reconcileDraft = { date: new Date().toISOString().slice(0,10), balance: '' }; reconStmtResult = null; abStatus = ''; isPeriod = 'fy'; isCompare = 'ly'; isCC = 'all'; isMonth = null; isDrill = null; isPresentIdx = null; isCache = null; isCustom = null; isHead = null; isAsk = null; isDrill = null; isMemoStore = { key:null, map:new Map() };
-  try{
-    const doc = saved ? null : await db.collection('companies').doc(cid).get();
-    const data = saved || (doc.exists ? doc.data() : {});
+  {
     state.ledgers = Array.isArray(data.ledgers) && data.ledgers.length ? data.ledgers : rbDefaultLedgersForCompany();
     state.vouchers = Array.isArray(data.vouchers) ? data.vouchers : [];
     state.items = Array.isArray(data.items) ? data.items : [];
@@ -17756,53 +17765,6 @@ async function loadState(saved){
     state.docVaultCheck = data.docVaultCheck || null;
     state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
     state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : [];
-  }catch(e){
-    console.error(e);
-    state.ledgers = DEFAULT_LEDGERS.slice();
-    state.vouchers = [];
-    state.items = [];
-    state.stockAdjustments = [];
-    state.warehouses = DEFAULT_WAREHOUSES.slice();
-    state.stockTransfers = [];
-    state.cycleCounts = [];
-    state.landedCostAllocations = [];
-    state.customerPriceOverrides = [];
-    state.bankClears = [];
-    state.reconciliations = [];
-    state.recurringTemplates = [];
-    state.fixedAssets = [];
-    state.costCenters = [];
-    state.costCategories = [];
-    state.costCenterClasses = [];
-    state.currencies = DEFAULT_CURRENCIES.slice();
-    state.budgets = [];
-    state.bankRules = [];
-    state.scenarios = [];
-    state.employees = [];
-    state.salaryVouchers = [];
-    state.employeeLoans = [];
-    state.fnfSettlements = [];
-    state.quotations = [];
-    state.salesOrders = [];
-    state.purchaseOrders = [];
-    state.deliveryChallans = [];
-    state.taxDeductions = [];
-    state.spendControl = { claims:[], requisitions:[], pettyCash:{ ledgerId:'', imprest:0 } };
-    state.secretarial = rocBlank();
-    state.gstCompliance = gstccNorm(null);
-    state.einvoiceRegister = {};
-    state.einvHub = {};
-    state.usTax = {}; state.usCorp = {};
-    state.gbTax = {}; state.gbCorp = {}; state.inTax = {};
-    state.pendingVouchers = [];
-    state.vEntry = {}; state.modx = {};
-    state.docVaultSalt = null;
-    state.docVaultVerifier = null;
-    state.docVaultIter = null;
-    state.docVaultCheck = null;
-    state.automationLog = [];
-    state.voucherAuditLog = [];
-    toast('Could not load company data');
   }
   // Safety net: if this is the shared demo company but its sample vouchers are missing (e.g. an
   // older/partial seed from a previous version), reseed the full demo dataset on the spot —
@@ -17865,7 +17827,33 @@ function showCompanyOpeningSkeleton(companyName){
   const app = document.getElementById('app');
   if(app) app.innerHTML = companyOpeningSkeletonHTML(companyName);
 }
+// Resolves to true once the company is open. When its books can't be read it stays on the screen it was on, offers
+// "Try again" and resolves to false -- a caller that goes on to use the books must check.
+let companyOpenSeq = 0;
+function companyOpenFailed(company, e, retry){
+  console.warn('Could not open the company', e);
+  if(screen==='app' && currentCompany) render(); else { screen = 'gateway'; renderGateway(); }
+  document.getElementById('coOpenFailBg')?.remove();
+  const gone = !!(e && e.companyMissing), box = document.createElement('div');
+  box.id = 'coOpenFailBg'; box.className = 'modal-overlay'; box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-labelledby', 'coOpenFailTitle');
+  box.innerHTML = `<div class="modal-card" style="width:440px;"><div class="panel-head"><h2 id="coOpenFailTitle">Could not open ${escapeHtml(company.name||'the company')}</h2></div>
+    <div class="panel-body"><p style="margin:0 0 16px;line-height:1.6;">${gone ? 'This company could not be found. It may have been deleted.' : 'Its books could not be loaded, so it was not opened. Nothing in it has changed. Check your internet connection and try again.'}</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">${gone ? '' : '<button class="btn" id="coOpenRetryBtn" type="button">Try again</button>'}<button class="btn secondary" id="coOpenCloseBtn" type="button">Close</button></div></div></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#coOpenCloseBtn').addEventListener('click', () => box.remove());
+  box.querySelector('#coOpenRetryBtn')?.addEventListener('click', () => { box.remove(); retry(); });
+  box.addEventListener('keydown', ev => { if(ev.key==='Escape'){ ev.stopPropagation(); box.remove(); } });
+  box.querySelector('button').focus();
+}
 async function enterCompanyApp(company, opts={}){
+  // Read the books first and switch only when they are here: until then the company that was open stays the open one.
+  const seq = ++companyOpenSeq, retry = opts.retry || (() => enterCompanyApp(company, opts));
+  document.getElementById('coOpenFailBg')?.remove();
+  showCompanyOpeningSkeleton(company.name);
+  let books;
+  try{ books = await readCompanyBooks(company.id); }
+  catch(e){ if(seq===companyOpenSeq) companyOpenFailed(company, e, retry); return false; }
+  if(seq!==companyOpenSeq) return false; // another company was opened meanwhile
   currentCompany = company;
   // Round 7 -- a fresh company gets a fresh save-status indicator; don't carry a stale "Saving…"/
   // "Save failed" over from whatever company (or none) was open before.
@@ -17873,8 +17861,8 @@ async function enterCompanyApp(company, opts={}){
   syncPendingCount = 0;
   if(opts.adminViewOnly) adminViewOnlyCompanyId = company.id;
   else recordCompanyOpened(company.id); // Gateway's "recently opened" ordering -- a read-only admin peek doesn't count as genuine usage
-  showCompanyOpeningSkeleton(company.name);
-  await loadState();
+  try{ await loadState(books); }
+  catch(e){ currentCompany = null; adminViewOnlyCompanyId = null; screen = 'gateway'; companyOpenFailed(company, e, retry); return false; }
   // Opt-in auto-posting: catches up anything due since this company was last opened, for templates
   // the owner has individually marked Auto AND the company has enabled (see recurringModal() /
   // runAutoPostDueTemplates()). A silent no-op unless both are on, so this is a no-op for the vast
@@ -17906,6 +17894,7 @@ async function enterCompanyApp(company, opts={}){
   if(!modal && shouldOfferTour()) tourStep = 0;
   render();
   pushHistory();
+  return true;
 }
 // Re-renders whichever screen is actually showing. Approvals/Manage Access/Team Access can now be
 // opened two ways: from inside a company (screen==='app', via render()) or from a Support user's
@@ -17927,8 +17916,11 @@ function renderCurrentScreen(){
 // voucher's entries) and state.pendingVouchers, so loadState() runs unconditionally -- cheap, and
 // Access/Team Access read straight off the company object so the extra load does them no harm either.
 async function openAdminCompanyModal(company, modalType){
+  let books;
+  try{ books = await readCompanyBooks(company.id); }
+  catch(e){ console.warn('Could not open the company', e); toast(`Could not load ${company.name||'the company'} — check your connection and try again.`, { type:'error' }); return; }
   currentCompany = company;
-  await loadState();
+  await loadState(books);
   groupAdminCompanyModalType = modalType;
 }
 function ensureCoreLedgers(){
@@ -25556,7 +25548,7 @@ async function dxApproveFromChat(msgId, action){
   const c = companies.find(x=>x.id===m.card.companyId);
   if(!c || !canAccessCompany(c)){ toast("You don't have access to that company's books."); return; }
   if(!canApproveVouchers()){ toast('Only an Administrator or Support account can approve vouchers'); return; }
-  if(screen!=='app' || !currentCompany || currentCompany.id!==c.id){ await enterCompanyApp(c); diOpen = true; }
+  if(screen!=='app' || !currentCompany || currentCompany.id!==c.id){ if(!(await enterCompanyApp(c))) return; diOpen = true; }
   const pvId = m.card.refId;
   if(!state.pendingVouchers.some(p=>p.id===pvId)){ toast('This voucher is no longer waiting — it was already handled in Approvals.'); diRerender(); return; }
   if(action==='approve') await approvePendingVoucher(pvId); else await rejectPendingVoucher(pvId);
@@ -34707,7 +34699,7 @@ function dxMentionsIn(text, threadId){
 async function dxOpenCard(info){
   const c = companies.find(x=>x.id===info.c);
   if(!c || !canAccessCompany(c)){ toast("You don't have access to that company's books."); return; }
-  if(screen!=='app' || !currentCompany || currentCompany.id!==c.id){ await enterCompanyApp(c); }
+  if(screen!=='app' || !currentCompany || currentCompany.id!==c.id){ if(!(await enterCompanyApp(c))) return; }
   if(!dxExpanded) diOpen = false;
   if(info.k==='voucher'){
     if(state.vouchers.some(v=>v.id===info.r)){ if(openVoucherForEditing(info.r)){ modal = null; render(); } }
@@ -43192,7 +43184,7 @@ function renderGateway(){
         const c = groupCompanies.find(x=>x.id===cid);
         if(!c) return;
         await logAudit('company_opened', `Opened "${c.name}" to edit its settings`, cid, c.name);
-        await enterCompanyApp(c);
+        if(!(await enterCompanyApp(c))) return;
         editCoDraft = {
           name: currentCompany.name, mailingName: currentCompany.mailingName||'',
           address: currentCompany.address||'', state: currentCompany.state||'', pincode: currentCompany.pincode||'',
@@ -72284,7 +72276,7 @@ async function adminViewAs(uid, cid){
   rbViewingAs = { uid, name: u.name || u.username };
   try{ if(typeof rbaFull!=='undefined' && RBA_MODE){ rbaSheet = null; rbaFull = true; } }catch(e){}
   modal = null;
-  await enterCompanyApp(JSON.parse(JSON.stringify(c)), { adminViewOnly:true });
+  if(!(await enterCompanyApp(JSON.parse(JSON.stringify(c)), { adminViewOnly:true, retry:() => adminViewAs(uid, cid) }))) rbViewingAs = null;
 }
 let rbViewingAs = null;
 let rbViewAsPick = null;   // { uid } — the company list window
