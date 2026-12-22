@@ -32,6 +32,7 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   ok(L.voiceTab && L.askTab && L.tabs === 12, 'module explorer has Voice Assistant and Ask Your Books & Analyst tabs (12 in all)');
   ok(L.faq.some(q => /really talk to it/.test(q)) && L.faq.some(q => /save a wrong entry/.test(q)) && L.faq.some(q => /AI company/.test(q)), 'FAQ answers the three voice/AI questions');
   ok(!/admin panel|Full Administrator/i.test(L.page), 'no admin-panel wording on the public page');
+  ok(!/skm/i.test(L.page) && await page.evaluate(() => document.title === 'The Reckoning Books'), 'the page and the browser tab say “The Reckoning Books” only');
   ok(!/Use the app in 11 languages/.test(L.page) && /12 languages/.test(L.page), 'language claims match the app (3 UI languages; Ask Your Books in 12)');
   ok(/voice assistant/i.test(L.desc) && /og-image\.png$/.test(L.og) && L.ld === 'SoftwareApplication', 'meta description, og:image and JSON-LD are set');
   ok(await page.evaluate(() => { const n = document.querySelector('.landing-stat .n[data-count]') && [...document.querySelectorAll('.landing-stat')].find(s => /AI Features/.test(s.textContent)); return n && +n.querySelector('.n').dataset.count === landingAiCount() && landingAiCount() >= 40; }), 'AI features stat counts the new voice and Ask categories');
