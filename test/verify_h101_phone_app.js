@@ -16,7 +16,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   const swPath = path.join(DIR, 'service-worker.js');
   if (fs.existsSync(swPath)) {
     const sw = fs.readFileSync(swPath, 'utf8');
-    ok(/rb-shell-v5/.test(sw) && /rb-sw-updated/.test(sw) && /no-cache/.test(sw), 'Service worker v5: opens from the saved copy and checks for a new version in the background');
+    ok(/rb-shell-v6/.test(sw) && /rb-sw-updated/.test(sw) && /no-cache/.test(sw), 'Service worker v6: checks for a new version and tells the page');
   } else console.log('  (service-worker.js not next to the page — skipped)');
   for (const f of ['privacy.html', 'terms.html', 'refund.html']) {
     const p = path.join(DIR, f);
