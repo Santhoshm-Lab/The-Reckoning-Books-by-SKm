@@ -1,6 +1,6 @@
 // h39 — (1) Pro ending / plan set to Free → back to a normal user; (2) users no longer choose the plan when sending a Payment ID.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h38.html', OUT = '/home/claude/rb/out39';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h38.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out39';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

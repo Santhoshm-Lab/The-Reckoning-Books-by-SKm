@@ -1,7 +1,7 @@
 // h49 — Tally/Excel import · Audit Log complete · "Administrator" on chats · UPI Pay now + WhatsApp invoices & reminders ·
 //       App Check · Firestore rules fixes · Play launch needs · Tamil & Hindi.
 const { open } = require('./harness'); const fs = require('fs'); const path = require('path');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h48.html', OUT = '/home/claude/rb/out49', FX = path.join(__dirname, 'fixtures49');
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h48.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out49', FX = path.join(__dirname, 'fixtures49');
 const V = path.join(__dirname, 'vendor');
 const REAL = [[/xlsx\/0\.18\.5\/xlsx\.full\.min\.js/, V+'/xlsx.full.min.js'], [/jspdf\/2\.5\.1\/jspdf\.umd\.min\.js/, V+'/jspdf.umd.min.js'], [/html2canvas\/1\.4\.1\/html2canvas\.min\.js/, V+'/html2canvas.min.js']];
 fs.mkdirSync(OUT, { recursive: true });
@@ -314,7 +314,7 @@ const shot = (page, n) => page.screenshot({ path: `${OUT}/${n}.png` });
   }
   // =================== 6. App Check, rules, Play checks (file content) ===================
   section('app check + rules');
-  const html = fs.readFileSync(AFTER, 'utf8');
+  const html = require('./harness').sourceOf(AFTER);
   ok(/firebase-app-check-compat\.js/.test(html) && /const RB_APPCHECK_SITE_KEY = '(6L[\w-]{30,})?';/.test(html), 'App Check is built in (key empty = off; h57 adds the Fraud Defense site key)');
   ok((html.match(/rbAppCheckFor\(secondaryApp\)/g) || []).length === 3, 'App Check also covers the 3 account-creation helpers');
   ok(/script-src[^;]*https:\/\/www\.google\.com/.test(html) && /frame-src[^;]*https:\/\/www\.google\.com/.test(html), 'Content Security Policy allows reCAPTCHA for App Check');

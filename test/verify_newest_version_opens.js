@@ -29,7 +29,7 @@ async function site(port) {
     (async () => { const S = await site(base); let r = await S.visit(); ok(r.h === 'old' && r.ms < 1500, `No release: opens the saved copy quickly (${r.ms} ms)`); await r.p.close();
       S.st.v = 'new'; r = await S.visit(); ok(r.h === 'new' && r.end, 'After a release: the very first opening shows the new version, complete'); await sleep(300); ok(await r.p.evaluate(() => msgs) === 0, '…and it is not told to reload'); 
       S.st.v = 'newer'; const r2 = await S.visit(); ok(r2.h === 'newer', 'Next release: shown at once again'); await sleep(300); ok(await r.p.evaluate(() => msgs) === 1, 'A tab still open on the older version is told to offer Reload'); await r2.p.close();
-      S.st.down = true; r = await S.visit(); ok(r.h === 'newer' && r.end, 'Offline: the saved copy opens'); S.st.down = false;
+      S.st.down = true; r = await S.visit(); ok(r.h === 'newer' && r.end, 'Offline: the saved copy opens'); { const q = await r.p.context().newPage(); const shown = await q.goto(`http://localhost:${base}/i/${'A'.repeat(40)}`).then(() => q.textContent('body'), () => 'browser message'); ok(!/newer/.test(shown), 'Offline: an online invoice link never shows the app instead'); await q.close(); } S.st.down = false;
       S.st.v = 'x'; S.st.status = 503; r = await S.visit(); ok(r.h === 'newer', 'Server error page: never shown or saved, the saved copy opens'); S.st.status = 200;
       S.st.v = 'half'; S.st.breakOff = true; r = await S.visit(); ok(r.h === 'newer' && r.end, 'Download breaks off half-way: the complete saved copy opens'); S.st.breakOff = false;
       r = await S.visit(); ok(r.h === 'half' && r.end, '…and the next opening gets the new version'); await S.close(); })(),

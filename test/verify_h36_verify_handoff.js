@@ -1,6 +1,6 @@
 // h36 — clicking the email link finishes sign-up in the ORIGINAL tab; the link's tab just says "verified".
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h35.html', OUT = '/home/claude/rb/out36';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h35.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out36';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

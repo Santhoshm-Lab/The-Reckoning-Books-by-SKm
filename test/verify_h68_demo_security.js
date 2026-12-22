@@ -1,6 +1,6 @@
 // h68 — Try Demo safety: strict name/email checks, bot trap, per-device limits, view-only demo sessions, RB Admin flags, no script injection.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out68'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out68'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const XSS = '<img src=x onerror="window.__xss=1">';

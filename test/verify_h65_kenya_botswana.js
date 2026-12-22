@@ -1,6 +1,6 @@
 // h65 — Kenya and Botswana packs (Tax & Returns, Company Compliance, payroll, demo companies) + UAE upgrades.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out65'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out65'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 : typeof v==='string' ? Buffer.byteLength(v) + 1 : Array.isArray(v) ? v.reduce((s, x) => s + fsz(x), 0) : typeof v==='object' ? Object.entries(v).reduce((s, [k, x]) => x===undefined ? s : s + Buffer.byteLength(k) + 1 + fsz(x), 0) : 0;
 (async () => {

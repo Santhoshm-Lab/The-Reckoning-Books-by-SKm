@@ -2,7 +2,7 @@
 // unclaimed, MACRS conventions & recapture; pay runs, paid-leave programs, local taxes, garnishments, PTO, ACA, NACHA / EFW2 / IRIS;
 // ASC 606 / 842 / 718 / 326 / 830 and consolidation.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out76'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out76'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {

@@ -1,6 +1,6 @@
 // h75 — United States pack: US Tax Center, Company Compliance & SEC, payroll, US GAAP statements, USA Model demo.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out75'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out75'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));

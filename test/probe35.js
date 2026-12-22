@@ -8,6 +8,6 @@ const { open } = require('./harness');
   await page.waitForTimeout(1500);
   const r = await page.evaluate(() => ({ screen, authMode, pv: !!pendingVerifyUser, step: document.querySelector('.step-label')?.textContent, pw: !!document.getElementById('authPassword'), err: verifyLinkError }));
   console.log(JSON.stringify(r), errors);
-  await page.screenshot({ path:'/home/claude/rb/probe35.png' });
+  await page.screenshot({ path:(process.env.RB_OUT || '/home/claude/rb') + '/probe35.png' });
   await browser.close();
 })();

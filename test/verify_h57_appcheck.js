@@ -1,7 +1,7 @@
 // h57 — App Check on with a Fraud Defense (reCAPTCHA Enterprise) site key.
 const { open } = require('./harness'); const fs = require('fs');
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
-const html = fs.readFileSync((process.env.RB_FILE || '/home/claude/rb/index.html'), 'utf8');
+const html = require('./harness').sourceOf(process.env.RB_FILE || '/home/claude/rb/index.html');
 ok(/const RB_APPCHECK_SITE_KEY = '6Lfr4kAuAAAAAJxlaE8xhEDPBPvjJsD1ZZM7Dr_j';/.test(html), 'the site key is set');
 ok(/new P\(RB_APPCHECK_SITE_KEY\)/.test(html) && /ReCaptchaEnterpriseProvider/.test(html), 'uses the Fraud Defense (Enterprise) provider, not the retired v3 one');
 ok(/script-src[^;]*https:\/\/www\.google\.com/.test(html) && /script-src[^;]*https:\/\/www\.gstatic\.com/.test(html) && /frame-src[^;]*https:\/\/www\.google\.com/.test(html), 'the security policy allows the Fraud Defense script and frame');

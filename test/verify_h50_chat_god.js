@@ -1,6 +1,6 @@
 // h50 — chat next level (Data Interchange + RB Admin) · Administrator god control · RB Admin next level.
 const { open } = require('./harness'); const fs = require('fs'); const path = require('path');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h49.html', OUT = '/home/claude/rb/out50';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h49.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out50';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped
@@ -250,7 +250,7 @@ const lastMine = (page) => page.evaluate(() => { const b = [...document.querySel
   }
   // rules
   section('rules');
-  const rules = fs.readFileSync(AFTER, 'utf8').match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
+  const rules = require('./harness').sourceOf(AFTER).match(/const RECOMMENDED_FIRESTORE_RULES = `([\s\S]*?)`;/)[1];
   ok(/'diLastSeen','lastActiveAt'\]/.test(rules), 'rules: people may record their own “last active”');
   ok(/settings\/platform\) && get\(\/databases\/\$\(database\)\/documents\/settings\/platform\)\.data\.get\('signupsOff', false\) == true/.test(rules), 'rules: “Pause new sign-ups” is enforced by the database');
   ok((rules.match(/get\('frozen', false\) != true/g) || []).length >= 3, 'rules: frozen companies are read-only for everyone but the Administrator (books, attachments, archives, storage pieces)');

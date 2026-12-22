@@ -1,7 +1,7 @@
 // h103 — the Administrator can start a Data Interchange chat with ANY user (new or old, never chatted),
 // on the desktop app and in RB Admin; the user sees it, gets the unread dot, and can reply.
 const { open } = require('./harness'); const fs = require('fs');
-const FILE = process.env.RB_FILE || '/home/claude/rb/index.html', OUT = '/home/claude/rb/out103';
+const FILE = process.env.RB_FILE || '/home/claude/rb/index.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out103';
 fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));

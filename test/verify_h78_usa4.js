@@ -2,7 +2,7 @@
 // CA overtime, NRAs / totalization / shadow payroll, payroll admin; ASC 606 / 340-40, 842 modifications / lessor / SLB, 718 conditions / ESPP,
 // 715 / 470 / 810 / 330 / 740-270, direct cash flows, equity roll-forward and the 10-K / 10-Q pack.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out78'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out78'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {

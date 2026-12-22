@@ -1,6 +1,6 @@
 // h29 — Pro subscriptions without Cloud Functions: Razorpay Payment Page + Payment ID + Administrator approval.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.before.html', OUT = '/home/claude/rb/out';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.before.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

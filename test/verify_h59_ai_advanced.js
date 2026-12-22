@@ -1,6 +1,6 @@
 // h59 — AI bank reconciliation, GST & tax copilot, AI financial analyst, year-end close & audit.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out59'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out59'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 async function books(o){
   const h = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 }, ...(o||{}) });

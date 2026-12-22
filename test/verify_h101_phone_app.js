@@ -9,14 +9,14 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
 const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
-  const html = fs.readFileSync(FILE, 'utf8');
+  const html = require('./harness').sourceOf(FILE);
   // 1. loading screen + service worker
   ok(/class="loading rb-boot"/.test(html) && /id="rbBootRetry"/.test(html) && /Opening the books…/.test(html), 'Loading screen with progress bar and Try again button is in the page');
   ok(/const RB_I18N_DATA = JSON\.parse\(/.test(html), 'Translation table is parsed as JSON (faster start)');
   const swPath = path.join(DIR, 'service-worker.js');
   if (fs.existsSync(swPath)) {
     const sw = fs.readFileSync(swPath, 'utf8');
-    ok(/rb-shell-v6/.test(sw) && /rb-sw-updated/.test(sw) && /no-cache/.test(sw), 'Service worker v6: checks for a new version and tells the page');
+    ok(/rb-shell-v([7-9]|\d\d)/.test(sw) && /rb-sw-updated/.test(sw) && /no-cache/.test(sw), 'Service worker: checks for a new version and tells the page');
   } else console.log('  (service-worker.js not next to the page — skipped)');
   for (const f of ['privacy.html', 'terms.html', 'refund.html']) {
     const p = path.join(DIR, f);

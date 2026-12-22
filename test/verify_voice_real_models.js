@@ -11,7 +11,7 @@ const want = process.argv.slice(2).length ? process.argv.slice(2) : ['piper', 'k
 let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? '  ✓ ' : '  ✗ ') + m); };
 
 (async () => {
-  const srv = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(fs.readFileSync(FILE)); }).listen(0);
+  const srv = http.createServer((q, r) => { const m = /^\/(app\.[0-9a-f]+\.js)$/.exec(q.url), f = m && path.join(path.dirname(FILE), m[1]); r.writeHead(200, { 'content-type': m ? 'text/javascript' : 'text/html' }); r.end(fs.readFileSync(m && fs.existsSync(f) ? f : FILE)); }).listen(0);
   const port = srv.address().port;
   const browser = await chromium.launch(process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: 'localhost' } } : {});
   const ctx = await browser.newContext({ timezoneId: 'Asia/Dubai' }); const page = await ctx.newPage(); const csp = [];

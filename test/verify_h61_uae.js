@@ -1,6 +1,6 @@
 // h61 — the company's country decides the tax system: India → GST + ROC, UAE → VAT & Tax + Company Compliance.
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out61'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out61'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });

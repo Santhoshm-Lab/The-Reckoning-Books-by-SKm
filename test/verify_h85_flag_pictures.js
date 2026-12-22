@@ -1,6 +1,6 @@
 // h85 — country flags drawn as pictures from the embedded flag font (Windows shows flag emoji as letters such as "GB").
 const { open } = require('./harness'); const fs = require('fs');
-const OUT = '/home/claude/rb/out85'; fs.mkdirSync(OUT, { recursive:true });
+const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out85'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
