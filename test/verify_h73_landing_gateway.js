@@ -20,7 +20,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(L.sw === 11 && /India/.test(L.on) && /GSTR-3B/.test(L.trust) && /ROC filings/.test(L.trust), 'hero “Books for” switch with 5 countries; India ticks by default: ' + L.trust.slice(0, 60));
   ok(/India, the USA, the UK, Ireland, the UAE, Saudi Arabia, Nigeria, Kenya, Ghana, Botswana and Russia/.test(L.sub), 'hero line covers all five countries');
   ok(L.sect && L.tabs === 11, 'new “Your country’s rules, built in” section with 5 country tabs');
-  ok(L.news === 9, '“New this season” section with 9 cards');
+  ok(L.news === 12, '“New this season” section with 12 cards');
   ok(L.nav && /Countries’ Tax Rules/.test(L.stat), 'nav links to Countries; stats show 5 countries’ tax rules');
   ok(!/Built for Indian compliance|Does it handle GST\?/.test(await page.content()) && /Which countries and taxes does it handle\?/.test(L.page) && /Can I look around before signing up\?/.test(L.page) && /GST \/ VAT worked out for your country/.test(L.page), 'FAQ and comparison no longer India-only');
   ok(/₹1,18,000/.test(L.page) && /IRN e-invoice ready/.test(L.page), 'India sample invoice: ₹1,00,000 + CGST 9% + SGST 9% = ₹1,18,000');

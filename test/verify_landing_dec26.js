@@ -28,7 +28,7 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   ok(['#voice','#ask','#analyst','#countries','#whats-new'].every(h => L.mob.includes(h)), 'phone menu links to the new sections');
   ok(/Meet Reko/.test(L.ann) && /Now in 11 countries/.test(L.ann) && L.annHref === '#voice', 'hero announcement: Meet Reko + Now in 11 countries, links to #voice');
   ok(L.say && /Reko reads it back/.test(L.float3), 'hero has the “Try saying” line and the Reko float card');
-  ok(L.news.length === 9 && /Reko/.test(L.news[0]) && L.news.some(t => /Financial Analyst/.test(t)) && L.news.some(t => /Financial Health/.test(t)) && L.news.some(t => /Ask about this/.test(t)), 'What’s New has 9 cards led by Reko: ' + L.news.slice(0, 3).join(' | '));
+  ok(L.news.length === 12 && L.news.some(t => /voucher screen/.test(t)) && L.news.some(t => /Day Book, Ledgers, POS/.test(t)) && L.news.some(t => /by date/.test(t)) && L.news.some(t => /Nothing gets lost/.test(t)) && /Reko/.test(L.news[0]) && L.news.some(t => /Financial Analyst/.test(t)) && L.news.some(t => /Financial Health/.test(t)) && L.news.some(t => /Ask about this/.test(t)), 'What’s New has 12 cards led by Reko: ' + L.news.slice(0, 3).join(' | '));
   ok(L.voiceTab && L.askTab && L.tabs === 12, 'module explorer has Voice Assistant and Ask Your Books & Analyst tabs (12 in all)');
   ok(L.faq.some(q => /really talk to it/.test(q)) && L.faq.some(q => /save a wrong entry/.test(q)) && L.faq.some(q => /AI company/.test(q)), 'FAQ answers the three voice/AI questions');
   ok(!/admin panel|Full Administrator/i.test(L.page), 'no admin-panel wording on the public page');
@@ -112,9 +112,9 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   ({ browser, page, errors } = await open(FILE, { viewport:{ width:390, height:844 }, ctx:{ isMobile:true, hasTouch:true } }));
   await land(page); await page.evaluate(() => document.querySelectorAll('.reveal,.reveal-stagger').forEach(e => e.classList.add('in-view'))); await page.waitForTimeout(400);
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'phone: no sideways scroll');
-  const wide = await page.evaluate(() => ['voice','ask','analyst'].flatMap(id => [...document.getElementById(id).querySelectorAll('*')].filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < -1) && !e.closest('.rk-langs') && !e.classList.contains('rk-glow'); }).slice(0, 2).map(e => id + ':' + e.className)));
+  const wide = await page.evaluate(() => ['voice','ask','analyst','everyday','whats-new'].flatMap(id => [...document.getElementById(id).querySelectorAll('*')].filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < -1) && !e.closest('.rk-langs') && !e.classList.contains('rk-glow'); }).slice(0, 2).map(e => id + ':' + e.className)));
   ok(wide.length === 0, 'phone: nothing in the new sections spills off screen ' + wide.join(' '));
-  for (const id of ['voice','ask','analyst']) { await page.evaluate(id => document.getElementById(id).scrollIntoView(), id); await page.waitForTimeout(id === 'voice' ? 3500 : 500); await page.screenshot({ path: `${OUT}/phone_${id}.png` }); }
+  for (const id of ['voice','ask','analyst','everyday']) { await page.evaluate(id => document.getElementById(id).scrollIntoView(), id); await page.waitForTimeout(id === 'voice' ? 3500 : 500); await page.screenshot({ path: `${OUT}/phone_${id}.png` }); }
   ok(clean(errors).length === 0, 'phone: no errors');
   await browser.close();
 
@@ -123,6 +123,24 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   await land(page); await page.evaluate(() => document.getElementById('voice').scrollIntoView()); await page.waitForTimeout(700);
   ok(await page.evaluate(() => document.querySelectorAll('#rkFeed .rk-stamp').length === 1 && !document.querySelector('.rk-caret')), 'reduced motion: the whole conversation shows at once');
   ok(clean(errors).length === 0, 'reduced motion: no errors');
+  await browser.close();
+
+  // ---- 9. Everyday work: voucher screen, Day Book, POS, Calendar, safety net, rules by date
+  ({ browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } }));
+  await land(page); await page.evaluate(() => document.getElementById('everyday').scrollIntoView()); await page.waitForTimeout(900);
+  const E0 = await page.evaluate(() => { const e = document.getElementById('everyday'); return { t:e.innerText, cards:e.querySelectorAll('.an-card').length, vis:[...e.querySelectorAll('.an-card')].every(c => +getComputedStyle(c).opacity > .9 && c.getBoundingClientRect().width > 100), menu:!!document.querySelector('.landing-mobile-menu a[href="#everyday"]'), mods:LANDING_MODULE_CATEGORIES.flatMap(c => c.modules.map(m => m.name)) }; });
+  ok(E0.cards === 6 && E0.vis && E0.menu, 'Everyday work: six visible cards, linked from the phone menu');
+  ok(['See it before you save it','Nothing gets lost','Day Book & Ledgers','POS that keeps up','A Calendar that looks ahead','switched on by date'].every(x => E0.t.includes(x)), 'it covers vouchers, safety net, Day Book, Ledgers, POS, Calendar and rules by date');
+  ok(/IGST \(Amendment\) Bill, 2026/.test(E0.t) && await page.evaluate(() => { const li = [...document.querySelectorAll('.ev-line-up li')].find(x => /IGST/.test(x.textContent)); return (li.querySelector('.ev-pill').textContent === 'Proposed') === (IGST26.status === 'proposed'); }), 'the IGST Bill is shown as proposed for as long as the app treats it as proposed');
+  ok(['Last Rates & Voucher Preview','Grid Entry & Bulk Import','Bill Matching & Cheque Printing','Recycle Bin & Filing Lock','Exports & SEZ'].every(n => E0.mods.includes(n)), 'module explorer lists the newer features');
+  ok(/₹1,24,500 → ₹1,29,810/.test(E0.t) && /\+ ₹810/.test(E0.t) && /\+ ₹1,260/.test(E0.t), 'sample sale adds up: 10 × ₹450 + 18% GST = ₹5,310; profit ₹1,260');
+  await page.click('[data-ev-rate="3"]');
+  const E1 = await page.evaluate(() => ({ t:document.getElementById('evVoucher').innerText, on:document.activeElement.dataset.evRate }));
+  ok(/24% above the last rate/.test(E1.t) && /₹6,584\.4/.test(await page.evaluate(() => lxMoney(evSale(3).total))) && E1.on === '3', 'an unusual rate is flagged, the figures follow, and keyboard focus stays on the chip');
+  await page.evaluate(() => lxSetCountry('ae')); await page.waitForTimeout(300);
+  const E2 = await page.evaluate(() => document.getElementById('everyday').innerText);
+  ok(/VAT to pay/.test(E2) && /AED/.test(E2) && !/UPI/.test(E2), 'switching to the UAE shows AED and VAT, without UPI');
+  ok(clean(errors).length === 0, 'everyday: no errors ' + clean(errors).slice(0, 2).join(' | '));
   await browser.close();
 
   console.log(`landing dec26: ${pass} passed, ${fail} failed`);
