@@ -99554,14 +99554,26 @@ toast = (o => function(msg){ if(rbPlayApp() && typeof msg==='string') msg = msg.
 
 /* =====================================================================================================
    h101 — phone app round: faster opening, feedback from testers, phone polish, legal pages, wording.
-   This file: faster opening. The service worker now opens the app from its saved copy and fetches the
-   newest version in the background; when a newer version has been saved, it tells the page, and the
-   page offers "Reload" (or the new version simply opens next time). The loading screen shown before
+   This file: faster opening. The service worker opens the newest version whenever the server answers in time,
+   and its saved copy otherwise; when a newer version arrives later, it tells the page. The landing page
+   then refreshes itself (nothing can be lost there); any other screen offers "Reload". The loading screen shown before
    the app starts has a progress bar and, if opening takes unusually long, a "Try again" button.
    ===================================================================================================== */
 let rbUpdateOffered = false;
-function rbOfferUpdate(){
-  if(rbUpdateOffered) return; rbUpdateOffered = true;
+// Safe to refresh without asking: a visitor at the top of the landing page who has not opened or typed anything.
+function rbCanRefreshQuietly(){
+  if(typeof screen!=='string' || screen!=='landing' || window.scrollY > 400) return false;
+  if(document.querySelector('.modal-overlay,[role="dialog"]')) return false;
+  const a = document.activeElement; if(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
+  try{ const last = Number(sessionStorage.getItem('rb_quiet_refresh')||0); if(Date.now() - last < 60000) return false; sessionStorage.setItem('rb_quiet_refresh', String(Date.now())); }catch(e){ return false; } // at most once a minute, never a loop
+  return true;
+}
+let rbReloadPage = () => location.reload();
+function rbOfferUpdate(tries){
+  if(rbUpdateOffered) return;
+  if(screen==='loading' && (tries||0) < 40){ setTimeout(()=>rbOfferUpdate((tries||0)+1), 500); return; } // wait for the first screen
+  rbUpdateOffered = true;
+  if(rbCanRefreshQuietly()){ rbReloadPage(); return; }
   try{ toast('A new version of the app is ready.', { type:'info', duration:15000, action:{ label:'Reload', run: () => location.reload() } }); }catch(e){}
 }
 try{

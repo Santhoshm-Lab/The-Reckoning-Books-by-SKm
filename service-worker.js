@@ -1,11 +1,13 @@
 // The Reckoning Books by SKm — service worker
-// Two jobs: (1) app-shell caching: the app page opens at once from the saved copy and updates itself
-// in the background (stale-while-revalidate, Dec 2026), and works offline; (2) the PWA Share Target handler, so "The Reckoning Books" can appear as a destination when
+// Two jobs: (1) app-shell caching: the newest app page is opened whenever the server can be reached,
+// and the saved copy when it cannot (offline or a very slow connection); (2) the PWA Share Target handler, so "The Reckoning Books" can appear as a destination when
 // someone shares a photo (e.g. a receipt from WhatsApp) from their phone's share sheet — see
 // manifest.json's share_target block and index.html's openSharedReceiptIntoScan().
 
-const CACHE_NAME = 'rb-shell-v5'; // bump this string on any future shell-asset change to bust old caches
+const CACHE_NAME = 'rb-shell-v6'; // bump this string on any future shell-asset change to bust old caches
 const SHARE_CACHE_NAME = 'rb-share-target';
+const CHECK_WAIT_MS = 3000;    // how long opening waits for the server to say whether there is a newer version
+const DOWNLOAD_WAIT_MS = 8000; // how long opening waits, in all, for that newer version to arrive
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -23,9 +25,11 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(names => Promise.all(
-      names.filter(n => n !== CACHE_NAME && n !== SHARE_CACHE_NAME).map(n => caches.delete(n))
-    ))
+    caches.keys().then(async names => {
+      const old = names.filter(n => n !== CACHE_NAME && n !== SHARE_CACHE_NAME);
+      await Promise.all(old.map(n => caches.delete(n)));
+      if(old.some(n => n.startsWith('rb-shell-'))) await tellWindows(); // pages opened by the previous worker may be an older version
+    })
   );
   self.clients.claim();
 });
@@ -47,6 +51,53 @@ async function handleShareTarget(event){
     }
   }catch(e){ /* best-effort — a share-target hiccup just means the user scans manually instead */ }
   return Response.redirect('./?shared-receipt=1', 303);
+}
+
+// Tells open windows that a newer version has been saved, so they can offer "Reload".
+async function tellWindows(exceptId){
+  const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  list.forEach(c => { if(c.id !== exceptId) c.postMessage({ type: 'rb-sw-updated' }); });
+}
+const pageSig = r => r ? (r.headers.get('etag') || r.headers.get('last-modified') || r.headers.get('content-length') || '') : '';
+const isRealPage = r => !!(r && r.ok && r.type === 'basic' && (r.headers.get('content-type') || '').includes('text/html'));
+const wait = ms => new Promise(r => setTimeout(() => r('late'), ms));
+
+// Opening the app: ask the server which version is the newest (only the reply's headers are needed, so
+// this is quick), then
+//   same version as the saved copy  -> open the saved copy at once, nothing is downloaded;
+//   newer version                   -> save it completely, then open it;
+//   no reply in CHECK_WAIT_MS, or the download needs longer than DOWNLOAD_WAIT_MS, or offline
+//                                   -> open the saved copy; the download carries on and the page is told
+//                                      when it is ready.
+// (Until v5 the saved copy was always opened first, so people saw the previous version after every release.)
+// Only a genuine, successful same-origin page ever becomes the saved copy.
+async function openAppPage(event){
+  const started = Date.now();
+  const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match('./index.html');
+  const network = fetch(event.request, { cache: 'no-cache' }).catch(() => null);
+  if(!cached){ // first visit: the page comes straight from the server
+    const fresh = await network;
+    if(isRealPage(fresh)) event.waitUntil(cache.put('./index.html', fresh.clone()).catch(() => {}));
+    return fresh || Response.error();
+  }
+  let openedSaved = false;
+  // resolves true once a newer version is completely saved, false when there is none
+  const update = network.then(async resp => {
+    if(!isRealPage(resp)) return false;
+    if(pageSig(resp) && pageSig(resp) === pageSig(cached)){ if(resp.body) resp.body.cancel().catch(() => {}); return false; }
+    await cache.put('./index.html', resp);
+    await tellWindows(openedSaved ? undefined : (event.resultingClientId || event.clientId));
+    return true;
+  }).catch(() => false); // a download that breaks off leaves the saved copy as it was
+  event.waitUntil(update); // keep the worker alive until the download is finished
+  const reply = await Promise.race([network, wait(CHECK_WAIT_MS)]);
+  if(reply && reply !== 'late'){
+    const saved = await Promise.race([update, wait(Math.max(0, DOWNLOAD_WAIT_MS - (Date.now() - started)))]);
+    if(saved === true){ const fresh = await cache.match('./index.html'); if(fresh) return fresh; }
+  }
+  openedSaved = true;
+  return cached;
 }
 
 // Clicking a local notification (see index.html's showLocalNotification()) focuses an already-open
@@ -75,38 +126,13 @@ self.addEventListener('fetch', event => {
 
   if(event.request.method !== 'GET') return; // let everything else (Firestore, Google Fonts, etc.) go straight to the network, untouched
 
-  // The app page itself (/, /index.html, /?app=play …): show the saved copy at once and fetch the
-  // latest in the background (stale-while-revalidate, Dec 2026). Opening the app no longer waits for
-  // the network; when the background fetch brings a newer version, it is saved for the next opening
-  // and the open page is told so it can offer "Reload". With no saved copy yet (first visit) it waits
-  // for the network as before. Other pages (privacy.html, terms.html, admin.html, .well-known …) are
-  // never answered from this cache and never saved as the app page.
+  // The app page itself (/, /index.html, /?app=play …): see openAppPage(). Other pages (privacy.html,
+  // terms.html, admin.html, .well-known …) are never answered from this cache and never saved as the app page.
   const isAppPage = event.request.mode === 'navigate'
     ? (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
     : url.pathname.endsWith('/index.html');
   if(isAppPage && !url.searchParams.has('shared-receipt')){
-    let finished; event.waitUntil(new Promise(r => { finished = r; })); // keep the worker alive for the background update
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match('./index.html');
-      const network = fetch(event.request, { cache: 'no-cache' }).then(async resp => {
-        // only a genuine, successful same-origin page may become the saved copy
-        if(resp && resp.ok && resp.type === 'basic' && (resp.headers.get('content-type') || '').includes('text/html')){
-          const sig = r => r ? (r.headers.get('etag') || r.headers.get('last-modified') || r.headers.get('content-length') || '') : '';
-          const changed = cached && sig(cached) && sig(resp) && sig(cached) !== sig(resp);
-          await cache.put('./index.html', resp.clone());
-          if(changed){
-            const list = await self.clients.matchAll({ type: 'window' });
-            list.forEach(c => c.postMessage({ type: 'rb-sw-updated' }));
-          }
-        }
-        return resp;
-      }).catch(() => null);
-      network.then(() => finished(), () => finished());
-      if(cached) return cached;
-      const fresh = await network;
-      return fresh || Response.error();
-    })().catch(err => { finished(); throw err; }));
+    event.respondWith(openAppPage(event));
     return;
   }
   // Any other page: straight to the network, falling back to the saved app page only when offline.
