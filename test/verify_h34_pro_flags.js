@@ -138,7 +138,7 @@ const CORE = ['trialBalance','incomeStatement','balanceSheet','cashFlow','cashFl
   await page.evaluate(async () => { await switchToCompanyGateway(); }); await wait(page, 400);
   await page.evaluate(async () => { await uxOpenAdmin('settings'); }); await wait(page, 600);
   const boxes = await page.evaluate(() => PRO_FLAGS.map(f => { const el = document.getElementById('proFlag_' + f.key); return el && el.checked; }));
-  ok(boxes.length === 9 && boxes.every(Boolean), 'Admin Settings: 9 Pro switches (8 + Compliance OS), all ticked');
+  ok(boxes.length === 11 && boxes.every(Boolean), 'Admin Settings: 11 Pro switches (8 + Compliance OS, AI CFO, Firm Mode), all ticked');
   ok(!!await page.$('#flagInventory') && !!await page.$('#flagPOS'), 'existing switches still there');
   await page.evaluate(() => document.getElementById('proFlag_rptAnalysis').scrollIntoView({ block:'center' })); await wait(page);
   await page.screenshot({ path: `${OUT}/after_4_admin_settings.png` });
