@@ -63,7 +63,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     const chat = [aiChatAnswer('when does the tax amnesty end').text, aiChatAnswer('IFMIS government invoices').text, aiChatAnswer('kenya minimum wage').text];
     const einv = EINV_REGS.Kenya.dates.map(d => d[0]);
     return { tabs, A:{ open:A.open, days:A.days, books:A.booksPrincipal }, gMiss:G.missing.map(x => x.v.id), gRows:G.rows.length, pRows:P.rows.map(x => x.v.id), pMiss:P.missing.length, iRows:I.rows.map(x => x.v.id), iMiss:I.missing.length, iMiss2:I2.missing.length, issues:iss.length,
-      merchJun:merchJun && merchJun.need, merchAug:merchAug && merchAug.need, bankAug:bankAug && bankAug.ex, home, hasAmn:/Tax amnesty — Tax Procedures Act s.37E/.test(html), hasTT:/eTIMS tax-type codes/.test(html), rupee:html.includes('₹'),
+      merchJun:merchJun && merchJun.need, merchAug:merchAug && merchAug.need, bankAug:bankAug && bankAug.ex, home, hasAmn:/Tax amnesty — Tax Procedures Act s.37E/.test(html), amnAuto:/the waiver is automatic: no application is needed/.test(html) && /Apply for a payment plan on iTax/.test(html) && /Amnesty certificate no\./.test(html), amnOld:/Apply for the waiver|Waiver application/.test(html), hasTT:/eTIMS tax-type codes/.test(html), rupee:html.includes('₹'),
       n1due:n1 && n1.due, n2due:n2 && n2.due, cal, govChecked, gMiss2:G2.missing.length, chat, einv };
   });
   ok(R.tabs.includes('fa26'), 'Kenya tax screen has the Finance Act 2026 tab');
@@ -75,6 +75,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(R.iRows.join() === 'i1' && R.iMiss === 1 && R.iMiss2 === 0, 'imports from 1 Sep 2026 need the exporter’s declaration; recording it clears the warning');
   ok(R.issues >= 4 && /amnesty/i.test(R.home), 'tax overview shows the Finance Act 2026 action list');
   ok(R.hasAmn && R.hasTT && !R.rupee, 'tab renders the amnesty, eTIMS codes and no ₹');
+  ok(R.amnAuto && !R.amnOld && /automatically/.test(R.chat[0]), 'amnesty: the waiver is automatic once the principal is paid; only a payment plan needs an application');
   ok(R.n1due === '2027-01-09' && R.n2due === '2027-03-31', `notice deadlines: objection 30 days (${R.n1due}), pre-filled return 2 months (${R.n2due})`);
   ok(R.cal.includes('2027-01-09'), 'notice deadline is on the compliance calendar');
   ok(/31 Dec 2026/.test(R.chat[0]) && /IFMIS/.test(R.chat[1]) && /18,047.40/.test(R.chat[2]), 'AI answers amnesty, IFMIS and minimum wage');
