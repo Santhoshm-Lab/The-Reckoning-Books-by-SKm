@@ -4,7 +4,7 @@ const OUT = '/home/claude/rb/out63'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   // ---- 1. the visitor's side (landing page)
-  let { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  let { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
   await page.evaluate(() => { fbAuth.signInAnonymously = async () => ({ user:{ uid:'anon_1' } }); try{ localStorage.removeItem('rb_demo_visitor'); }catch(e){} screen='landing'; renderLanding(); });
   await page.waitForTimeout(400);
   await page.evaluate(() => document.getElementById('landingHeroTryDemoBtn').click()); await page.waitForTimeout(250);
@@ -44,12 +44,12 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   // ?demo=uae link
   const errs1 = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   await browser.close();
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 }, query:'?demo=uae', waitFor:() => typeof rbDemoAsk==='function' && !!document.getElementById('rbDemoAsk') }));
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 }, query:'?demo=uae', waitFor:() => typeof rbDemoAsk==='function' && !!document.getElementById('rbDemoAsk') }));
   ok(await page.evaluate(() => !!document.getElementById('rbDemoAsk') && document.querySelector('input[name="rbdCo"]:checked').value==='uae' && !isDemoUser), 'the ?demo=uae link also asks for name and email first, with the UAE demo selected');
   await browser.close();
 
   // ---- 2. the Administrator's side (RB Admin)
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin' }));
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin' }));
   await page.evaluate(async () => {
     const now = Date.now(), iso = h => new Date(now - h*3600000).toISOString();
     __fsStore.auditLog = {

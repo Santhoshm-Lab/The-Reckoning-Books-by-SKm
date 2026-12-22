@@ -13,7 +13,7 @@ async function open(file, opts = {}) {
     if (/^https?:\/\/rb\.test\//.test(u)) {
       const p = u.replace(/^https?:\/\/rb\.test\//, '').split('?')[0] || 'index.html';
       if (p === 'index.html') return route.fulfill({ status: 200, contentType: 'text/html', body: fs.readFileSync(file) });
-      const f = path.join('/home/claude/repo', p);
+      const f = path.join(__dirname, '..', p);
       if (fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
       return route.fulfill({ status: 404, body: '' });
     }
@@ -40,7 +40,8 @@ function hasBefore(before, after) {
   try {
     if (!before || !fs.existsSync(before)) return false;
     const a = fs.realpathSync(before), b = after && fs.existsSync(after) ? fs.realpathSync(after) : '';
-    if (a === b) return false;
+    const cur = path.join(path.dirname(before), 'index.html'); // a runner that links every name to one file has no real old copy
+    if (a === b || (fs.existsSync(cur) && fs.realpathSync(cur) === a)) return false;
     return !(b && fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b)));
   } catch (e) { return false; }
 }

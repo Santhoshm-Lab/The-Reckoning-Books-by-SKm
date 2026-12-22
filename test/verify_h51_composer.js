@@ -1,6 +1,6 @@
 // h51 — RB Admin chat box laid out like WhatsApp: tools on the left inside a wide message pill, one round button (🎤 / ➤), recording floats above.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h50.html', OUT = '/home/claude/rb/out51';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h50.html', OUT = '/home/claude/rb/out51';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const SEED = JSON.stringify({

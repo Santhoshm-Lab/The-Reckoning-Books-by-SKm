@@ -3,7 +3,7 @@ const { open } = require('./harness'); const fs = require('fs');
 const OUT = '/home/claude/rb/out64'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
-  let { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  let { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
   await page.evaluate(() => { window.__anon = 0; fbAuth.signInAnonymously = async () => { window.__anon++; return { user:{ uid:'anon_' + window.__anon } }; }; try{ localStorage.removeItem('rb_demo_visitor'); }catch(e){} screen='landing'; renderLanding(); });
   await page.waitForTimeout(300);
   // 1. calling the demo sign-in directly, with no details, does nothing but open the window
@@ -37,7 +37,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   const errs1 = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
   await browser.close();
   // 5. reloading a demo session that has no name/email (e.g. one started before h63) goes back to the window
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 },
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 },
     initScript:() => { window.__fsStore = { users:{ anon_old:{ id:'anon_old', name:'Demo Viewer', username:'demo-viewer', usernameLower:'demo-viewer', role:'user', plan:'free' } } }; window.__mockUser = { uid:'anon_old', isAnonymous:true, providerData:[] }; },
     waitFor:() => typeof rbDemoAsk==='function' && (!!document.getElementById('rbDemoAsk') || (typeof screen!=='undefined' && screen==='gateway')) }));
   await page.waitForTimeout(500);
@@ -45,7 +45,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.screenshot({ path: OUT + '/t_restore.png' });
   await browser.close();
   // 6. …and one that has them is restored as usual
-  ({ browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 },
+  ({ browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 },
     initScript:() => { window.__fsStore = { users:{ anon_ok:{ id:'anon_ok', name:'Priya Sharma', email:'priya@acmetraders.in', username:'demo-viewer', usernameLower:'demo-viewer', role:'user', plan:'free' } } }; window.__mockUser = { uid:'anon_ok', isAnonymous:true, providerData:[] }; },
     waitFor:() => typeof screen!=='undefined' && (screen==='gateway' || !!document.getElementById('rbDemoAsk')) }));
   await page.waitForTimeout(400);

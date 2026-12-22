@@ -4,7 +4,7 @@ const OUT = '/home/claude/rb/out66'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const INDIA_RX = /₹|\bGSTIN\b|CGST|SGST|IGST|Rupee|Paise|\d+(\.\d+)? L\b|\d+(\.\d+)? Cr\b|\bHSN\b/;
 (async () => {
-  const { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 } });
+  const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
   await page.clock.setFixedTime(new Date('2026-12-18T10:00:00Z')); // the demo books pay November's VAT from the 20th, so keep the date before it
   page.on('dialog', d => d.accept().catch(()=>{}));
   await page.evaluate(async () => {

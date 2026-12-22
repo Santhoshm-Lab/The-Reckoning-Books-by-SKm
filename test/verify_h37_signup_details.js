@@ -1,6 +1,6 @@
 // h37 — sign-up details travel with the verification link: another browser only asks for the password.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h36.html', OUT = '/home/claude/rb/out37';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h36.html', OUT = '/home/claude/rb/out37';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

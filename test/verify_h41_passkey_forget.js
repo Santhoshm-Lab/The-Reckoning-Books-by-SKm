@@ -1,6 +1,6 @@
 // h41 — "Not you, or not working? Remove @user from this browser" under the saved passkey sign-in button.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h40.html', OUT = '/home/claude/rb/out41';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h40.html', OUT = '/home/claude/rb/out41';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
 let pass = 0, fail = 0; const ok = (c, m) => { if (!HAS_OLD && /^before\b/i.test(String(m))) return; if (c) pass++; else { fail++; console.log('  FAIL', m); } }; // no old copy here: the "before" checks are skipped

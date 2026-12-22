@@ -1,6 +1,6 @@
 // h48 — RB Admin opens with an MPIN (or fingerprint / face in the Android app) instead of the password.
 const { open } = require('./harness'); const fs = require('fs');
-const AFTER = '/home/claude/rb/index.html', BEFORE = '/home/claude/rb/index.h47.html', OUT = '/home/claude/rb/out48';
+const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h47.html', OUT = '/home/claude/rb/out48';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const SEED = JSON.stringify({

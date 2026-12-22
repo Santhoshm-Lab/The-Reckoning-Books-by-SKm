@@ -3,7 +3,7 @@ const { open } = require('./harness'); const fs = require('fs');
 const OUT = '/home/claude/rb/out56'; fs.mkdirSync(OUT, { recursive:true });
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 async function books(o){
-  const h = await open('/home/claude/rb/index.html', { viewport:{ width:1366, height:900 }, ...(o||{}) });
+  const h = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 }, ...(o||{}) });
   h.page.on('dialog', d => d.accept().catch(()=>{}));
   await h.page.evaluate(async () => {
     __fsStore.users = { u1:{ id:'u1', name:'Santhosh Kumar', username:'santhosh', role:'user', plan:'paid', planExpiry:'2027-12-01' } }; currentUser = { ...__fsStore.users.u1, isAdmin:false };

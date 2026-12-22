@@ -1,12 +1,12 @@
 // h57 — App Check on with a Fraud Defense (reCAPTCHA Enterprise) site key.
 const { open } = require('./harness'); const fs = require('fs');
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
-const html = fs.readFileSync('/home/claude/rb/index.html', 'utf8');
+const html = fs.readFileSync((process.env.RB_FILE || '/home/claude/rb/index.html'), 'utf8');
 ok(/const RB_APPCHECK_SITE_KEY = '6Lfr4kAuAAAAAJxlaE8xhEDPBPvjJsD1ZZM7Dr_j';/.test(html), 'the site key is set');
 ok(/new P\(RB_APPCHECK_SITE_KEY\)/.test(html) && /ReCaptchaEnterpriseProvider/.test(html), 'uses the Fraud Defense (Enterprise) provider, not the retired v3 one');
 ok(/script-src[^;]*https:\/\/www\.google\.com/.test(html) && /script-src[^;]*https:\/\/www\.gstatic\.com/.test(html) && /frame-src[^;]*https:\/\/www\.google\.com/.test(html), 'the security policy allows the Fraud Defense script and frame');
 (async () => {
-  const { browser, page, errors } = await open('/home/claude/rb/index.html', { viewport:{ width:1200, height:800 } });
+  const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1200, height:800 } });
   const r = await page.evaluate(() => {
     const got = {};
     firebase.appCheck = function(){}; firebase.appCheck.ReCaptchaEnterpriseProvider = function(k){ this.key = k; this.kind = 'enterprise'; };
