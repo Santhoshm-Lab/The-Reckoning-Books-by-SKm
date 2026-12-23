@@ -14734,6 +14734,7 @@ function referralShareLink(){
 // user-facing ships; this is the one place in the app whose whole job is "tell people what's new,"
 // so the many AI/growth features built across past rounds don't stay permanently undiscovered.
 const WHATS_NEW_ITEMS = [
+  { date:'2026-12-23', icon:'📥', tag:'Tally', title:'Bring your old vouchers from Tally too', desc:'Ledgers → Import from Tally or Excel. Choose the List of Accounts and Day Book files together. Vouchers, stock items and voucher numbers come in, nothing comes in twice, and you can undo it.' },
   { date:'2026-12-23', icon:'🔔', tag:'Reminders', title:'Filing reminders when the app is closed', desc:'Calendar or Compliance OS → Reminders. Put a year of GST, payroll and other filing dates in your phone\'s own calendar, with an alert before each one.' },
   { date:'2026-12-23', icon:'👥', tag:'Teams', title:'Two people, one company, no lost entries', desc:'Everyone can enter at the same time. Teammates\' entries appear on their own, and if two people change the same entry both versions are kept for you to compare.' },
   { date:'2026-11-02', icon:'🔔', tag:'Mobile', title:'Local notifications', desc:'Opt in from the Dashboard\'s Notifications button to get nudged about new pending approvals, invoices gone overdue, or stock at reorder level — while the app is open on this device.' },
@@ -72055,7 +72056,7 @@ document.addEventListener('click', async e=>{
   const b = e.target.closest && e.target.closest('[data-rbimp]'); if(!b) return;
   const a = b.dataset.rbimp;
   if(a==='template') rbImpTemplate();
-  else if(a==='back'){ rbImp = { ...rbImp, step:'pick', rows:[], error:'' }; render(); }
+  else if(a==='back'){ rbImp = { ...rbImp, step:'pick', rows:[], error:'', tal:null }; render(); }
   else if(a==='all'){ rbImp.showAll = true; render(); }
   else if(a==='flip'){ rbImp.rows.forEach(r=>{ r.opening = r2(-r.opening); }); rbImp.flipped = !rbImp.flipped; render(); }
   else if(a==='commit'){ b.disabled = true; await rbImpCommit(); }
@@ -72064,9 +72065,9 @@ document.addEventListener('change', async e=>{
   if(!rbImp || modal!=='rbImport') return;
   const t = e.target;
   if(t.id==='rbImpFile'){
-    const file = t.files && t.files[0]; if(!file) return;
+    const files = [...(t.files || [])]; if(!files.length) return;
     rbImp.busy = true; rbImp.error = ''; render();
-    try{ const res = await rbImpRead(file); rbImp = { ...rbImp, busy:false, step:'preview', fileName:file.name, kind:res.kind, rows:res.rows }; }
+    try{ const res = await talReadFiles(files); rbImp = { ...rbImp, busy:false, step:'preview', fileName:res.name, kind:res.kind, rows:res.rows, tal:res.tal }; }
     catch(err){ rbImp.busy = false; rbImp.error = (err && err.message) || 'Could not read this file.'; }
     render(); return;
   }
@@ -72909,7 +72910,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h114 · 23 Dec 2026';
+const RB_BUILD = 'h115 · 23 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -102116,7 +102117,7 @@ function vxGapReport(){
   const groups = {};
   const add = (type, no, status, v) => { const prefix = no.replace(/\d+$/, ''); const k = type + '|' + prefix; const g = groups[k] = groups[k] || { type, prefix, seqs:{} }; const q = vxSeqOf(no, prefix); if(q==null) return; (g.seqs[q] = g.seqs[q] || []).push({ status, v }); };
   const live = new Set(state.vouchers.map(v => v.id));
-  state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.no) add(v.type, m.no, 'live', v); });
+  state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.no && !m.tno) add(v.type, m.no, 'live', v); }); // numbers from Tally may start again every year
   vx2().bin.forEach(b => { if(b.no && b.v && !live.has(b.v.id)) add(b.v.type, b.no, 'deleted', b.v); });
   return Object.values(groups).map(g => {
     const nums = Object.keys(g.seqs).map(Number).sort((a, b) => a - b);
@@ -106242,7 +106243,7 @@ function teamNotes(notes, who){
 function teamNumbers(){
   if(!vxSeriesOn() || isReadOnlyMode()) return;
   const meta = vxStore().meta, by = new Map();
-  state.vouchers.forEach(v => { const no = meta[v.id] && meta[v.id].no; if(no){ if(!by.has(no)) by.set(no, []); by.get(no).push(v); } });
+  state.vouchers.forEach(v => { const no = meta[v.id] && !meta[v.id].tno && meta[v.id].no; if(no){ if(!by.has(no)) by.set(no, []); by.get(no).push(v); } });
   for(const [no, vs] of by){
     if(vs.length < 2 || !vs.some(v => teamJustIn(v.id))) continue;
     const last = vs.slice().sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '') || String(a.id).localeCompare(String(b.id))).pop();
@@ -106481,6 +106482,248 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   .rem-how{margin:12px 0 0;font-size:13px}.rem-how summary{cursor:pointer;color:var(--accent1)}.rem-how ul{padding-left:18px;line-height:1.6}
   .rem-ok{color:var(--credit)}.rem-bad{color:var(--debit)}.rem-switch{font-size:13px;margin:0 0 8px}
   .rem-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;font-size:13px}
+</style>`);
+
+/* =====================================================================================================
+   Full move from Tally (h115, Dec 2026): vouchers and stock items too, not only ledgers.
+   The Import window also reads Tally's voucher XML (Day Book, all vouchers). Everything is shown before it is
+   added. The same file can be chosen again: a voucher keeps one id made from Tally's own id, so nothing comes in twice.
+   Opening balances: a balance "as on" a date already holds everything before it. When older vouchers are added, the
+   openings are taken back by the same amounts, so today's balances stay as they are.
+   ===================================================================================================== */
+const TAL_BASE = { 'sales':'Sales', 'purchase':'Purchase', 'payment':'Payment', 'receipt':'Receipt', 'contra':'Contra', 'journal':'Journal', 'credit note':'Credit Note', 'debit note':'Debit Note', 'payroll':'Journal' };
+const TAL_SKIP = [[/stock journal|physical stock|manufactur|material (in|out)/, 'Stock journals and physical stock'], [/order/, 'Orders'], [/delivery note|receipt note|rejection/, 'Delivery and receipt notes'], [/memo|reversing/, 'Memo and reversing entries'], [/attendance/, 'Attendance']];
+let talUndo = null;
+const talPause = () => new Promise(r => setTimeout(r, 0));
+const talHash = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
+// One block of the file as a small tree; the text stays raw until it is asked for.
+function talTree(xml){
+  const root = { t:'', k:[], x:'', a:'' }, st = [root], re = /<(\/?)([A-Za-z0-9_.:]+)([^>]*)>/g; let m, last = 0;
+  while((m = re.exec(xml))){
+    const top = st[st.length - 1]; if(m.index > last) top.x += xml.slice(last, m.index); last = re.lastIndex; const tag = m[2].toUpperCase();
+    if(m[1]){ for(let i = st.length - 1; i > 0; i--) if(st[i].t===tag){ st.length = i; break; } }
+    else { const n = { t:tag, k:[], x:'', a:m[3] }; top.k.push(n); if(!/\/\s*$/.test(m[3])) st.push(n); }
+  }
+  return root.k[0] || root;
+}
+const talGet = (n, tag) => { const c = n.k.find(k => k.t===tag); return c ? rbImpEnt(c.x) : ''; };
+const talAll = (n, ...tags) => n.k.filter(k => tags.includes(k.t));
+const talAttr = (n, a) => { const m = new RegExp('\\b' + a + '="([^"]*)"', 'i').exec(n.a || ''); return m ? rbImpEnt(m[1]) : ''; };
+const talDeep = (n, tag) => { for(const k of n.k){ if(k.t===tag){ const v = rbImpEnt(k.x); if(v) return v; } const d = talDeep(k, tag); if(d) return d; } return ''; };
+// "-1180.00", "$100 @ 83/$ = -8300.00", "10 Nos", "118.00/Nos"
+function talNum(s){ s = String(s || ''); if(s.includes('=')) s = s.slice(s.lastIndexOf('=') + 1); const m = /-?\s*[\d,]*\.?\d+/.exec(s.replace(/\(-\)/g, '-')); return m ? Number(m[0].replace(/[\s,]/g, '')) || 0 : 0; }
+const talUnit = s => { const m = /[\d.]\s*([A-Za-z][A-Za-z.]*)/.exec(String(s || '')); return m ? m[1].replace(/\./g, '').toUpperCase() : ''; };
+const talDate = s => { const m = /^(\d{4})(\d\d)(\d\d)$/.exec(String(s || '').trim()); return m ? vxOkDate(`${m[1]}-${m[2]}-${m[3]}`) : vxParseDate(s); };
+function talBlocks(xml, tag){ const out = [], open = new RegExp('<' + tag + '(?=[\\s>])', 'gi'), end = '</' + tag + '>'; let m; while((m = open.exec(xml))){ const e = xml.indexOf(end, m.index); if(e < 0) break; out.push(xml.slice(m.index, e + end.length)); open.lastIndex = e + end.length; } return out; }
+
+async function talParse(xml){
+  const types = {}, skipped = {}, list = [], items = new Map(), seen = new Map();
+  talBlocks(xml, 'VOUCHERTYPE').forEach(b => { const n = talTree(b), name = talAttr(n, 'NAME') || talGet(n, 'NAME'); if(name) types[name.toLowerCase()] = talGet(n, 'PARENT').toLowerCase(); });
+  const baseOf = t => { let k = String(t || '').toLowerCase(), i = 0; while(!TAL_BASE[k] && types[k] && types[k]!==k && i++ < 6) k = types[k]; if(TAL_BASE[k]) return TAL_BASE[k]; const s = TAL_SKIP.find(x => x[0].test(k)); if(s) return { skip:s[1] };
+    const h = Object.keys(TAL_BASE).sort((a, b) => b.length - a.length).find(x => k.includes(x)); return h ? TAL_BASE[h] : /invoice/.test(k) ? 'Sales' : ''; };
+  const skip = why => { skipped[why] = (skipped[why] || 0) + 1; };
+  talBlocks(xml, 'STOCKITEM').forEach(b => {
+    const n = talTree(b), name = talAttr(n, 'NAME') || talDeep(n, 'NAME'); if(!name) return;
+    const q = talGet(n, 'OPENINGBALANCE'), qty = talNum(q), val = Math.abs(talNum(talGet(n, 'OPENINGVALUE'))), rate = Math.abs(talNum(talGet(n, 'OPENINGRATE')));
+    let gst = 0; const walk = x => x.k.forEach(k => { if(k.t==='RATEDETAILS.LIST' && /integrated|igst/i.test(talGet(k, 'GSTRATEDUTYHEAD'))) gst = talNum(talGet(k, 'GSTRATE')) || gst; walk(k); }); walk(n);
+    items.set(name.toLowerCase(), { name, group:talGet(n, 'PARENT'), unit:talGet(n, 'BASEUNITS').replace(/\./g, '').toUpperCase() || talUnit(q), hsn:(talDeep(n, 'HSNCODE') || talDeep(n, 'HSN')).replace(/\D/g, ''), gstRate:gst, openingQty:qty, openingRate:r2(rate || (qty ? val / Math.abs(qty) : 0)), master:true });
+  });
+  const blocks = talBlocks(xml, 'VOUCHER');
+  for(let i = 0; i < blocks.length; i++){
+    if(i % 400===399) await talPause();
+    const n = talTree(blocks[i]), tname = talGet(n, 'VOUCHERTYPENAME') || talAttr(n, 'VCHTYPE'), base = baseOf(tname);
+    if(/^delete$/i.test(talAttr(n, 'ACTION')) || /^yes$/i.test(talGet(n, 'ISDELETED'))){ skip('Deleted in Tally'); continue; }
+    if(/^yes$/i.test(talGet(n, 'ISCANCELLED'))){ skip('Cancelled in Tally'); continue; }
+    if(/^yes$/i.test(talGet(n, 'ISOPTIONAL'))){ skip('Optional vouchers'); continue; }
+    if(base && base.skip){ skip(base.skip); continue; }
+    const lines = [], inv = [];
+    const add = (name, amt) => { if(name && amt) lines.push({ name, amt:r2(amt) }); };
+    let led = talAll(n, 'ALLLEDGERENTRIES.LIST').filter(e => talGet(e, 'LEDGERNAME')); if(!led.length) led = talAll(n, 'LEDGERENTRIES.LIST');
+    led.forEach(e => { add(talGet(e, 'LEDGERNAME'), talNum(talGet(e, 'AMOUNT'))); inv.push(...talAll(e, 'INVENTORYALLOCATIONS.LIST')); });
+    // an item invoice keeps the sales or purchase ledger inside each stock line
+    talAll(n, 'ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST').forEach((e, _, all) => { if(e.t==='INVENTORYENTRIES.LIST' && all.some(x => x.t==='ALLINVENTORYENTRIES.LIST')) return; inv.push(e); talAll(e, 'ACCOUNTINGALLOCATIONS.LIST').forEach(a => add(talGet(a, 'LEDGERNAME'), talNum(talGet(a, 'AMOUNT')))); });
+    const by = new Map(); lines.forEach(l => { const k = l.name.toLowerCase() + (l.amt < 0 ? '|d' : '|c'), o = by.get(k); if(o) o.amt = r2(o.amt + l.amt); else by.set(k, { ...l }); });
+    const entries = [...by.values()].map(l => ({ name:l.name, dr:l.amt < 0 ? -l.amt : 0, cr:l.amt > 0 ? l.amt : 0 })), dr = r2(entries.reduce((s, e) => s + e.dr, 0)), cr = r2(entries.reduce((s, e) => s + e.cr, 0));
+    const date = talDate(talGet(n, 'DATE')), no = talGet(n, 'VOUCHERNUMBER'), stock = inv.map(e => { const q = talGet(e, 'BILLEDQTY') || talGet(e, 'ACTUALQTY'), qty = Math.abs(talNum(q)), amt = Math.abs(talNum(talGet(e, 'AMOUNT'))); return { name:talGet(e, 'STOCKITEMNAME'), qty, rate:r2(qty && amt ? amt / qty : Math.abs(talNum(talGet(e, 'RATE')))), unit:talUnit(q) }; }).filter(x => x.name && x.qty > 0);
+    const guid = talGet(n, 'GUID') || talAttr(n, 'REMOTEID'), raw = guid || [date, tname, no, entries.map(e => [e.name, e.dr, e.cr].join(':')).join('|')].join('#'), c = seen.get(raw) || 0; seen.set(raw, c + 1); if(guid && c) continue; // Tally can list one voucher twice in a file
+    const v = { id:'tv_' + talHash(raw + (c ? '#' + c : '')), date, tname, no, ref:talGet(n, 'REFERENCE'), narration:talGet(n, 'NARRATION').slice(0, 500), party:talGet(n, 'PARTYLEDGERNAME'), entries, items:stock, total:dr, type:base || '', why:'' };
+    if(!date || date==='bad') v.why = 'No readable date'; else if(entries.length < 2) v.why = 'No amounts in it'; else if(Math.abs(dr - cr) > 0.05) v.why = `Not balanced: Dr ${fmt(dr)}, Cr ${fmt(cr)}`;
+    else if(dr!==cr){ const big = entries.slice().sort((a, b) => (b.dr + b.cr) - (a.dr + a.cr))[0]; if(big.dr) big.dr = r2(big.dr + cr - dr); else big.cr = r2(big.cr + dr - cr); v.total = r2(entries.reduce((s, e) => s + e.dr, 0)); } // a paisa lost in Tally's own rounding
+    stock.forEach(s => { const k = s.name.toLowerCase(); if(!items.has(k)) items.set(k, { name:s.name, group:'', unit:s.unit, hsn:'', gstRate:0, openingQty:0, openingRate:0 }); const it = items.get(k); it.used = true; if(['Sales'].includes(v.type)) it.rate = s.rate; else if(it.rate==null) it.rate = s.rate; });
+    list.push(v);
+  }
+  return { list, skipped, items:[...items.values()] };
+}
+/* ---- matching with the books ---- */
+// Tally's own tax ledgers → the app's GST ledgers, so GST returns fill by themselves.
+function talGstLedger(name, group, type, dr){
+  if(!rbIsIndia() || !/\b(output|input|itc)?[\s_-]*(cgst|sgst|utgst|igst|central tax|state tax|integrated tax)\b/i.test(name) || /interest|late|fee|penalt|rcm|reverse|expense|round/i.test(name) || (group && group!=='duties')) return '';
+  const h = /igst|integrated/i.test(name) ? 'i' : /cgst|central/i.test(name) ? 'c' : 's', out = /output|sales|payable/i.test(name) ? true : /input|itc|purchase|credit/i.test(name) ? false : ['Sales','Credit Note'].includes(type) ? true : ['Purchase','Debit Note'].includes(type) ? false : true;
+  const id = 'l_' + (out ? 'o' : 'i') + h + 'gst'; return ledgerOf(id) ? id : '';
+}
+function talFyStart(d){ const m = ((currentCompany || {}).fyStart || '2026-04-01').slice(5) || '04-01', y = +d.slice(0, 4); return d.slice(5) >= m ? `${y}-${m}` : `${y - 1}-${m}`; }
+function talPrepare(T, rows){
+  const byName = new Map(state.ledgers.map(l => [l.name.toLowerCase().trim(), l])), inFile = new Map(rows.filter(r => r.status!=='dupe').map(r => [r.name.toLowerCase().trim(), r]));
+  // ledgers that only appear inside vouchers: guess the group from how they are used
+  const miss = new Map();
+  T.list.forEach(v => { if(!v.why) v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); if(byName.has(k) || inFile.has(k)) return; if(!miss.has(k)) miss.set(k, { name:e.name, n:0, cust:0, supp:0, main:0, dr:0 }); const m = miss.get(k); m.n++; m.dr += e.dr - e.cr;
+    const party = v.party.toLowerCase().trim()===k; if(party && ['Sales','Credit Note'].includes(v.type)) m.cust++; if(party && ['Purchase','Debit Note'].includes(v.type)) m.supp++; if(!party && v.type==='Sales' && e.cr) m.main++; if(!party && v.type==='Purchase' && e.dr) m.main--; }); });
+  const isTax = n => /\b(cgst|sgst|utgst|igst|gst|vat|tds|tcs|cess)\b/i.test(n);
+  [...miss.values()].forEach(m => {
+    const s = suggestGroupForImportedLedgerName(m.name, m.dr >= 0), g = m.cust && m.cust >= m.supp ? 'sundeb' : m.supp ? 'sundcr' : isTax(m.name) ? 'duties' : s.confidence==='high' ? s.groupId : m.main > 0 ? 'sales' : m.main < 0 ? 'purch' : s.groupId;
+    rows.push({ name:m.name, srcGroup:'Seen in vouchers', groupId:g, opening:0, gstin:'', pan:'', state:'', address:'', mobile:'', email:'', creditDays:'', creditLimit:'', i:rows.length, confidence:m.cust || m.supp || isTax(m.name) || s.confidence==='high' ? 'high' : 'low', partyType:g==='sundeb' ? 'customer' : g==='sundcr' ? 'supplier' : '', status:'new', existingId:'', include:true, need:true });
+  });
+  // what is already in the books
+  const ids = new Set(state.vouchers.map(v => v.id)), sig = new Map(); state.vouchers.forEach(v => { const k = [v.date, v.type, r2(voucherAmount(v))].join('|'); if(!sig.has(k)) sig.set(k, []); sig.get(k).push(new Set((v.entries || []).map(e => e.ledgerId))); });
+  let first = '';
+  T.list.forEach(v => { v.on = false;
+    if(v.why){ v.st = 'bad'; return; } if(!v.type) v.type = 'Journal';
+    if(ids.has(v.id)){ v.st = 'have'; return; }
+    if(currentCompany.lockDate && v.date <= currentCompany.lockDate){ v.st = 'lock'; return; }
+    const led = v.entries.map(e => (byName.get(e.name.toLowerCase().trim()) || {}).id).filter(id => id && !GST_LEDGER_IDS.has(id));
+    v.st = (sig.get([v.date, v.type, v.total].join('|')) || []).some(s => led.length > 1 && led.every(x => s.has(x))) ? 'like' : 'new'; v.on = v.st==='new'; if(v.on && (!first || v.date < first)) first = v.date; });
+  const own = state.vouchers.length || state.ledgers.some(l => Number(l.opening)), co = currentCompany || {};
+  T.first = first; T.openDate = own ? (co.booksFrom || co.fyStart || '') : first ? talFyStart(first) : (co.booksFrom || co.fyStart || ''); T.gst = rbIsIndia(); T.filed = true; T.show = 100;
+  T.items = T.items.filter(x => x.used || x.master);
+  return T;
+}
+function talChosen(T){ return T.list.filter(v => v.on); }
+// what an import does to each balance, without touching the books
+function talPlan(){
+  const T = rbImp.tal, old = [], byName = new Map(state.ledgers.map(l => [l.name.toLowerCase().trim(), l])), delta = new Map(), take = talChosen(T), rows = new Map(rbImp.rows.filter(r => r.include && r.status!=='dupe').map(r => [r.name.toLowerCase().trim(), r])), need = new Set();
+  const grp = k => (byName.get(k) || {}).group || (rows.get(k) || {}).groupId || '';
+  take.forEach(v => { const early = T.openDate && v.date < T.openDate; if(early) old.push(v); v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); if(!byName.has(k) && !rows.has(k)) need.add(e.name); }); });
+  const sum = {}; const put = (id, g, a) => { const o = delta.get(id) || { g, a:0 }; o.a = r2(o.a + a); delta.set(id, o); };
+  state.ledgers.forEach(l => put(l.id, l.group, ledgerBalance(l.id)));
+  rows.forEach((r, k) => { if(r.status==='new') put('n:' + k, r.groupId, r.opening || 0); else if(r.status==='update') put(r.existingId, grp(k), r.opening || 0); });
+  take.forEach(v => { if(!(T.openDate && v.date < T.openDate)) v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); put((byName.get(k) || { id:'n:' + k }).id, grp(k), e.dr - e.cr); }); });
+  delta.forEach(o => { sum[o.g] = r2((sum[o.g] || 0) + o.a); });
+  return { take, old, need:[...need], sum };
+}
+function talPanel(){
+  const T = rbImp.tal, P = talPlan(), n = st => T.list.filter(v => v.st===st).length, all = T.list, cur = s => fmt(Math.abs(s)) + (s < 0 ? ' Cr' : s > 0 ? ' Dr' : ''), types = {};
+  P.take.forEach(v => { types[v.type] = (types[v.type] || 0) + 1; });
+  const dates = P.take.map(v => v.date).sort(), newItems = T.items.filter(x => !state.items.some(i => i.name.toLowerCase().trim()===x.name.toLowerCase().trim())).length;
+  const notes = [n('have') && `${n('have')} already brought in earlier`, n('lock') && `${n('lock')} in your locked period (up to ${uaeDate(currentCompany.lockDate)}). Move the lock date in Edit Company to bring them in`, n('bad') && `${n('bad')} could not be read`, ...Object.entries(T.skipped).map(([k, c]) => `${c} not brought in: ${k.toLowerCase()}`)].filter(Boolean);
+  const probs = all.filter(v => ['bad','like'].includes(v.st)), rest = all.filter(v => v.st==='new'), show = probs.concat(rest).slice(0, T.show), like = n('like');
+  const G = [['cash', 'Cash'], ['bank', 'Bank'], ['sundeb', 'Customers owe'], ['sundcr', 'You owe suppliers'], ['sales', 'Sales'], ['purch', 'Purchases']].filter(([g]) => P.sum[g]);
+  return `<section class="tal"><h3>Vouchers</h3>
+    <div class="rbi-sum"><div><span>To bring in</span><b>${P.take.length}</b></div>${Object.entries(types).map(([t, c]) => `<div><span>${escapeHtml(t)}</span><b>${c}</b></div>`).join('')}${newItems ? `<div><span>New stock items</span><b>${newItems}</b></div>` : ''}</div>
+    ${dates.length ? `<p class="muted">From ${escapeHtml(uaeDate(dates[0]))} to ${escapeHtml(uaeDate(dates[dates.length - 1]))}.</p>` : ''}
+    ${notes.length ? `<ul class="tal-notes">${notes.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>` : ''}
+    ${like ? `<p class="rbi-note">${like} look${like===1 ? 's' : ''} like ${like===1 ? 'an entry' : 'entries'} you already typed here (same date, amount and ledgers), so ${like===1 ? 'it is' : 'they are'} left out. Tick ${like===1 ? 'it' : 'them'} below to bring ${like===1 ? 'it' : 'them'} in anyway.</p>` : ''}
+    ${P.need.length ? `<p class="rbi-err" role="alert">These ledgers are used in vouchers, so tick them in the ledger list: ${escapeHtml(P.need.slice(0, 5).join(', '))}${P.need.length > 5 ? ` and ${P.need.length - 5} more` : ''}.</p>` : ''}
+    <div class="tal-opt"><label>Opening balances are as on <input type="date" data-tal="openDate" value="${escapeAttr(T.openDate || '')}"></label>
+      <p class="muted">${P.old.length ? `${P.old.length} voucher${P.old.length===1 ? ' is' : 's are'} older than this date. Your opening balances already hold them, so the openings will be moved back and today's balances will not change.` : 'This is the start date Tally used for the opening balances. All the vouchers are on or after it.'}</p>
+      ${rbIsIndia() ? `<label><input type="checkbox" data-tal="gst" ${T.gst ? 'checked' : ''}> Put CGST, SGST and IGST in the app's GST ledgers, so GST reports fill by themselves</label>` : ''}
+      <label><input type="checkbox" data-tal="filed" ${T.filed ? 'checked' : ''}> Returns for the old months are already filed, so do not show them as overdue</label></div>
+    ${G.length ? `<p class="tal-h">Balances after this import. Check them against Tally's Trial Balance.</p><div class="rbi-sum">${G.map(([g, l]) => `<div><span>${l}</span><b>${cur(P.sum[g])}</b></div>`).join('')}</div>` : ''}
+    <details ${probs.length ? 'open' : ''}><summary>See the vouchers (${probs.length + rest.length})</summary><div class="rbi-table tal-list" tabindex="0" role="region" aria-label="Vouchers to bring in"><table><thead><tr><th></th><th>Date</th><th>Type</th><th>No.</th><th>Details</th><th class="num">Amount</th></tr></thead><tbody>${show.map(v => `<tr class="${v.on ? '' : 'is-off'}"><td><input type="checkbox" data-tal-v="${escapeAttr(v.id)}" ${v.on ? 'checked' : ''} ${v.st==='bad' ? 'disabled' : ''} aria-label="Bring in ${escapeAttr(v.type + ' ' + v.no)}"></td><td>${escapeHtml(v.date && v.date!=='bad' ? uaeDate(v.date) : '—')}</td><td>${escapeHtml(v.type || v.tname)}</td><td>${escapeHtml(v.no)}</td><td>${v.why ? `<b class="neg">${escapeHtml(v.why)}</b><br>` : v.st==='like' ? '<b>Looks like one you have</b><br>' : ''}${v.entries.slice(0, 4).map(e => `${escapeHtml(e.name)} ${e.dr ? 'Dr' : 'Cr'} ${fmt(e.dr || e.cr)}`).join(' · ')}${v.entries.length > 4 ? ' …' : ''}</td><td class="num">${fmt(v.total)}</td></tr>`).join('')}</tbody></table>${probs.length + rest.length > show.length ? '<div class="rbi-more"><button type="button" class="btn secondary small" data-tal-more>Show more</button></div>' : ''}</div></details></section>`;
+}
+rbImportModal = (o => function(){
+  let h = o.apply(this, arguments); if(!rbImp) return h;
+  if(rbImp.step==='pick'){
+    return h.replace('Bring in your ledgers, customers, suppliers and opening balances in one step. Nothing is posted — you see everything before it is added, and you can undo it.', 'Bring in your ledgers, customers, suppliers, opening balances and old vouchers. You see everything before it is added, and you can undo it.')
+      .replace('accept=".xml,.xlsx,.xls,.csv,.txt" hidden', 'accept=".xml,.xlsx,.xls,.csv,.txt" multiple hidden').replace('<b>Choose a file</b>', '<b>Choose one or more files</b>')
+      .replace('<li>Choose the exported .xml file here</li></ol>', '<li><b>For old vouchers too:</b> open Day Book, press Alt+F2 and set the full period, then Alt+E → XML in the same way</li><li>Choose both .xml files here together</li></ol><p class="muted">Not brought in: stock journals, orders, cost centres and bill-by-bill references.</p>')
+      .replace('<div class="rbi-how">', `${talUndo ? `<p class="rbi-note">Last import: ${escapeHtml(talUndo.what)}. <button type="button" class="btn small secondary" data-tal-undo>Undo it</button></p>` : ''}<div class="rbi-how">`);
+  }
+  if(!rbImp.tal) return h;
+  const P = talPlan(), L = rbImpTotals(rbImp.rows), n = P.take.length;
+  h = h.replace('<div class="rbi-sum">', () => talPanel() + (rbImp.rows.length ? '<h3>Ledgers</h3>' : '') + '<div class="rbi-sum">');
+  if(!rbImp.rows.length) h = h.replace(/(<\/section>)<div class="rbi-sum">[\s\S]*?(<div class="rbi-foot">)/, '$1$2');
+  return h.replace(/<button type="button" class="btn" data-rbimp="commit"[^>]*>[\s\S]*?<\/button>/, () => `<button type="button" class="btn" data-rbimp="commit" ${(n || L.ledgers + L.updates) && !P.need.length && !rbImp.busy ? '' : 'disabled'}>${rbImp.busy ? 'Bringing them in…' : `Bring in ${n} voucher${n===1 ? '' : 's'}${L.ledgers ? ` and ${L.ledgers} ledger${L.ledgers===1 ? '' : 's'}` : ''}`}</button>`);
+})(rbImportModal);
+
+// several files at once: the ledger list and the vouchers belong together
+async function talReadFiles(files){
+  let rows = [], kind = 'excel', T = null; const names = [];
+  for(const f of files){
+    names.push(f.name);
+    if(/\.xml$/i.test(f.name)){
+      const xml = rbImpDecode(await f.arrayBuffer()); await talPause(); kind = 'tally'; rows.push(...rbImpParseTally(xml));
+      if(/<VOUCHER[\s>]/i.test(xml) || /<STOCKITEM[\s>]/i.test(xml)){ const x = await talParse(xml); if(!T) T = { list:[], skipped:{}, items:[] }; const have = new Set(T.list.map(v => v.id)); T.list.push(...x.list.filter(v => !have.has(v.id))); T.items = [...x.items, ...T.items].sort((a, b) => (b.master ? 1 : 0) - (a.master ? 1 : 0)).filter((it, i, A) => { const f1 = A.findIndex(y => y.name.toLowerCase()===it.name.toLowerCase()); if(f1!==i){ A[f1].used = A[f1].used || it.used; if(A[f1].rate==null) A[f1].rate = it.rate; } return f1===i; }); Object.entries(x.skipped).forEach(([k, c]) => { T.skipped[k] = (T.skipped[k] || 0) + c; }); }
+    } else rows.push(...(await rbImpRead(f)).rows);
+  }
+  if(!rows.length && !(T && (T.list.length || T.items.length))) throw new Error(T && Object.keys(T.skipped).length ? 'This file has no vouchers that can be brought in. It holds: ' + Object.keys(T.skipped).join(', ').toLowerCase() + '.' : 'No ledgers or vouchers were found in this file. In Tally, open List of Accounts or Day Book, press Alt+E (Export) and choose Format: XML (Data Interchange).');
+  rows = rbImpPrepare(rows); return { kind, name:names.join(', '), rows, tal:T ? talPrepare(T, rows) : null };
+}
+const talCopy = x => JSON.parse(JSON.stringify(x));
+async function talCommit(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const T = rbImp.tal, P = talPlan(), co = currentCompany, now = new Date().toISOString(), key = n => n.toLowerCase().trim(); if(P.need.length) return;
+  if(P.take.some(v => voucherNeedsApproval(v.type, v.entries.map(e => ({ ledgerId:'', dr:e.dr, cr:e.cr }))))){ toast('Your entries need approval in this company. Ask an admin or approver to bring in the vouchers.', { type:'error', duration:8000 }); render(); return; }
+  rbImp.busy = true; render(); await talPause();
+  const undo = { co:co.id, what:'', vids:[], newLed:[], led:[], newItems:[], items:[], co0:{ booksFrom:co.booksFrom || '' }, gstFrom:null, cosFrom:null };
+  // 1. ledgers, the same way as before
+  for(const r of rbImp.rows.filter(x => x.include && x.status!=='dupe')){
+    let l = r.status==='new' ? { id:uid('l'), name:r.name, group:r.groupId, opening:r2(r.opening || 0) } : ledgerOf(r.existingId); if(!l) continue;
+    if(r.status==='new'){ state.ledgers.push(l); undo.newLed.push(l.id); } else { undo.led.push(talCopy(l)); if(r.status==='update' && !(Number(l.opening) || 0)) l.opening = r2(r.opening || 0); }
+    if(r.partyType && !l.partyType) l.partyType = r.partyType; if(!l.gstin && /^[0-9A-Z]{15}$/.test(r.gstin || '')) l.gstin = r.gstin; if(!l.pan && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(r.pan || '')) l.pan = r.pan;
+    if(r.state && !l.state){ const st = INDIAN_STATES.find(s => s.toLowerCase()===r.state.toLowerCase()); if(st) l.state = st; }
+    ['address','mobile','email'].forEach(k => { if(r[k] && !l[k]) l[k] = r[k]; }); ['creditDays','creditLimit'].forEach(k => { if(r[k] && l[k]==null) l[k] = Number(r[k]); });
+  }
+  const led = new Map(state.ledgers.map(l => [key(l.name), l])), itm = new Map(state.items.map(i => [key(i.name), i]));
+  T.items.forEach(x => { if(itm.has(key(x.name))) return; const it = { id:uid('i'), name:x.name, group:x.group && !/primary/i.test(x.group) ? x.group : '', unit:x.unit || 'NOS', hsn:x.hsn || '', rate:x.rate || x.openingRate || 0, gstRate:x.gstRate || 0, openingQty:x.openingQty || 0, openingRate:x.openingRate || 0, reorderLevel:0 }; state.items.push(it); itm.set(key(x.name), it); undo.newItems.push(it.id); });
+  // 2. vouchers
+  const add = [], back = new Map(), qback = new Map(); let pl = 0; const isPL = l => ['Income','Expenses'].includes((groupOf(l.group) || {}).cat);
+  P.take.forEach((v, i) => {
+    const early = T.openDate && v.date < T.openDate, by = new Map();
+    v.entries.forEach(e => { const l = led.get(key(e.name)), id = (T.gst && talGstLedger(l.name, l.group, v.type, e.dr)) || l.id, k = id + (e.dr ? 'd' : 'c'), o = by.get(k) || { ledgerId:id, dr:0, cr:0 }; o.dr = r2(o.dr + e.dr); o.cr = r2(o.cr + e.cr); by.set(k, o); });
+    const entries = [...by.values()], items = v.items.map(s => ({ itemId:itm.get(key(s.name)).id, name:s.name, qty:s.qty, rate:s.rate }));
+    if(early){ entries.forEach(e => back.set(e.ledgerId, r2((back.get(e.ledgerId) || 0) + e.dr - e.cr))); const d = itemVoucherDirection(v.type); items.forEach(s => qback.set(s.itemId, (qback.get(s.itemId) || 0) + d * s.qty)); }
+    add.push({ id:v.id, date:v.date, type:v.type, narration:[v.narration, v.ref && v.ref!==v.no ? 'Ref ' + v.ref : ''].filter(Boolean).join(' · '), entries, ...(items.length ? { items } : {}), createdAt:new Date(Date.parse(v.date + 'T00:00:00Z') + (i % 80000) * 1000).toISOString(), importedAt:now });
+    const m = vxMeta(v.id, true); m.imp = 'tally'; if(v.no){ m.no = v.no; m.tno = 1; }
+  });
+  // 3. older vouchers: take the openings back, and last years' profit out of the reserve that carries it
+  const keep = l => { if(!undo.newLed.includes(l.id) && !undo.led.some(x => x.id===l.id)) undo.led.push(talCopy(l)); };
+  back.forEach((a, id) => { const l = ledgerOf(id); if(!l || !a) return; if(isPL(l)){ pl = r2(pl + a); return; } keep(l); l.opening = r2((Number(l.opening) || 0) - a); });
+  if(pl){ let r = state.ledgers.find(l => /^(profit\s*(&|and)\s*loss|retained earnings|reserves? (&|and) surplus)/i.test(l.name)) || state.ledgers.find(l => l.group==='ressur'); if(!r){ r = { id:uid('l'), name:'Profit & Loss A/c', group:'ressur', opening:0 }; state.ledgers.push(r); undo.newLed.push(r.id); } keep(r); r.opening = r2((Number(r.opening) || 0) - pl); }
+  qback.forEach((q, id) => { const it = state.items.find(x => x.id===id); if(!it || !q) return; if(!undo.newItems.includes(id)) undo.items.push(talCopy(it)); it.openingQty = r2((Number(it.openingQty) || 0) - q); });
+  state.vouchers.push(...add); undo.vids = add.map(v => v.id);
+  const first = add.reduce((m, v) => !m || v.date < m ? v.date : m, ''), patch = {}; if(first && co.booksFrom && first < co.booksFrom){ co.booksFrom = talFyStart(first); patch.booksFrom = co.booksFrom; }
+  if(T.filed && add.length){ const tm = vxToday().slice(0, 7); if(first.slice(0, 7) < tm){ if(rbIsIndia()){ const s = gstccData().settings; if(!s.trackFrom){ undo.gstFrom = ''; s.trackFrom = aiAddMonths(tm, -1); } } if(!cosS().from){ undo.cosFrom = ''; cosS().from = tm + '-01'; } } }
+  // 4. one save for everything, so a lost connection cannot leave half of it
+  undo.what = [add.length && `${add.length} voucher${add.length===1 ? '' : 's'}`, undo.newLed.length && `${undo.newLed.length} ledger${undo.newLed.length===1 ? '' : 's'}`, undo.newItems.length && `${undo.newItems.length} stock item${undo.newItems.length===1 ? '' : 's'}`].filter(Boolean).join(', ') || 'details filled in';
+  const okSave = await talSave(patch); const file = rbImp.fileName; rbImp = null; modal = null;
+  if(!okSave){ render(); return; }
+  vxInternalAudit = true; try{ logVoucherAudit('create', null, null, { type:'Tally import', date:vxToday(), narration:`${undo.what} from ${file}`, total:r2(add.reduce((s, v) => s + voucherAmount(v), 0)), entries:[] }); } finally { vxInternalAudit = false; }
+  try{ logAutomation('⇪', `Brought in ${undo.what} from Tally (“${file}”)`); }catch(e){}
+  talUndo = undo; view = 'daybook'; render(); toast(`Brought in ${undo.what}`, { type:'success', duration:9000, action:{ label:'Undo', run:talUndoRun } });
+}
+async function talSave(patch){
+  markSyncSaving(); U95REV++; const S = { ledgers:state.ledgers, vouchers:state.vouchers, items:state.items, vEntry:vxClean(state.vEntry), ...patch };
+  try{ if(rbIsIndia()) S.gstCompliance = vxClean(state.gstCompliance || gstccData()); S.cosx = vxClean(cosS()); }catch(e){}
+  try{ await db.collection('companies').doc(currentCompany.id).set(S, { merge:true }); markSyncSaved(); return true; }catch(e){ console.error(e); toast('Could not save. Check the internet connection, then refresh the page and try again.', { type:'error', duration:9000 }); markSyncError(); return false; }
+}
+async function talUndoRun(){
+  const u = talUndo; if(!u || !currentCompany || currentCompany.id!==u.co){ toast('Open the company you imported into first'); return; } if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
+  const usedL = new Set(), usedI = new Set(); state.vouchers.forEach(v => { (v.entries || []).forEach(e => usedL.add(e.ledgerId)); (v.items || []).forEach(i => usedI.add(i.itemId)); });
+  const NL = new Set(u.newLed), NI = new Set(u.newItems); state.ledgers = state.ledgers.filter(l => !NL.has(l.id) || usedL.has(l.id)); state.items = state.items.filter(i => !NI.has(i.id) || usedI.has(i.id));
+  u.led.forEach(o => { const i = state.ledgers.findIndex(l => l.id===o.id); if(i > -1) state.ledgers[i] = o; }); u.items.forEach(o => { const i = state.items.findIndex(l => l.id===o.id); if(i > -1) state.items[i] = o; });
+  if(u.gstFrom!=null) gstccData().settings.trackFrom = u.gstFrom; if(u.cosFrom!=null) cosS().from = u.cosFrom;
+  currentCompany.booksFrom = u.co0.booksFrom; if(!(await talSave({ booksFrom:u.co0.booksFrom }))) return;
+  vxInternalAudit = true; try{ logVoucherAudit('delete', null, { type:'Tally import', date:vxToday(), narration:`Undone: ${u.what}`, total:0, entries:[] }, null); } finally { vxInternalAudit = false; }
+  talUndo = null; modal = null; rbImp = null; render(); toast('Import undone', { type:'success' });
+}
+rbImpCommit = (o => async function(){ return rbImp && rbImp.tal ? talCommit() : o.apply(this, arguments); })(rbImpCommit);
+document.addEventListener('click', e => { const t = e.target; if(!t || !t.closest || !rbImp || modal!=='rbImport') return; if(t.closest('[data-tal-undo]')) talUndoRun(); else if(t.closest('[data-tal-more]')){ rbImp.tal.show += 300; talPaint(); } });
+document.addEventListener('change', e => {
+  const t = e.target, T = rbImp && rbImp.tal; if(!T || modal!=='rbImport' || !t.dataset) return;
+  if(t.dataset.talV){ const v = T.list.find(x => x.id===t.dataset.talV); if(v) v.on = t.checked; } else if(t.dataset.tal==='openDate') T.openDate = t.value; else if(t.dataset.tal) T[t.dataset.tal] = t.checked; else return;
+  talPaint();
+});
+function talPaint(){ const el = document.querySelector('.tal-list'), top = el ? el.scrollTop : 0, open = !!document.querySelector('.tal details[open]'), b = document.querySelector('.rbi-body'), bt = b ? b.scrollTop : 0; render(); const d = document.querySelector('.tal details'); if(d) d.open = open; const n = document.querySelector('.tal-list'); if(n) n.scrollTop = top; const nb = document.querySelector('.rbi-body'); if(nb) nb.scrollTop = bt; }
+// an imported voucher keeps the number it had in Tally
+salesVoucherInvoiceNumber = (o => function(v){ const m = v && vxMeta(v.id); return m && m.tno && m.no ? m.no : o.apply(this, arguments); })(salesVoucherInvoiceNumber);
+gstDocNumberMaps = (o => function(){ const r = o.apply(this, arguments); state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.tno && m.no) [r.inv, r.cn, r.dn].forEach(M => { if(M.has(v.id)) M.set(v.id, m.no); }); }); return r; })(gstDocNumberMaps);
+document.head.insertAdjacentHTML('beforeend', `<style>
+  /* the window scrolls and its buttons stay in view */
+  .rbi-card:has(.tal){max-height:92vh;display:flex;flex-direction:column;overflow:hidden}.rbi-card:has(.tal) .rbi-body{overflow:auto;min-height:0}.rbi-card:has(.tal) .rbi-body>*{flex-shrink:0}.rbi-card:has(.tal) .rbi-foot{position:sticky;bottom:-1px;background:var(--surface);padding:12px 0;margin-bottom:-12px;border-top:1px solid var(--border);z-index:2}.tal details{margin-top:10px}
+  .tal h3,.rbi-body>h3{margin:4px 0 8px;font-size:15px}.tal{margin:0 0 18px}.tal p{font-size:13px;line-height:1.55;margin:0 0 8px}.tal-notes{margin:0 0 10px;padding-left:18px;font-size:13px;line-height:1.6}
+  .tal-opt{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 12px}.tal-opt label{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 6px;text-transform:none;letter-spacing:0;font-weight:500;color:var(--ink)}.tal-opt label:first-child{flex-wrap:wrap}.tal-opt input[type=checkbox]{flex:none}.tal-opt input[type=date]{width:auto;padding:4px 8px}
+  .tal summary{cursor:pointer;color:var(--accent1);font-size:13px;margin:0 0 8px}.tal-list{max-height:300px;overflow:auto}.tal .tal-h{font-weight:600;margin-top:10px}
 </style>`);
 
 </script>
