@@ -31,6 +31,9 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(per.every(r => r.score >= 0 && r.score <= 100), 'every company gets a 0–100 score');
   ok(per.filter(r => r.pay === 0).length >= 9, 'demo payslips pass the Payroll Guardian re-check in each country: ' + per.map(r => r.cc + ':' + r.pay).join(' '));
   const grp = await page.evaluate(() => Object.keys(cosSnapAll()).length); ok(grp >= 10, `group view has a snapshot of ${grp} companies`);
+  // ---- the PF limit in the rules list is the one payroll uses
+  const pf = await page.evaluate(() => { const L = cosRules('IN').filter(r => /^EPF/.test(r.n)); return { now:L.filter(r => cosRuleInForce(r)).map(r => r.v), aug:L.filter(r => cosRuleInForce(r, '2026-08-31')).map(r => r.v), cap:inPfWageCeiling(cosToday()), from:IN_PF_CEILING_FROM, f:(L.find(r => cosRuleInForce(r)) || {}).f, news:cosWhatChanged('IN').some(r => r.n==='EPF') }; });
+  ok(pf.now.length === 1 && /up to ₹25,000 a month/.test(pf.now[0]) && pf.cap === 25000 && pf.f === pf.from && pf.aug.length === 1 && /up to ₹15,000 a month/.test(pf.aug[0]) && pf.news, 'India: PF limit ₹25,000 from 17 Sep 2026 (₹15,000 before), the same as payroll ' + JSON.stringify(pf));
   // ---- signed rule packs
   const P = await page.evaluate(async () => {
     const k = await crypto.subtle.generateKey({ name:'ECDSA', namedCurve:'P-256' }, true, ['sign','verify']), pub = await crypto.subtle.exportKey('jwk', k.publicKey);
