@@ -13,7 +13,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   await page.evaluate(async () => { __fsStore.users = { a1:{ id:'a1', name:'Administrator', username:'admin', role:'admin', plan:'paid', planExpiry:'2027-12-01' } }; currentUser = { ...__fsStore.users.a1, isAdmin:true };
     await ensureSkDemoCompany(); try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); }catch(e){} await loadFeatureFlags(); await loadCompanies(); });
   const G = await page.evaluate(() => ({ g:!!(GATED_TABS.cfo && GATED_TABS.firm), maps:BOOK_MAPS.includes('firmx'), pro:PRO_FLAGS.length }));
-  ok(G.g && G.maps && G.pro === 11, `AI CFO and Firm Mode are Pro modules backed up with the company (${G.pro} Pro switches)`);
+  ok(G.g && G.maps && G.pro === 12, `AI CFO and Firm Mode are Pro modules backed up with the company (${G.pro} Pro switches)`);
   const demos = ['co_skdemo','co_demo','co_kedemo','co_bwdemo','co_ghdemo','co_rudemo','co_sademo','co_ngdemo','co_usdemo','co_ukdemo','co_iedemo'];
   for (const id of demos) {
     const r = await page.evaluate(async id => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(c => c.id===id)))); tourStep = -1; modal = null; const out = {};
