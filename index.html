@@ -12942,6 +12942,8 @@ let state = {
   // is account/security history). before/after are compact snapshots {date,type,narration,total,entries},
   // never the full voucher object. Newest first, capped at 1000. See logVoucherAudit()/voucherHistoryFor().
   voucherAuditLog: [],
+  vNos: [],   // numbers that imported vouchers had in Tally: { id, no }
+  loyPts: [], // loyalty points: one record per POS sale or correction
   // [{id, date, type, narration, entries, items?, currency?, fxRate?, foreignAmount?, costCenterId?,
   // channel?, submittedBy (uid), submittedByName, submittedAt}] -- vouchers awaiting maker-checker
   // approval (see currentCompany.approvalSettings / voucherNeedsApproval()). Deliberately a SEPARATE
@@ -14734,6 +14736,10 @@ function referralShareLink(){
 // user-facing ships; this is the one place in the app whose whole job is "tell people what's new,"
 // so the many AI/growth features built across past rounds don't stay permanently undiscovered.
 const WHATS_NEW_ITEMS = [
+  { date:'2026-12-23', icon:'🔗', tag:'Customers', title:'One private page for each customer', desc:'Open a customer in Ledgers → Customer page. They see all their invoices, payments and what they owe, and can pay from there. It updates by itself.' },
+  { date:'2026-12-23', icon:'🎁', tag:'POS', title:'Loyalty points', desc:'POS → Points. Customers earn points on each bill and use them to pay later. Find a customer by mobile number at the counter.' },
+  { date:'2026-12-23', icon:'📥', tag:'Tally', title:'Bring your old vouchers from Tally too', desc:'Ledgers → Import from Tally or Excel. Choose the List of Accounts and Day Book files together. Vouchers, stock items and voucher numbers come in, nothing comes in twice, and you can undo it.' },
+  { date:'2026-12-23', icon:'🔔', tag:'Reminders', title:'Filing reminders when the app is closed', desc:'Calendar or Compliance OS → Reminders. Put a year of GST, payroll and other filing dates in your phone\'s own calendar, with an alert before each one.' },
   { date:'2026-12-23', icon:'👥', tag:'Teams', title:'Two people, one company, no lost entries', desc:'Everyone can enter at the same time. Teammates\' entries appear on their own, and if two people change the same entry both versions are kept for you to compare.' },
   { date:'2026-11-02', icon:'🔔', tag:'Mobile', title:'Local notifications', desc:'Opt in from the Dashboard\'s Notifications button to get nudged about new pending approvals, invoices gone overdue, or stock at reorder level — while the app is open on this device.' },
   { date:'2026-11-02', icon:'📸', tag:'Mobile', title:'Share a receipt straight from WhatsApp', desc:'Install the app, then share a receipt photo from WhatsApp\'s own share sheet — "The Reckoning Books" now appears as a destination and lands it directly in Scan Receipt/Bill.' },
@@ -18226,6 +18232,8 @@ async function loadState(saved){
     state.docVaultCheck = data.docVaultCheck || null;
     state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
     state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : [];
+    state.vNos = Array.isArray(data.vNos) ? data.vNos : [];
+    state.loyPts = Array.isArray(data.loyPts) ? data.loyPts : [];
   }
   // Safety net: if this is the shared demo company but its sample vouchers are missing (e.g. an
   // older/partial seed from a previous version), reseed the full demo dataset on the spot —
@@ -20259,7 +20267,7 @@ function partyAgeingSummary(ledgerId, asOfDate){
 const BOOK_LISTS = ['ledgers','vouchers','items','stockAdjustments','warehouses','stockTransfers','cycleCounts','landedCostAllocations',
   'customerPriceOverrides','bankClears','reconciliations','recurringTemplates','fixedAssets','costCenters','costCategories','costCenterClasses',
   'currencies','budgets','bankRules','scenarios','employees','salaryVouchers','employeeLoans','fnfSettlements','quotations','salesOrders',
-  'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog'];
+  'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog','vNos','loyPts'];
 const BOOK_MAPS = ['spendControl','secretarial','gstCompliance','einvoiceRegister','einvHub','uaeTax','uaeCorp','afTax','afCorp','usTax','usCorp',
   'gbTax','gbCorp','inTax','aiBook','vEntry','modx','mfg','projx','cosx','firmx'];
 const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCheck'];
@@ -46722,30 +46730,7 @@ async function checkAndFireLocalNotifications(){
     await showLocalNotification('The Reckoning Books', `${fresh.length} new things need your attention — approvals, overdue invoices or low stock`, 'rb-notify');
   }
 }
-function notificationsSettingsModal(){
-  const supported = 'Notification' in window;
-  const perm = supported ? Notification.permission : 'unsupported';
-  const enabled = notificationsEnabled();
-  return `
-    <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
-      <div class="modal-card" style="width:460px;">
-        <div class="panel-head"><h2>🔔 Notifications</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
-        <div class="panel-body">
-          <p class="muted" style="font-size:12px;margin-top:0;line-height:1.7;">Get notified about new pending approvals, invoices that have just gone overdue, and stock that's dropped to its reorder level — on this device, while the app is open or running in the background.</p>
-          <p class="muted" style="font-size:11px;line-height:1.6;background:var(--surface-strong);padding:8px 10px;border-radius:6px;">This isn't server push — an invoice won't notify you while your browser or the installed app is fully closed. True "closed app" push needs a paid backend, which this app doesn't run. This checks each time you open the company instead.</p>
-          ${!supported ? `<p style="font-size:12.5px;color:var(--debit);">Your browser doesn't support notifications.</p>` : perm==='denied' ? `
-            <p style="font-size:12.5px;color:var(--debit);">Notifications are blocked for this site in your browser settings. Allow them there, then come back and enable here.</p>
-          ` : `
-            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin:12px 0;">
-              <input type="checkbox" id="notificationsEnabledChk" ${enabled && perm==='granted' ? 'checked' : ''}> Enable notifications on this device
-            </label>
-            <button class="btn small" id="saveNotificationsSettingsBtn" type="button">Save</button>
-          `}
-        </div>
-      </div>
-    </div>
-  `;
-}
+function notificationsSettingsModal(){ return remModal(); } // the Reminders window, at the end of this file
 // ---- "Needs Your Attention" exception queue: proactively surfaces things that usually deserve a
 // human look before they turn into a real problem, rather than waiting for the user to notice them
 // while scanning some other report. Every check here is read-only detection -- nothing is changed
@@ -47836,7 +47821,7 @@ function viewDashboard(){
         <button class="btn secondary" id="openMigrateBtn" type="button">${uxIcon('route')}Migration Assistant${proLockTag('dashAi')}</button>
         <button class="btn secondary" id="openAutomationFeedBtn" type="button">${uxIcon('repeat')}Automation Activity${state.automationLog.length?` (${state.automationLog.length})`:''}${proLockTag('dashAi')}</button>
         <button class="btn secondary" id="openWhatsNewBtn" type="button" title="See what's been added to the app recently">${uxIcon('sparkle')}What's New${whatsNewUnseenCount()>0?` <span class="pill" style="font-size:9.5px;background:var(--debit);color:var(--on-fill);margin-left:2px;">${whatsNewUnseenCount()}</span>`:''}</button>
-        <button class="btn secondary" id="openNotificationsSettingsBtn" type="button" title="Get notified about approvals, overdue invoices and low stock">${uxIcon('bell')}Notifications${notificationsEnabled() && 'Notification' in window && Notification.permission==='granted' ? ' <span style="color:var(--credit);">●</span>' : ''}</button>
+        <button class="btn secondary" id="openNotificationsSettingsBtn" type="button" title="Filing dates in your phone's calendar, and alerts on this device">${uxIcon('bell')}Notifications${notificationsEnabled() && 'Notification' in window && Notification.permission==='granted' ? ' <span style="color:var(--credit);">●</span>' : ''}</button>
         <button class="btn secondary" id="openCloseChecklistBtn" type="button">${uxIcon('close')}Month-End Close${proLockTag('dashAi')}${currentCompany && currentCompany.bookClose && currentCompany.bookClose.lockedThrough ? ` <span class="pill" style="font-size:9.5px;background:var(--surface-strong);color:var(--ink-soft);margin-left:2px;">🔒 thru ${new Date(currentCompany.bookClose.lockedThrough+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}</span>` : ''}</button>
         <button class="btn secondary" id="openMonthlyNarrativeBtn" type="button">${uxIcon('note')}Monthly Summary${proLockTag('dashAi')}</button>
         <button class="btn secondary" id="openDashboardPersonalizeBtn" type="button">${uxIcon('sliders')}Personalize Dashboard${proLockTag('dashAi')}</button>
@@ -55565,6 +55550,7 @@ function viewCalendar(){
             </div>
             <div class="cal-toolbar-utility">
               <button class="btn secondary small ${calShowDismissed?'active':''}" id="calToggleDismissed" type="button" title="Dismissed reminders are hidden by default here -- toggle to review or restore them"><span class="tab-msym">${calShowDismissed?'visibility_off':'visibility'}</span>${calShowDismissed?'Hide':'Show'} Dismissed${dismissedCount?` (${dismissedCount})`:''}</button>
+              <button class="btn secondary small" data-rem-open type="button" title="Get reminded of filing dates even when the app is closed"><span class="tab-msym">notifications_active</span>Reminders</button>
               <button class="btn secondary small" id="calExportIcs" type="button" title="Download this month's due dates as a .ics file to import into Google Calendar/Outlook"><span class="tab-msym">download</span>Export .ics</button>
               <button class="btn secondary small" id="calPrintAgenda" type="button" title="Print a compliance calendar for this month"><span class="tab-msym">print</span>Print</button>
             </div>
@@ -61804,10 +61790,11 @@ function gstccFy(y){ return `${y}-${String((y+1)%100).padStart(2,'0')}`; }
 function gstccFyY(iso){ const d = new Date(iso+'T00:00:00'); return d.getMonth()>=3 ? d.getFullYear() : d.getFullYear()-1; }
 
 /* ---- the return calendar ---- */
-function gstccReturns(){
+// ahead: also list the returns of this many coming months (for reminders)
+function gstccReturns(ahead){
   const today = gstccToday(), s = gstccSettings(), rec = gstccData().returns;
   const key = [currentCompany&&currentCompany.id, currentCompany&&currentCompany.gstin, (state.vouchers||[]).length, typeof rbDataVersion!=='undefined'?rbDataVersion:0, today, JSON.stringify(gstccData()).length, JSON.stringify(s)].join('|');
-  if(gstccCache.key===key) return gstccCache.list;
+  if(!ahead && gstccCache.key===key) return gstccCache.list;
   const out = [];
   const tm = today.slice(0,7);
   const back12 = (()=>{ const [y,m] = tm.split('-').map(Number); const d = new Date(y, m-13, 1); return `${d.getFullYear()}-${gstPad2(d.getMonth()+1)}`; })();
@@ -61827,7 +61814,7 @@ function gstccReturns(){
     out.push(o);
   };
   const months = [];
-  { let [y,m] = from.split('-').map(Number); while(true){ const k = `${y}-${gstPad2(m)}`; if(k>tm) break; months.push(k); m++; if(m>12){ m=1; y++; } } }
+  { const to = ahead ? aiAddMonths(tm, ahead) : tm; let [y,m] = from.split('-').map(Number); while(true){ const k = `${y}-${gstPad2(m)}`; if(k>to) break; months.push(k); m++; if(m>12){ m=1; y++; } } }
   const qrmp = s.freq==='quarterly';
   const d3bq = GSTCC_QRMP_22.has(gstccStateCode()) ? 22 : 24;
   if(s.regType==='composition'){
@@ -61884,6 +61871,7 @@ function gstccReturns(){
     else if(o.form==='GSTR-4') o.fee = Math.min(o.late*50, 2000);
   });
   out.sort((a,b)=> a.due===b.due ? a.form.localeCompare(b.form) : (a.due<b.due?-1:1));
+  if(ahead) return out;
   try{ gstccAttachPayHints(out, today); }catch(e){}
   gstccCache = { key, list: out };
   return out;
@@ -67776,24 +67764,6 @@ function attachHandlers(){
     });
   });
   wireApprovalsAccessTeamHandlers();
-  if(modal==='notificationsSettings'){
-    document.getElementById('saveNotificationsSettingsBtn')?.addEventListener('click', async ()=>{
-      const wantsEnabled = !!document.getElementById('notificationsEnabledChk')?.checked;
-      if(wantsEnabled){
-        let perm = Notification.permission;
-        if(perm==='default') perm = await Notification.requestPermission().catch(()=>'denied');
-        if(perm!=='granted'){ toast('Notifications permission was not granted'); setNotificationsEnabled(false); render(); return; }
-        setNotificationsEnabled(true);
-        toast('Notifications enabled on this device', {type:'success'});
-        checkAndFireLocalNotifications(); // surface anything already outstanding right away, not just on the next company open
-      } else {
-        setNotificationsEnabled(false);
-        toast('Notifications disabled on this device');
-      }
-      modal = null;
-      render();
-    });
-  }
   if(modal==='ocrScan'){
     document.getElementById('ocrFileInput')?.addEventListener('change', async e=>{
       const file = e.target.files[0];
@@ -72092,7 +72062,7 @@ document.addEventListener('click', async e=>{
   const b = e.target.closest && e.target.closest('[data-rbimp]'); if(!b) return;
   const a = b.dataset.rbimp;
   if(a==='template') rbImpTemplate();
-  else if(a==='back'){ rbImp = { ...rbImp, step:'pick', rows:[], error:'' }; render(); }
+  else if(a==='back'){ rbImp = { ...rbImp, step:'pick', rows:[], error:'', tal:null }; render(); }
   else if(a==='all'){ rbImp.showAll = true; render(); }
   else if(a==='flip'){ rbImp.rows.forEach(r=>{ r.opening = r2(-r.opening); }); rbImp.flipped = !rbImp.flipped; render(); }
   else if(a==='commit'){ b.disabled = true; await rbImpCommit(); }
@@ -72101,9 +72071,9 @@ document.addEventListener('change', async e=>{
   if(!rbImp || modal!=='rbImport') return;
   const t = e.target;
   if(t.id==='rbImpFile'){
-    const file = t.files && t.files[0]; if(!file) return;
+    const files = [...(t.files || [])]; if(!files.length) return;
     rbImp.busy = true; rbImp.error = ''; render();
-    try{ const res = await rbImpRead(file); rbImp = { ...rbImp, busy:false, step:'preview', fileName:file.name, kind:res.kind, rows:res.rows }; }
+    try{ const res = await talReadFiles(files); rbImp = { ...rbImp, busy:false, step:'preview', fileName:res.name, kind:res.kind, rows:res.rows, tal:res.tal }; }
     catch(err){ rbImp.busy = false; rbImp.error = (err && err.message) || 'Could not read this file.'; }
     render(); return;
   }
@@ -72233,6 +72203,10 @@ const RB_TR = {
   'Search ledgers…':['லெட்ஜர்களைத் தேடு…','लेजर खोजें…'], 'Cancel':['ரத்து','रद्द करें'], 'Save':['சேமி','सहेजें'], 'Close':['மூடு','बंद करें'],
   // ---- this round's new screens ----
   '⇪ Import from Tally / Excel':['⇪ Tally / Excel-இலிருந்து இறக்குமதி','⇪ Tally / Excel से आयात'], 'Import from Tally or Excel':['Tally அல்லது Excel-இலிருந்து இறக்குமதி','Tally या Excel से आयात'],
+  'Choose one or more files':['ஒன்று அல்லது அதற்கு மேற்பட்ட கோப்புகளைத் தேர்ந்தெடுங்கள்','एक या ज़्यादा फ़ाइलें चुनें'], '🔔 Reminders':['🔔 நினைவூட்டல்கள்','🔔 रिमाइंडर'], 'Reminders':['நினைவூட்டல்கள்','रिमाइंडर'], 'Set reminders':['நினைவூட்டல் அமை','रिमाइंडर सेट करें'],
+  'Bring in your ledgers, customers, suppliers, opening balances and old vouchers. You see everything before it is added, and you can undo it.':['உங்கள் லெட்ஜர்கள், வாடிக்கையாளர்கள், விநியோகஸ்தர்கள், தொடக்க இருப்புகள், பழைய வவுச்சர்கள் அனைத்தையும் கொண்டு வாருங்கள். சேர்க்கும் முன் எல்லாவற்றையும் பார்க்கலாம்; பின்னர் மாற்றியும் விடலாம்.','अपने लेजर, ग्राहक, आपूर्तिकर्ता, प्रारंभिक शेष और पुराने वाउचर लाएँ। जोड़ने से पहले आप सब कुछ देखते हैं, और बाद में वापस भी ले सकते हैं।'],
+  '🔗 Customer page':['🔗 வாடிக்கையாளர் பக்கம்','🔗 ग्राहक पेज'], '🔗 Customer page ✓':['🔗 வாடிக்கையாளர் பக்கம் ✓','🔗 ग्राहक पेज ✓'], 'Copy link':['இணைப்பை நகலெடு','लिंक कॉपी करें'], 'Make the link':['இணைப்பை உருவாக்கு','लिंक बनाएँ'], 'Stop this link':['இந்த இணைப்பை நிறுத்து','यह लिंक बंद करें'],
+  '🎁 Points':['🎁 புள்ளிகள்','🎁 पॉइंट'], '🎁 Loyalty points':['🎁 வாடிக்கையாளர் புள்ளிகள்','🎁 लॉयल्टी पॉइंट'], 'Use points':['புள்ளிகளைப் பயன்படுத்து','पॉइंट इस्तेमाल करें'], 'Use all':['அனைத்தையும் பயன்படுத்து','सभी इस्तेमाल करें'], 'Add customer':['வாடிக்கையாளரைச் சேர்','ग्राहक जोड़ें'],
   'Choose a file':['ஒரு கோப்பைத் தேர்ந்தெடுங்கள்','फ़ाइल चुनें'], '⬇ Download the Excel template':['⬇ Excel வார்ப்புருவைப் பதிவிறக்கு','⬇ Excel टेम्पलेट डाउनलोड करें'],
   '💬 WhatsApp':['💬 WhatsApp','💬 WhatsApp'], '💬 Send message only':['💬 செய்தி மட்டும் அனுப்பு','💬 सिर्फ़ संदेश भेजें'], '✓ Payment received':['✓ பணம் வந்துவிட்டது','✓ भुगतान मिल गया'],
   'Customer’s WhatsApp number':['வாடிக்கையாளரின் WhatsApp எண்','ग्राहक का WhatsApp नंबर'], 'Message':['செய்தி','संदेश'],
@@ -72946,7 +72920,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h113 · 23 Dec 2026';
+const RB_BUILD = 'h116 · 23 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -102153,7 +102127,7 @@ function vxGapReport(){
   const groups = {};
   const add = (type, no, status, v) => { const prefix = no.replace(/\d+$/, ''); const k = type + '|' + prefix; const g = groups[k] = groups[k] || { type, prefix, seqs:{} }; const q = vxSeqOf(no, prefix); if(q==null) return; (g.seqs[q] = g.seqs[q] || []).push({ status, v }); };
   const live = new Set(state.vouchers.map(v => v.id));
-  state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.no) add(v.type, m.no, 'live', v); });
+  state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.no && !m.tno) add(v.type, m.no, 'live', v); }); // numbers from Tally may start again every year
   vx2().bin.forEach(b => { if(b.no && b.v && !live.has(b.v.id)) add(b.v.type, b.no, 'deleted', b.v); });
   return Object.values(groups).map(g => {
     const nums = Object.keys(g.seqs).map(Number).sort((a, b) => a - b);
@@ -103499,15 +103473,17 @@ async function mxCompletePOSSale(){
     }
   } else {
     main = Object.assign({ id: uid('v'), date: dateStr, type:'Credit Note', narration:'POS Return', channel:'In-Store', entries: entries.map(e => ({ ledgerId: e.ledgerId, dr: e.cr, cr: e.dr })), items: appliedItems, createdAt: now, pos:true }, extra, rbPosVatMeta(t.taxVal));
-    if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: t.total }], createdAt: now, pos:true };
+    if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: r2(t.total - loyUse(t.total).v) }], createdAt: now, pos:true };
   }
+  const loy = loyPost(main, pay, customerId, t.total, ret, now); pay = loy.pay;
   state.vouchers.push(main); if(pay) state.vouchers.push(pay);
   const btn = document.getElementById('posCompleteSale'); if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
   await saveVouchers();
+  if(loy.text) await uaeSaveField('loyPts');
   try{ main.entries.forEach(e => trackLedgerUsage(main.type, e.ledgerId)); if(pay) pay.entries.forEach(e => trackLedgerUsage(pay.type, e.ledgerId)); }catch(e){}
   try{ logVoucherAudit('create', main.id, null, voucherAuditSnapshot(main)); if(pay) logVoucherAudit('create', pay.id, null, voucherAuditSnapshot(pay)); }catch(e){}
   const shouldPrint = !ret && currentCompany.posAlwaysPrint!==false;
-  toast(ret ? `↩ Return completed — ₹${fmt(t.total)}${pay ? ' refunded' : ''}` : `✓ Sale completed — ₹${fmt(t.total)}`, { type:'success' });
+  toast((ret ? `↩ Return completed — ₹${fmt(t.total)}${pay ? ' refunded' : ''}` : `✓ Sale completed — ₹${fmt(t.total)}`) + loy.text, { type:'success' });
   pos = newPosCart();
   render();
   if(shouldPrint) printInvoiceForVoucher(main.id);
@@ -105110,10 +105086,12 @@ function cosObligations(){
   (C.custom || []).forEach(o => push({ ...o, key:'own|' + o.id, cat:o.cat || 'Own' }));
   return out.filter(o => !o.due || o.status!=='done' || cosDays(o.due) >= -400).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
 }
-function cosIndiaDues(today){
+// ahead: when the last two months had payroll, TDS or TCS, expect the same for this many coming months (for reminders)
+function cosIndiaDues(today, ahead){
   const L = [], ml = mk => new Date(mk + '-01T00:00:00').toLocaleDateString('en-GB', { month:'long', year:'numeric' }), lo = aiAddMonths(today.slice(0, 7), -14), act25 = mk => mk >= '2026-04';
   const pay = new Map(); (state.salaryVouchers || []).filter(s => !s.voided && s.month >= lo).forEach(s => { const o = pay.get(s.month) || { tds:0, pf:0, esi:0 }; o.tds += cosN(s.tds); o.pf += cosN(s.pf); o.esi += cosN(s.esi); pay.set(s.month, o); });
   const ded = new Map(); (state.taxDeductions || []).filter(r => r.date && r.kind && r.date.slice(0, 7) >= lo && cosN(r.taxAmount)).forEach(r => { const mk = r.date.slice(0, 7), o = ded.get(mk) || {}; o[r.kind] = (o[r.kind] || 0) + cosN(r.taxAmount); ded.set(mk, o); });
+  if(ahead) [pay, ded].forEach(M => { const last = [...M.keys()].sort().pop(); if(last && last >= aiAddMonths(today.slice(0, 7), -2)) for(let i = 1; i <= ahead; i++){ const k = aiAddMonths(last, i); if(!M.has(k)) M.set(k, { ...M.get(last) }); } });
   const months = [...new Set([...pay.keys(), ...ded.keys()])].sort(), QE = { 6:'07-31', 9:'10-31', 12:'01-31', 3:'05-31' }, Q = new Map();
   months.forEach(mk => { const [y, m] = mk.split('-').map(Number), p = pay.get(mk) || { tds:0, pf:0, esi:0 }, d = ded.get(mk) || {}, what = [d.TDS && 'suppliers', p.tds > 0 && 'salaries'].filter(Boolean).join(' and ');
     if(what) L.push({ key:'in|tds|' + mk, title:`TDS payment (${what}) for ${ml(mk)}`, cat:'TDS', due:tdsDueDateForDeductionMonth(y, m - 1), law:'Income-tax Act — pay by the 7th (March: 30 April)', pen:'Interest 1.5% a month' });
@@ -105127,7 +105105,7 @@ function cosIndiaDues(today){
     if(q.c) L.push({ key:'in|qc|' + qk, title:`TCS return ${n ? 'Form 143 (was 27EQ)' : 'Form 27EQ'} — ${lab}`, cat:'TDS', due:m===12 ? `${y + 1}-01-15` : `${y}-${{ 3:'05-15', 6:'07-15', 9:'10-15' }[m]}`, law:'Quarterly TCS statement', pen:'Late fee ₹200 a day' }); });
   // advance tax: only the next instalment (whether it applies depends on the year's tax, so it is never counted as late)
   const y = +today.slice(0, 4), nx = [`${y}-03-15`, `${y}-06-15`, `${y}-09-15`, `${y}-12-15`, `${y + 1}-03-15`].find(d => d >= today);
-  L.push({ key:'in|adv|' + nx, title:'Advance tax instalment — if tax for the year is ₹10,000 or more', cat:'Income tax', due:nx, law:'Income-tax Act — 15 June, September, December and March', pen:'Interest 1% a month' });
+  (ahead ? [0, 1].flatMap(n => ['03-15','06-15','09-15','12-15'].map(x => `${y + n}-${x}`)).filter(d => d >= today) : [nx]).forEach(nx => {L.push({ key:'in|adv|' + nx, title:'Advance tax instalment — if tax for the year is ₹10,000 or more', cat:'Income tax', due:nx, law:'Income-tax Act — 15 June, September, December and March', pen:'Interest 1% a month' }); });
   if(/company|limited|llp|\bltd\b/i.test((currentCompany || {}).constitution || '')){ const fy = today >= `${y}-04-01` ? y : y - 1; L.push({ key:'in|itr|' + fy, title:`Income-tax return for the year ended 31 March ${fy}`, cat:'Income tax', due:`${fy}-10-31`, law:'Companies and audited businesses — 31 October', pen:'Late fee up to ₹5,000 plus interest' }); }
   return L;
 }
@@ -105187,7 +105165,7 @@ function cosCcView(){
   const grp = cosUi.g ? cosGroupView() : '';
   const overN = L.filter(o => o.status==='overdue').length, bulk = `<div class="cos-row cos-bulk"><label>Track filings from <input type="date" data-cos-from value="${cosA(cosTrackFrom())}" ${ro}></label><label>Filed up to <input type="date" id="cosUpTo" value="${cosA(afAddDays(cosToday(), -1))}" ${ro}></label>${cosBtn(`Mark all filed up to this date${overN ? ` (${overN} overdue)` : ''}`, 'bulkdone')}${(cosS().bulk || []).length ? cosBtn('Undo last', 'bulkundo') : ''}</div>${cosEarlier ? `<p class="muted ai-small">${cosEarlier} older filing${cosEarlier===1 ? '' : 's'} fell due before your books begin and ${cosEarlier===1 ? 'is' : 'are'} not counted.</p>` : ''}`;
   const custom = `<details class="cos-det"><summary>Add your own deadline</summary><div class="uae-form uae-form-2"><label>What <input type="text" id="cosCuT" placeholder="e.g. Renew trade licence" ${ro}></label><label>Due <input type="date" id="cosCuD" ${ro}></label><label>Area <input type="text" id="cosCuC" placeholder="Licence" ${ro}></label><label>Penalty if missed <input type="text" id="cosCuP" ${ro}></label></div>${cosBtn('Add', 'cuadd', {}, '')}</details>`;
-  return `${grp}${inxPanel('Compliance health', top)}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, bulk + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}`;
+  return `${grp}${inxPanel('Compliance health', top)}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, `<p class="rem-strip"><span>🔔 Get these dates as reminders on your phone, even when the app is closed.</span><button type="button" class="btn small" data-rem-open>Set reminders</button></p>` + bulk + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}`;
 }
 function cosGroupView(){
   const snap = cosSnapAll(), mine = (typeof visibleCompanies==='function' ? visibleCompanies() : companies).filter(c => !c.sharedDemo || snap[c.id]);
@@ -106277,7 +106255,7 @@ function teamNotes(notes, who){
 function teamNumbers(){
   if(!vxSeriesOn() || isReadOnlyMode()) return;
   const meta = vxStore().meta, by = new Map();
-  state.vouchers.forEach(v => { const no = meta[v.id] && meta[v.id].no; if(no){ if(!by.has(no)) by.set(no, []); by.get(no).push(v); } });
+  state.vouchers.forEach(v => { const no = meta[v.id] && !meta[v.id].tno && meta[v.id].no; if(no){ if(!by.has(no)) by.set(no, []); by.get(no).push(v); } });
   for(const [no, vs] of by){
     if(vs.length < 2 || !vs.some(v => teamJustIn(v.id))) continue;
     const last = vs.slice().sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '') || String(a.id).localeCompare(String(b.id))).pop();
@@ -106387,6 +106365,640 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   .tm-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 14px;border:1px solid var(--gold);border-radius:10px;background:var(--surface);font-size:13px}
   @media(max-width:640px){.tm-two{grid-template-columns:1fr}}
 </style>`);
+
+/* =====================================================================================================
+   Reminders when the app is closed (h114, Dec 2026)
+   1. A calendar file with every filing date of the coming year and an alert before each one. The phone's own
+      calendar gives the alert, so it works on every phone and computer with nothing running.
+   2. Where the browser allows it (the app installed from Chrome or Edge), the service worker looks at the saved
+      dates about once a day and shows a notification. The list stays on this device.
+   Nothing is sent to a server. E-mail or server push would need the paid Firebase plan.
+   ===================================================================================================== */
+const REM_CACHE = 'rb-reminders', REM_URL = '/rb-reminders.json', REM_AHEAD = 12;
+let remBgState = '';   // 'on' | 'install' | 'none' | 'off'
+function remKey(){ return 'rb_rem_' + ((currentCompany || {}).id || ''); }
+function remSet(){
+  let s = {}; try{ s = JSON.parse(localStorage.getItem(remKey()) || '{}') || {}; }catch(e){}
+  return { days: Array.isArray(s.days) ? s.days.filter(n => [0, 1, 3, 7].includes(n)) : [3, 0], time: /^\d\d:\d\d$/.test(s.time || '') ? s.time : '09:00', skip: Array.isArray(s.skip) ? s.skip : [] };
+}
+function remSave(p){ const s = { ...remSet(), ...p }; try{ localStorage.setItem(remKey(), JSON.stringify(s)); }catch(e){} return s; }
+// Every open filing date from today to a year ahead, for the open company.
+function remDues(){
+  const today = cosToday(), end = addDays(today, 366), seen = new Set(), out = [], done = cosS().done || {};
+  const add = (title, cat, due, key, time) => { const k = title + '|' + due; if(!due || due < today || due > end || seen.has(k)) return; seen.add(k); out.push({ k:key, t:title, c:cat || 'Other', d:due, ...(time ? { h:time } : {}) }); };
+  cosObligations().forEach(o => { if(o.due && !['done','info'].includes(o.status)) add(o.title, o.cat, o.due, o.key); else if(o.due) seen.add(o.title + '|' + o.due); });
+  if(rbIsIndia()){
+    if((currentCompany || {}).gstin) try{ gstccReturns(REM_AHEAD).filter(o => ['soon','upcoming'].includes(o.status)).forEach(o => { const t = `${o.form} — ${o.label}`, k = `cal|gstReturn|${t}|${o.due}`; if(!done[k]) add(t, 'GST', o.due, k); }); }catch(e){ console.error(e); }
+    try{ cosIndiaDues(today, REM_AHEAD).forEach(o => { if(!done[o.key]) add(o.title, o.cat, o.due, o.key); }); }catch(e){ console.error(e); }
+  }
+  try{ mxCalOccurrences().forEach(({ ev, date }) => { if(!(ev.done || []).includes(date)) add(ev.title, 'My events', date, 'my|' + ev.id + '|' + date, ev.time); }); }catch(e){}
+  return out.sort((a, b) => a.d.localeCompare(b.d) || a.t.localeCompare(b.t));
+}
+function remPicked(){ const s = remSet(); return remDues().filter(o => !s.skip.includes(o.c)); }
+function remLead(n){ return n===0 ? 'Due today' : n===1 ? 'Due tomorrow' : `Due in ${n} days`; }
+// One calendar entry per alert day, at a set time (an all-day entry gives no alert on many phones). The same date
+// always has the same id, so adding a newer file updates the entries instead of repeating them.
+function remIcs(list, s){
+  const co = currentCompany || {}, enc = new TextEncoder(), today = cosToday(), stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z', L = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//The Reckoning Books//Reminders//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH'];
+  const groups = new Map(); list.forEach(o => { const k = o.d + (o.h ? '|' + o.h + '|' + o.k : ''); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(o); });
+  groups.forEach((g, gk) => s.days.forEach(n => {
+    const day = addDays(g[0].d, -n); if(day < today) return;
+    const time = (n===0 && g[0].h) || s.time, title = g.length===1 ? g[0].t : `${g.length} filings: ${g.map(o => o.t).join(', ')}`;
+    L.push('BEGIN:VEVENT', `UID:rb-${n}-${gk.replace(/[^A-Za-z0-9-]/g, '_')}-${co.id || 'co'}@reckoning-books`, `DTSTAMP:${stamp}`, `SEQUENCE:${Math.floor(Date.now() / 60000) - 29000000}`,
+      `DTSTART:${day.replace(/-/g, '')}T${time.replace(':', '')}00`, 'DURATION:PT15M', `SUMMARY:${icsEscape(`${remLead(n)}: ${title} — ${co.name || ''}`)}`,
+      `DESCRIPTION:${icsEscape(g.map(o => `${o.t} — due ${uaeDate(o.d)}`).join('\n') + '\n\nFrom The Reckoning Books. Check the date with the tax office or your accountant.')}`,
+      'TRANSP:TRANSPARENT', 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEscape(remLead(n) + ': ' + title)}`, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }));
+  L.push('END:VCALENDAR');
+  // a line may hold 75 bytes; longer ones continue on the next line after a space
+  return L.map(x => { let out = '', cur = '', n = 0; for(const ch of x){ const b = enc.encode(ch).length; if(n + b > 73){ out += cur + '\r\n '; cur = ''; n = 1; } cur += ch; n += b; } return out + cur; }).join('\r\n') + '\r\n';
+}
+function remDownload(){
+  const s = remSet(), list = remPicked(); if(!s.days.length){ toast('Choose when to be reminded'); return; } if(!list.length){ toast('There are no open dates to add'); return; }
+  uaeDownload(`Reminders_${((currentCompany || {}).name || 'company').replace(/[^A-Za-z0-9]+/g, '_')}.ics`, remIcs(list, s), 'text/calendar;charset=utf-8');
+  toast('Now open the downloaded file and choose “Add all”', { type:'success', duration:6000 });
+}
+/* ---- notifications from the service worker ---- */
+async function remCacheRead(){ try{ const c = await caches.open(REM_CACHE), r = await c.match(REM_URL); return r ? await r.json() : null; }catch(e){ return null; } }
+async function remCacheClear(){ try{ await caches.delete(REM_CACHE); }catch(e){} }
+async function remCacheSave(){
+  if(!('caches' in window) || !currentCompany || !currentUser || isDemoUser || isSharedDemoId(currentCompany.id) || adminViewOnlyCompanyId || !notificationsEnabled()) return false;
+  const s = remSet(), today = cosToday(), old = await remCacheRead(), D = old && old.u===currentUser.id ? old : { u:currentUser.id, cos:{}, sent:{} };
+  const late = cosObligations().filter(o => o.status==='overdue' && o.days >= -30 && !s.skip.includes(o.cat)).map(o => ({ k:o.key, t:o.title, d:o.due }));
+  D.cos[currentCompany.id] = { name:currentCompany.name || '', days:s.days, items: late.concat(remPicked().filter(o => o.d <= addDays(today, 100)).map(o => ({ k:o.k, t:o.t, d:o.d }))) };
+  Object.keys(D.sent || (D.sent = {})).forEach(k => { if(D.sent[k] < addDays(today, -150)) delete D.sent[k]; });
+  try{ const c = await caches.open(REM_CACHE); await c.put(REM_URL, new Response(JSON.stringify(D), { headers:{ 'Content-Type':'application/json' } })); return true; }catch(e){ return false; }
+}
+async function remBackground(on){
+  remBgState = 'none';
+  try{
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if(!reg || !reg.periodicSync) return remBgState;
+    if(!on){ await reg.periodicSync.unregister('rb-due'); return remBgState = 'off'; }
+    const p = await navigator.permissions.query({ name:'periodic-background-sync' }); if(p.state!=='granted') return remBgState = 'install';
+    await reg.periodicSync.register('rb-due', { minInterval: 12 * 3600 * 1000 }); remBgState = 'on';
+  }catch(e){ console.warn('Background reminders are not available', e); }
+  return remBgState;
+}
+async function remRefresh(tell){
+  if(!notificationsEnabled() || !('Notification' in window) || Notification.permission!=='granted') return;
+  if(!(await remCacheSave())) return; await remBackground(true);
+  if(tell && navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type:'rb-check-due' });
+}
+enterCompanyApp = (o => async function(){ const r = await o.apply(this, arguments); setTimeout(() => remRefresh(true).catch(() => {}), 3000); return r; })(enterCompanyApp);
+RBZ.afterWrite = (o => { let t = null; return function(path){ o.apply(this, arguments); if(!currentCompany || path!=='companies/' + currentCompany.id || !notificationsEnabled()) return; clearTimeout(t); t = setTimeout(() => remRefresh(false).catch(() => {}), 5000); }; })(RBZ.afterWrite);
+
+function remModal(){
+  const s = remSet(), all = currentCompany ? remDues() : [], cats = [...new Set(all.map(o => o.c))].sort(), list = all.filter(o => !s.skip.includes(o.c)), can = 'Notification' in window, perm = can ? Notification.permission : '', on = notificationsEnabled() && perm==='granted';
+  const bg = !on ? '' : remBgState==='on' ? '<p class="rem-ok">✓ Also checks about once a day when the app is closed. Your browser decides the exact time.</p>'
+    : '<p class="muted rem-small">On this device, alerts come only while the app is open. For alerts when it is closed, use the calendar above, or install the app from Chrome or Edge.</p>';
+  return `<div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true" aria-labelledby="remTitle"><div class="modal-card rem-card">
+    <div class="panel-head"><h2 id="remTitle">🔔 Reminders</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
+    <div class="panel-body">
+      <h3>In your phone's calendar</h3>
+      <p class="muted">Adds the filing dates of the coming year to your calendar, with an alert before each one. It works when the app is closed, on any phone or computer.</p>
+      <div class="rem-row" role="group" aria-label="Remind me">${[[7, '7 days before'], [3, '3 days before'], [1, 'The day before'], [0, 'On the day']].map(([n, l]) => `<label><input type="checkbox" data-rem-day="${n}" ${s.days.includes(n) ? 'checked' : ''}> ${l}</label>`).join('')}<label>at <input type="time" data-rem-time value="${s.time}"></label></div>
+      ${cats.length > 1 ? `<div class="rem-row" role="group" aria-label="What to include">${cats.map(c => `<label><input type="checkbox" data-rem-cat="${escapeAttr(c)}" ${s.skip.includes(c) ? '' : 'checked'}> ${escapeHtml(c)} (${all.filter(o => o.c===c).length})</label>`).join('')}</div>` : ''}
+      ${list.length ? `<ul class="rem-list">${list.slice(0, 5).map(o => `<li><span>${escapeHtml(o.t)}</span><b>${escapeHtml(uaeDate(o.d))}</b></li>`).join('')}</ul>${list.length > 5 ? `<p class="muted rem-small">and ${list.length - 5} more, up to ${escapeHtml(uaeDate(list[list.length - 1].d))}</p>` : ''}` : '<p class="muted">There are no open dates for this company yet. Add your tax registration, or your own events in the Calendar.</p>'}
+      <button type="button" class="btn" data-rem-get ${list.length && s.days.length ? '' : 'disabled'}>Add ${list.length} date${list.length===1 ? '' : 's'} to my calendar</button>
+      <details class="rem-how"><summary>How to add the file</summary><ul><li><b>iPhone, iPad, Mac:</b> open the file and tap Add All.</li><li><b>Outlook:</b> open the file and choose Import.</li><li><b>Android and Google Calendar:</b> open the file with your calendar app. If it does not open, go to calendar.google.com on a computer, then Settings, then Import. Google gives alerts by its own notification setting, so check it is on.</li></ul><p class="muted rem-small">Later, add a new file to bring in new dates. Dates you already have are updated, not repeated. Monthly payroll and TDS dates are expected ones, based on your last months.</p></details>
+      <h3>On this device</h3>
+      <p class="muted">Alerts for filing dates, approvals waiting for you, overdue invoices and low stock.</p>
+      ${!can ? '<p class="rem-bad">This browser does not support notifications.</p>' : perm==='denied' ? '<p class="rem-bad">Notifications are blocked for this site. Allow them in your browser settings, then come back here.</p>' : `<label class="rem-switch"><input type="checkbox" id="notificationsEnabledChk" ${on ? 'checked' : ''}> Show alerts on this device</label>${bg}`}
+    </div></div></div>`;
+}
+document.addEventListener('click', e => {
+  const t = e.target; if(!t || !t.closest) return;
+  if(t.closest('[data-rem-open]')){ if(!currentCompany) return; modal = 'notificationsSettings'; render(); return; }
+  if(t.closest('[data-rem-get]')) remDownload();
+  if(t.closest('#sidebarUserLogoutBtn, #gwLogOutLink')) remCacheClear(); // signing out by hand takes the saved dates off this device
+});
+document.addEventListener('change', async e => {
+  const t = e.target; if(!t || !t.dataset || modal!=='notificationsSettings') return;
+  if(t.dataset.remDay!=null){ const n = +t.dataset.remDay, d = new Set(remSet().days); if(t.checked) d.add(n); else d.delete(n); remSave({ days:[...d].sort((a, b) => b - a) }); }
+  else if(t.dataset.remTime!=null){ if(t.value) remSave({ time:t.value }); }
+  else if(t.dataset.remCat!=null){ const k = new Set(remSet().skip); if(t.checked) k.delete(t.dataset.remCat); else k.add(t.dataset.remCat); remSave({ skip:[...k] }); }
+  else if(t.id==='notificationsEnabledChk'){
+    if(t.checked){
+      let p = Notification.permission; if(p==='default') p = await Notification.requestPermission().catch(() => 'denied');
+      if(p!=='granted'){ setNotificationsEnabled(false); toast('Alerts were not allowed by the browser'); render(); return; }
+      setNotificationsEnabled(true); toast('Alerts are on for this device', { type:'success' }); checkAndFireLocalNotifications();
+    } else { setNotificationsEnabled(false); await remBackground(false); await remCacheClear(); toast('Alerts are off on this device'); render(); return; }
+  } else return;
+  await remRefresh(t.id==='notificationsEnabledChk').catch(() => {}); if(modal==='notificationsSettings') render();
+});
+document.head.insertAdjacentHTML('beforeend', `<style>
+  .rem-card{width:min(560px,94vw);max-height:90vh;overflow:auto}.rem-card h3{margin:18px 0 6px;font-size:15px}.rem-card h3:first-child{margin-top:0}
+  .rem-card p{font-size:13px;line-height:1.6;margin:0 0 10px}.rem-small{font-size:12px!important}
+  .rem-row{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0 0 12px;font-size:13px}.rem-card .rem-row label,.rem-card .rem-switch{display:inline-flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;font-size:13px;font-weight:500;color:var(--ink)}.rem-row input[type=time]{width:auto;padding:4px 8px}
+  .rem-list{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--border);border-radius:10px}.rem-list li{display:flex;justify-content:space-between;gap:12px;padding:8px 12px;font-size:13px;border-top:1px solid var(--border)}.rem-list li:first-child{border-top:0}.rem-list b{white-space:nowrap;font-weight:600}
+  .rem-how{margin:12px 0 0;font-size:13px}.rem-how summary{cursor:pointer;color:var(--accent1)}.rem-how ul{padding-left:18px;line-height:1.6}
+  .rem-ok{color:var(--credit)}.rem-bad{color:var(--debit)}.rem-switch{font-size:13px;margin:0 0 8px}
+  .rem-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;font-size:13px}
+</style>`);
+
+/* =====================================================================================================
+   Full move from Tally (h115, Dec 2026): vouchers and stock items too, not only ledgers.
+   The Import window also reads Tally's voucher XML (Day Book, all vouchers). Everything is shown before it is
+   added. The same file can be chosen again: a voucher keeps one id made from Tally's own id, so nothing comes in twice.
+   Opening balances: a balance "as on" a date already holds everything before it. When older vouchers are added, the
+   openings are taken back by the same amounts, so today's balances stay as they are.
+   ===================================================================================================== */
+const TAL_BASE = { 'sales':'Sales', 'purchase':'Purchase', 'payment':'Payment', 'receipt':'Receipt', 'contra':'Contra', 'journal':'Journal', 'credit note':'Credit Note', 'debit note':'Debit Note', 'payroll':'Journal' };
+const TAL_SKIP = [[/stock journal|physical stock|manufactur|material (in|out)/, 'Stock journals and physical stock'], [/order/, 'Orders'], [/delivery note|receipt note|rejection/, 'Delivery and receipt notes'], [/memo|reversing/, 'Memo and reversing entries'], [/attendance/, 'Attendance']];
+let talUndo = null;
+const talPause = () => new Promise(r => setTimeout(r, 0));
+const talHash = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
+// One block of the file as a small tree; the text stays raw until it is asked for.
+function talTree(xml){
+  const root = { t:'', k:[], x:'', a:'' }, st = [root], re = /<(\/?)([A-Za-z0-9_.:]+)([^>]*)>/g; let m, last = 0;
+  while((m = re.exec(xml))){
+    const top = st[st.length - 1]; if(m.index > last) top.x += xml.slice(last, m.index); last = re.lastIndex; const tag = m[2].toUpperCase();
+    if(m[1]){ for(let i = st.length - 1; i > 0; i--) if(st[i].t===tag){ st.length = i; break; } }
+    else { const n = { t:tag, k:[], x:'', a:m[3] }; top.k.push(n); if(!/\/\s*$/.test(m[3])) st.push(n); }
+  }
+  return root.k[0] || root;
+}
+const talGet = (n, tag) => { const c = n.k.find(k => k.t===tag); return c ? rbImpEnt(c.x) : ''; };
+const talAll = (n, ...tags) => n.k.filter(k => tags.includes(k.t));
+const talAttr = (n, a) => { const m = new RegExp('\\b' + a + '="([^"]*)"', 'i').exec(n.a || ''); return m ? rbImpEnt(m[1]) : ''; };
+const talDeep = (n, tag) => { for(const k of n.k){ if(k.t===tag){ const v = rbImpEnt(k.x); if(v) return v; } const d = talDeep(k, tag); if(d) return d; } return ''; };
+// "-1180.00", "$100 @ 83/$ = -8300.00", "10 Nos", "118.00/Nos"
+function talNum(s){ s = String(s || ''); if(s.includes('=')) s = s.slice(s.lastIndexOf('=') + 1); const m = /-?\s*[\d,]*\.?\d+/.exec(s.replace(/\(-\)/g, '-')); return m ? Number(m[0].replace(/[\s,]/g, '')) || 0 : 0; }
+const talUnit = s => { const m = /[\d.]\s*([A-Za-z][A-Za-z.]*)/.exec(String(s || '')); return m ? m[1].replace(/\./g, '').toUpperCase() : ''; };
+const talDate = s => { const m = /^(\d{4})(\d\d)(\d\d)$/.exec(String(s || '').trim()); return m ? vxOkDate(`${m[1]}-${m[2]}-${m[3]}`) : vxParseDate(s); };
+function talBlocks(xml, tag){ const out = [], open = new RegExp('<' + tag + '(?=[\\s>])', 'gi'), end = '</' + tag + '>'; let m; while((m = open.exec(xml))){ const e = xml.indexOf(end, m.index); if(e < 0) break; out.push(xml.slice(m.index, e + end.length)); open.lastIndex = e + end.length; } return out; }
+
+async function talParse(xml){
+  const types = {}, skipped = {}, list = [], items = new Map(), seen = new Map();
+  talBlocks(xml, 'VOUCHERTYPE').forEach(b => { const n = talTree(b), name = talAttr(n, 'NAME') || talGet(n, 'NAME'); if(name) types[name.toLowerCase()] = talGet(n, 'PARENT').toLowerCase(); });
+  const baseOf = t => { let k = String(t || '').toLowerCase(), i = 0; while(!TAL_BASE[k] && types[k] && types[k]!==k && i++ < 6) k = types[k]; if(TAL_BASE[k]) return TAL_BASE[k]; const s = TAL_SKIP.find(x => x[0].test(k)); if(s) return { skip:s[1] };
+    const h = Object.keys(TAL_BASE).sort((a, b) => b.length - a.length).find(x => k.includes(x)); return h ? TAL_BASE[h] : /invoice/.test(k) ? 'Sales' : ''; };
+  const skip = why => { skipped[why] = (skipped[why] || 0) + 1; };
+  talBlocks(xml, 'STOCKITEM').forEach(b => {
+    const n = talTree(b), name = talAttr(n, 'NAME') || talDeep(n, 'NAME'); if(!name) return;
+    const q = talGet(n, 'OPENINGBALANCE'), qty = talNum(q), val = Math.abs(talNum(talGet(n, 'OPENINGVALUE'))), rate = Math.abs(talNum(talGet(n, 'OPENINGRATE')));
+    let gst = 0; const walk = x => x.k.forEach(k => { if(k.t==='RATEDETAILS.LIST' && /integrated|igst/i.test(talGet(k, 'GSTRATEDUTYHEAD'))) gst = talNum(talGet(k, 'GSTRATE')) || gst; walk(k); }); walk(n);
+    items.set(name.toLowerCase(), { name, group:talGet(n, 'PARENT'), unit:talGet(n, 'BASEUNITS').replace(/\./g, '').toUpperCase() || talUnit(q), hsn:(talDeep(n, 'HSNCODE') || talDeep(n, 'HSN')).replace(/\D/g, ''), gstRate:gst, openingQty:qty, openingRate:r2(rate || (qty ? val / Math.abs(qty) : 0)), master:true });
+  });
+  const blocks = talBlocks(xml, 'VOUCHER');
+  for(let i = 0; i < blocks.length; i++){
+    if(i % 400===399) await talPause();
+    const n = talTree(blocks[i]), tname = talGet(n, 'VOUCHERTYPENAME') || talAttr(n, 'VCHTYPE'), base = baseOf(tname);
+    if(/^delete$/i.test(talAttr(n, 'ACTION')) || /^yes$/i.test(talGet(n, 'ISDELETED'))){ skip('Deleted in Tally'); continue; }
+    if(/^yes$/i.test(talGet(n, 'ISCANCELLED'))){ skip('Cancelled in Tally'); continue; }
+    if(/^yes$/i.test(talGet(n, 'ISOPTIONAL'))){ skip('Optional vouchers'); continue; }
+    if(base && base.skip){ skip(base.skip); continue; }
+    const lines = [], inv = [];
+    const add = (name, amt) => { if(name && amt) lines.push({ name, amt:r2(amt) }); };
+    let led = talAll(n, 'ALLLEDGERENTRIES.LIST').filter(e => talGet(e, 'LEDGERNAME')); if(!led.length) led = talAll(n, 'LEDGERENTRIES.LIST');
+    led.forEach(e => { add(talGet(e, 'LEDGERNAME'), talNum(talGet(e, 'AMOUNT'))); inv.push(...talAll(e, 'INVENTORYALLOCATIONS.LIST')); });
+    // an item invoice keeps the sales or purchase ledger inside each stock line
+    talAll(n, 'ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST').forEach((e, _, all) => { if(e.t==='INVENTORYENTRIES.LIST' && all.some(x => x.t==='ALLINVENTORYENTRIES.LIST')) return; inv.push(e); talAll(e, 'ACCOUNTINGALLOCATIONS.LIST').forEach(a => add(talGet(a, 'LEDGERNAME'), talNum(talGet(a, 'AMOUNT')))); });
+    const by = new Map(); lines.forEach(l => { const k = l.name.toLowerCase() + (l.amt < 0 ? '|d' : '|c'), o = by.get(k); if(o) o.amt = r2(o.amt + l.amt); else by.set(k, { ...l }); });
+    const entries = [...by.values()].map(l => ({ name:l.name, dr:l.amt < 0 ? -l.amt : 0, cr:l.amt > 0 ? l.amt : 0 })), dr = r2(entries.reduce((s, e) => s + e.dr, 0)), cr = r2(entries.reduce((s, e) => s + e.cr, 0));
+    const date = talDate(talGet(n, 'DATE')), no = talGet(n, 'VOUCHERNUMBER'), stock = inv.map(e => { const q = talGet(e, 'BILLEDQTY') || talGet(e, 'ACTUALQTY'), qty = Math.abs(talNum(q)), amt = Math.abs(talNum(talGet(e, 'AMOUNT'))); return { name:talGet(e, 'STOCKITEMNAME'), qty, rate:r2(qty && amt ? amt / qty : Math.abs(talNum(talGet(e, 'RATE')))), unit:talUnit(q) }; }).filter(x => x.name && x.qty > 0);
+    const guid = talGet(n, 'GUID') || talAttr(n, 'REMOTEID'), raw = guid || [date, tname, no, entries.map(e => [e.name, e.dr, e.cr].join(':')).join('|')].join('#'), c = seen.get(raw) || 0; seen.set(raw, c + 1); if(guid && c) continue; // Tally can list one voucher twice in a file
+    const v = { id:'tv_' + talHash(raw + (c ? '#' + c : '')), date, tname, no, ref:talGet(n, 'REFERENCE'), narration:talGet(n, 'NARRATION').slice(0, 500), party:talGet(n, 'PARTYLEDGERNAME'), entries, items:stock, total:dr, type:base || '', why:'' };
+    if(!date || date==='bad') v.why = 'No readable date'; else if(entries.length < 2) v.why = 'No amounts in it'; else if(Math.abs(dr - cr) > 0.05) v.why = `Not balanced: Dr ${fmt(dr)}, Cr ${fmt(cr)}`;
+    else if(dr!==cr){ const big = entries.slice().sort((a, b) => (b.dr + b.cr) - (a.dr + a.cr))[0]; if(big.dr) big.dr = r2(big.dr + cr - dr); else big.cr = r2(big.cr + dr - cr); v.total = r2(entries.reduce((s, e) => s + e.dr, 0)); } // a paisa lost in Tally's own rounding
+    stock.forEach(s => { const k = s.name.toLowerCase(); if(!items.has(k)) items.set(k, { name:s.name, group:'', unit:s.unit, hsn:'', gstRate:0, openingQty:0, openingRate:0 }); const it = items.get(k); it.used = true; if(['Sales'].includes(v.type)) it.rate = s.rate; else if(it.rate==null) it.rate = s.rate; });
+    list.push(v);
+  }
+  return { list, skipped, items:[...items.values()] };
+}
+/* ---- matching with the books ---- */
+// Tally's own tax ledgers → the app's GST ledgers, so GST returns fill by themselves.
+function talGstLedger(name, group, type, dr){
+  if(!rbIsIndia() || !/\b(output|input|itc)?[\s_-]*(cgst|sgst|utgst|igst|central tax|state tax|integrated tax)\b/i.test(name) || /interest|late|fee|penalt|rcm|reverse|expense|round/i.test(name) || (group && group!=='duties')) return '';
+  const h = /igst|integrated/i.test(name) ? 'i' : /cgst|central/i.test(name) ? 'c' : 's', out = /output|sales|payable/i.test(name) ? true : /input|itc|purchase|credit/i.test(name) ? false : ['Sales','Credit Note'].includes(type) ? true : ['Purchase','Debit Note'].includes(type) ? false : true;
+  const id = 'l_' + (out ? 'o' : 'i') + h + 'gst'; return ledgerOf(id) ? id : '';
+}
+function talFyStart(d){ const m = ((currentCompany || {}).fyStart || '2026-04-01').slice(5) || '04-01', y = +d.slice(0, 4); return d.slice(5) >= m ? `${y}-${m}` : `${y - 1}-${m}`; }
+function talPrepare(T, rows){
+  const byName = new Map(state.ledgers.map(l => [l.name.toLowerCase().trim(), l])), inFile = new Map(rows.filter(r => r.status!=='dupe').map(r => [r.name.toLowerCase().trim(), r]));
+  // ledgers that only appear inside vouchers: guess the group from how they are used
+  const miss = new Map();
+  T.list.forEach(v => { if(!v.why) v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); if(byName.has(k) || inFile.has(k)) return; if(!miss.has(k)) miss.set(k, { name:e.name, n:0, cust:0, supp:0, main:0, dr:0 }); const m = miss.get(k); m.n++; m.dr += e.dr - e.cr;
+    const party = v.party.toLowerCase().trim()===k; if(party && ['Sales','Credit Note'].includes(v.type)) m.cust++; if(party && ['Purchase','Debit Note'].includes(v.type)) m.supp++; if(!party && v.type==='Sales' && e.cr) m.main++; if(!party && v.type==='Purchase' && e.dr) m.main--; }); });
+  const isTax = n => /\b(cgst|sgst|utgst|igst|gst|vat|tds|tcs|cess)\b/i.test(n);
+  [...miss.values()].forEach(m => {
+    const s = suggestGroupForImportedLedgerName(m.name, m.dr >= 0), g = m.cust && m.cust >= m.supp ? 'sundeb' : m.supp ? 'sundcr' : isTax(m.name) ? 'duties' : s.confidence==='high' ? s.groupId : m.main > 0 ? 'sales' : m.main < 0 ? 'purch' : s.groupId;
+    rows.push({ name:m.name, srcGroup:'Seen in vouchers', groupId:g, opening:0, gstin:'', pan:'', state:'', address:'', mobile:'', email:'', creditDays:'', creditLimit:'', i:rows.length, confidence:m.cust || m.supp || isTax(m.name) || s.confidence==='high' ? 'high' : 'low', partyType:g==='sundeb' ? 'customer' : g==='sundcr' ? 'supplier' : '', status:'new', existingId:'', include:true, need:true });
+  });
+  // what is already in the books
+  const ids = new Set(state.vouchers.map(v => v.id)), sig = new Map(); state.vouchers.forEach(v => { const k = [v.date, v.type, r2(voucherAmount(v))].join('|'); if(!sig.has(k)) sig.set(k, []); sig.get(k).push(new Set((v.entries || []).map(e => e.ledgerId))); });
+  let first = '';
+  T.list.forEach(v => { v.on = false;
+    if(v.why){ v.st = 'bad'; return; } if(!v.type) v.type = 'Journal';
+    if(ids.has(v.id)){ v.st = 'have'; return; }
+    if(currentCompany.lockDate && v.date <= currentCompany.lockDate){ v.st = 'lock'; return; }
+    const led = v.entries.map(e => (byName.get(e.name.toLowerCase().trim()) || {}).id).filter(id => id && !GST_LEDGER_IDS.has(id));
+    v.st = (sig.get([v.date, v.type, v.total].join('|')) || []).some(s => led.length > 1 && led.every(x => s.has(x))) ? 'like' : 'new'; v.on = v.st==='new'; if(v.on && (!first || v.date < first)) first = v.date; });
+  const own = state.vouchers.length || state.ledgers.some(l => Number(l.opening)), co = currentCompany || {};
+  T.first = first; T.openDate = own ? (co.booksFrom || co.fyStart || '') : first ? talFyStart(first) : (co.booksFrom || co.fyStart || ''); T.gst = rbIsIndia(); T.filed = true; T.show = 100;
+  T.items = T.items.filter(x => x.used || x.master);
+  return T;
+}
+function talChosen(T){ return T.list.filter(v => v.on); }
+// what an import does to each balance, without touching the books
+function talPlan(){
+  const T = rbImp.tal, old = [], byName = new Map(state.ledgers.map(l => [l.name.toLowerCase().trim(), l])), delta = new Map(), take = talChosen(T), rows = new Map(rbImp.rows.filter(r => r.include && r.status!=='dupe').map(r => [r.name.toLowerCase().trim(), r])), need = new Set();
+  const grp = k => (byName.get(k) || {}).group || (rows.get(k) || {}).groupId || '';
+  take.forEach(v => { const early = T.openDate && v.date < T.openDate; if(early) old.push(v); v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); if(!byName.has(k) && !rows.has(k)) need.add(e.name); }); });
+  const sum = {}; const put = (id, g, a) => { const o = delta.get(id) || { g, a:0 }; o.a = r2(o.a + a); delta.set(id, o); };
+  state.ledgers.forEach(l => put(l.id, l.group, ledgerBalance(l.id)));
+  rows.forEach((r, k) => { if(r.status==='new') put('n:' + k, r.groupId, r.opening || 0); else if(r.status==='update') put(r.existingId, grp(k), r.opening || 0); });
+  take.forEach(v => { if(!(T.openDate && v.date < T.openDate)) v.entries.forEach(e => { const k = e.name.toLowerCase().trim(); put((byName.get(k) || { id:'n:' + k }).id, grp(k), e.dr - e.cr); }); });
+  delta.forEach(o => { sum[o.g] = r2((sum[o.g] || 0) + o.a); });
+  return { take, old, need:[...need], sum };
+}
+function talPanel(){
+  const T = rbImp.tal, P = talPlan(), n = st => T.list.filter(v => v.st===st).length, all = T.list, cur = s => fmt(Math.abs(s)) + (s < 0 ? ' Cr' : s > 0 ? ' Dr' : ''), types = {};
+  P.take.forEach(v => { types[v.type] = (types[v.type] || 0) + 1; });
+  const dates = P.take.map(v => v.date).sort(), newItems = T.items.filter(x => !state.items.some(i => i.name.toLowerCase().trim()===x.name.toLowerCase().trim())).length;
+  const notes = [n('have') && `${n('have')} already brought in earlier`, n('lock') && `${n('lock')} in your locked period (up to ${uaeDate(currentCompany.lockDate)}). Move the lock date in Edit Company to bring them in`, n('bad') && `${n('bad')} could not be read`, ...Object.entries(T.skipped).map(([k, c]) => `${c} not brought in: ${k.toLowerCase()}`)].filter(Boolean);
+  const probs = all.filter(v => ['bad','like'].includes(v.st)), rest = all.filter(v => v.st==='new'), show = probs.concat(rest).slice(0, T.show), like = n('like');
+  const G = [['cash', 'Cash'], ['bank', 'Bank'], ['sundeb', 'Customers owe'], ['sundcr', 'You owe suppliers'], ['sales', 'Sales'], ['purch', 'Purchases']].filter(([g]) => P.sum[g]);
+  return `<section class="tal"><h3>Vouchers</h3>
+    <div class="rbi-sum"><div><span>To bring in</span><b>${P.take.length}</b></div>${Object.entries(types).map(([t, c]) => `<div><span>${escapeHtml(t)}</span><b>${c}</b></div>`).join('')}${newItems ? `<div><span>New stock items</span><b>${newItems}</b></div>` : ''}</div>
+    ${dates.length ? `<p class="muted">From ${escapeHtml(uaeDate(dates[0]))} to ${escapeHtml(uaeDate(dates[dates.length - 1]))}.</p>` : ''}
+    ${notes.length ? `<ul class="tal-notes">${notes.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>` : ''}
+    ${like ? `<p class="rbi-note">${like} look${like===1 ? 's' : ''} like ${like===1 ? 'an entry' : 'entries'} you already typed here (same date, amount and ledgers), so ${like===1 ? 'it is' : 'they are'} left out. Tick ${like===1 ? 'it' : 'them'} below to bring ${like===1 ? 'it' : 'them'} in anyway.</p>` : ''}
+    ${P.need.length ? `<p class="rbi-err" role="alert">These ledgers are used in vouchers, so tick them in the ledger list: ${escapeHtml(P.need.slice(0, 5).join(', '))}${P.need.length > 5 ? ` and ${P.need.length - 5} more` : ''}.</p>` : ''}
+    <div class="tal-opt"><label>Opening balances are as on <input type="date" data-tal="openDate" value="${escapeAttr(T.openDate || '')}"></label>
+      <p class="muted">${P.old.length ? `${P.old.length} voucher${P.old.length===1 ? ' is' : 's are'} older than this date. Your opening balances already hold them, so the openings will be moved back and today's balances will not change.` : 'This is the start date Tally used for the opening balances. All the vouchers are on or after it.'}</p>
+      ${rbIsIndia() ? `<label><input type="checkbox" data-tal="gst" ${T.gst ? 'checked' : ''}> Put CGST, SGST and IGST in the app's GST ledgers, so GST reports fill by themselves</label>` : ''}
+      <label><input type="checkbox" data-tal="filed" ${T.filed ? 'checked' : ''}> Returns for the old months are already filed, so do not show them as overdue</label></div>
+    ${G.length ? `<p class="tal-h">Balances after this import. Check them against Tally's Trial Balance.</p><div class="rbi-sum">${G.map(([g, l]) => `<div><span>${l}</span><b>${cur(P.sum[g])}</b></div>`).join('')}</div>` : ''}
+    <details ${probs.length ? 'open' : ''}><summary>See the vouchers (${probs.length + rest.length})</summary><div class="rbi-table tal-list" tabindex="0" role="region" aria-label="Vouchers to bring in"><table><thead><tr><th></th><th>Date</th><th>Type</th><th>No.</th><th>Details</th><th class="num">Amount</th></tr></thead><tbody>${show.map(v => `<tr class="${v.on ? '' : 'is-off'}"><td><input type="checkbox" data-tal-v="${escapeAttr(v.id)}" ${v.on ? 'checked' : ''} ${v.st==='bad' ? 'disabled' : ''} aria-label="Bring in ${escapeAttr(v.type + ' ' + v.no)}"></td><td>${escapeHtml(v.date && v.date!=='bad' ? uaeDate(v.date) : '—')}</td><td>${escapeHtml(v.type || v.tname)}</td><td>${escapeHtml(v.no)}</td><td>${v.why ? `<b class="neg">${escapeHtml(v.why)}</b><br>` : v.st==='like' ? '<b>Looks like one you have</b><br>' : ''}${v.entries.slice(0, 4).map(e => `${escapeHtml(e.name)} ${e.dr ? 'Dr' : 'Cr'} ${fmt(e.dr || e.cr)}`).join(' · ')}${v.entries.length > 4 ? ' …' : ''}</td><td class="num">${fmt(v.total)}</td></tr>`).join('')}</tbody></table>${probs.length + rest.length > show.length ? '<div class="rbi-more"><button type="button" class="btn secondary small" data-tal-more>Show more</button></div>' : ''}</div></details></section>`;
+}
+rbImportModal = (o => function(){
+  let h = o.apply(this, arguments); if(!rbImp) return h;
+  if(rbImp.step==='pick'){
+    return h.replace('Bring in your ledgers, customers, suppliers and opening balances in one step. Nothing is posted — you see everything before it is added, and you can undo it.', 'Bring in your ledgers, customers, suppliers, opening balances and old vouchers. You see everything before it is added, and you can undo it.')
+      .replace('accept=".xml,.xlsx,.xls,.csv,.txt" hidden', 'accept=".xml,.xlsx,.xls,.csv,.txt" multiple hidden').replace('<b>Choose a file</b>', '<b>Choose one or more files</b>')
+      .replace('<li>Choose the exported .xml file here</li></ol>', '<li><b>For old vouchers too:</b> open Day Book, press Alt+F2 and set the full period, then Alt+E → XML in the same way</li><li>Choose both .xml files here together</li></ol><p class="muted">Not brought in: stock journals, orders, cost centres and bill-by-bill references.</p>')
+      .replace('<div class="rbi-how">', `${talUndo ? `<p class="rbi-note">Last import: ${escapeHtml(talUndo.what)}. <button type="button" class="btn small secondary" data-tal-undo>Undo it</button></p>` : ''}<div class="rbi-how">`);
+  }
+  if(!rbImp.tal) return h;
+  const P = talPlan(), L = rbImpTotals(rbImp.rows), n = P.take.length;
+  h = h.replace('<div class="rbi-sum">', () => talPanel() + (rbImp.rows.length ? '<h3>Ledgers</h3>' : '') + '<div class="rbi-sum">');
+  if(!rbImp.rows.length) h = h.replace(/(<\/section>)<div class="rbi-sum">[\s\S]*?(<div class="rbi-foot">)/, '$1$2');
+  return h.replace(/<button type="button" class="btn" data-rbimp="commit"[^>]*>[\s\S]*?<\/button>/, () => `<button type="button" class="btn" data-rbimp="commit" ${(n || L.ledgers + L.updates) && !P.need.length && !rbImp.busy ? '' : 'disabled'}>${rbImp.busy ? 'Bringing them in…' : `Bring in ${n} voucher${n===1 ? '' : 's'}${L.ledgers ? ` and ${L.ledgers} ledger${L.ledgers===1 ? '' : 's'}` : ''}`}</button>`);
+})(rbImportModal);
+
+// several files at once: the ledger list and the vouchers belong together
+async function talReadFiles(files){
+  let rows = [], kind = 'excel', T = null; const names = [];
+  for(const f of files){
+    names.push(f.name);
+    if(/\.xml$/i.test(f.name)){
+      const xml = rbImpDecode(await f.arrayBuffer()); await talPause(); kind = 'tally'; rows.push(...rbImpParseTally(xml));
+      if(/<VOUCHER[\s>]/i.test(xml) || /<STOCKITEM[\s>]/i.test(xml)){ const x = await talParse(xml); if(!T) T = { list:[], skipped:{}, items:[] }; const have = new Set(T.list.map(v => v.id)); T.list.push(...x.list.filter(v => !have.has(v.id))); T.items = [...x.items, ...T.items].sort((a, b) => (b.master ? 1 : 0) - (a.master ? 1 : 0)).filter((it, i, A) => { const f1 = A.findIndex(y => y.name.toLowerCase()===it.name.toLowerCase()); if(f1!==i){ A[f1].used = A[f1].used || it.used; if(A[f1].rate==null) A[f1].rate = it.rate; } return f1===i; }); Object.entries(x.skipped).forEach(([k, c]) => { T.skipped[k] = (T.skipped[k] || 0) + c; }); }
+    } else rows.push(...(await rbImpRead(f)).rows);
+  }
+  if(!rows.length && !(T && (T.list.length || T.items.length))) throw new Error(T && Object.keys(T.skipped).length ? 'This file has no vouchers that can be brought in. It holds: ' + Object.keys(T.skipped).join(', ').toLowerCase() + '.' : 'No ledgers or vouchers were found in this file. In Tally, open List of Accounts or Day Book, press Alt+E (Export) and choose Format: XML (Data Interchange).');
+  rows = rbImpPrepare(rows); return { kind, name:names.join(', '), rows, tal:T ? talPrepare(T, rows) : null };
+}
+const talCopy = x => JSON.parse(JSON.stringify(x));
+async function talCommit(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const T = rbImp.tal, P = talPlan(), co = currentCompany, now = new Date().toISOString(), key = n => n.toLowerCase().trim(); if(P.need.length) return;
+  if(P.take.some(v => voucherNeedsApproval(v.type, v.entries.map(e => ({ ledgerId:'', dr:e.dr, cr:e.cr }))))){ toast('Your entries need approval in this company. Ask an admin or approver to bring in the vouchers.', { type:'error', duration:8000 }); render(); return; }
+  rbImp.busy = true; render(); await talPause();
+  const undo = { co:co.id, what:'', vids:[], newLed:[], led:[], newItems:[], items:[], co0:{ booksFrom:co.booksFrom || '' }, gstFrom:null, cosFrom:null };
+  // 1. ledgers, the same way as before
+  for(const r of rbImp.rows.filter(x => x.include && x.status!=='dupe')){
+    let l = r.status==='new' ? { id:uid('l'), name:r.name, group:r.groupId, opening:r2(r.opening || 0) } : ledgerOf(r.existingId); if(!l) continue;
+    if(r.status==='new'){ state.ledgers.push(l); undo.newLed.push(l.id); } else { undo.led.push(talCopy(l)); if(r.status==='update' && !(Number(l.opening) || 0)) l.opening = r2(r.opening || 0); }
+    if(r.partyType && !l.partyType) l.partyType = r.partyType; if(!l.gstin && /^[0-9A-Z]{15}$/.test(r.gstin || '')) l.gstin = r.gstin; if(!l.pan && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(r.pan || '')) l.pan = r.pan;
+    if(r.state && !l.state){ const st = INDIAN_STATES.find(s => s.toLowerCase()===r.state.toLowerCase()); if(st) l.state = st; }
+    ['address','mobile','email'].forEach(k => { if(r[k] && !l[k]) l[k] = r[k]; }); ['creditDays','creditLimit'].forEach(k => { if(r[k] && l[k]==null) l[k] = Number(r[k]); });
+  }
+  const led = new Map(state.ledgers.map(l => [key(l.name), l])), itm = new Map(state.items.map(i => [key(i.name), i]));
+  T.items.forEach(x => { if(itm.has(key(x.name))) return; const it = { id:uid('i'), name:x.name, group:x.group && !/primary/i.test(x.group) ? x.group : '', unit:x.unit || 'NOS', hsn:x.hsn || '', rate:x.rate || x.openingRate || 0, gstRate:x.gstRate || 0, openingQty:x.openingQty || 0, openingRate:x.openingRate || 0, reorderLevel:0 }; state.items.push(it); itm.set(key(x.name), it); undo.newItems.push(it.id); });
+  // 2. vouchers
+  const add = [], nos = [], back = new Map(), qback = new Map(); let pl = 0; const isPL = l => ['Income','Expenses'].includes((groupOf(l.group) || {}).cat);
+  P.take.forEach((v, i) => {
+    const early = T.openDate && v.date < T.openDate, by = new Map();
+    v.entries.forEach(e => { const l = led.get(key(e.name)), id = (T.gst && talGstLedger(l.name, l.group, v.type, e.dr)) || l.id, k = id + (e.dr ? 'd' : 'c'), o = by.get(k) || { ledgerId:id, dr:0, cr:0 }; o.dr = r2(o.dr + e.dr); o.cr = r2(o.cr + e.cr); by.set(k, o); });
+    const entries = [...by.values()], items = v.items.map(s => ({ itemId:itm.get(key(s.name)).id, name:s.name, qty:s.qty, rate:s.rate }));
+    if(early){ entries.forEach(e => back.set(e.ledgerId, r2((back.get(e.ledgerId) || 0) + e.dr - e.cr))); const d = itemVoucherDirection(v.type); items.forEach(s => qback.set(s.itemId, (qback.get(s.itemId) || 0) + d * s.qty)); }
+    add.push({ id:v.id, date:v.date, type:v.type, narration:[v.narration, v.ref && v.ref!==v.no ? 'Ref ' + v.ref : ''].filter(Boolean).join(' · '), entries, ...(items.length ? { items } : {}), createdAt:new Date(Date.parse(v.date + 'T00:00:00Z') + (i % 80000) * 1000).toISOString(), importedAt:now });
+    if(v.no) nos.push({ id:v.id, no:v.no });
+  });
+  // 3. older vouchers: take the openings back, and last years' profit out of the reserve that carries it
+  const keep = l => { if(!undo.newLed.includes(l.id) && !undo.led.some(x => x.id===l.id)) undo.led.push(talCopy(l)); };
+  back.forEach((a, id) => { const l = ledgerOf(id); if(!l || !a) return; if(isPL(l)){ pl = r2(pl + a); return; } keep(l); l.opening = r2((Number(l.opening) || 0) - a); });
+  if(pl){ let r = state.ledgers.find(l => /^(profit\s*(&|and)\s*loss|retained earnings|reserves? (&|and) surplus)/i.test(l.name)) || state.ledgers.find(l => l.group==='ressur'); if(!r){ r = { id:uid('l'), name:'Profit & Loss A/c', group:'ressur', opening:0 }; state.ledgers.push(r); undo.newLed.push(r.id); } keep(r); r.opening = r2((Number(r.opening) || 0) - pl); }
+  qback.forEach((q, id) => { const it = state.items.find(x => x.id===id); if(!it || !q) return; if(!undo.newItems.includes(id)) undo.items.push(talCopy(it)); it.openingQty = r2((Number(it.openingQty) || 0) - q); });
+  state.vouchers.push(...add); undo.vids = add.map(v => v.id); const NV = new Set(undo.vids); state.vNos = (state.vNos || []).filter(x => !NV.has(x.id)).concat(nos);
+  const first = add.reduce((m, v) => !m || v.date < m ? v.date : m, ''), patch = {}; if(first && co.booksFrom && first < co.booksFrom){ co.booksFrom = talFyStart(first); patch.booksFrom = co.booksFrom; }
+  if(T.filed && add.length){ const tm = vxToday().slice(0, 7); if(first.slice(0, 7) < tm){ if(rbIsIndia()){ const s = gstccData().settings; if(!s.trackFrom){ undo.gstFrom = ''; s.trackFrom = aiAddMonths(tm, -1); } } if(!cosS().from){ undo.cosFrom = ''; cosS().from = tm + '-01'; } } }
+  // 4. one save for everything, so a lost connection cannot leave half of it
+  undo.what = [add.length && `${add.length} voucher${add.length===1 ? '' : 's'}`, undo.newLed.length && `${undo.newLed.length} ledger${undo.newLed.length===1 ? '' : 's'}`, undo.newItems.length && `${undo.newItems.length} stock item${undo.newItems.length===1 ? '' : 's'}`].filter(Boolean).join(', ') || 'details filled in';
+  const okSave = await talSave(patch); const file = rbImp.fileName; rbImp = null; modal = null;
+  if(!okSave){ render(); return; }
+  vxInternalAudit = true; try{ logVoucherAudit('create', null, null, { type:'Tally import', date:vxToday(), narration:`${undo.what} from ${file}`, total:r2(add.reduce((s, v) => s + voucherAmount(v), 0)), entries:[] }); } finally { vxInternalAudit = false; }
+  try{ logAutomation('⇪', `Brought in ${undo.what} from Tally (“${file}”)`); }catch(e){}
+  talUndo = undo; view = 'daybook'; render(); toast(`Brought in ${undo.what}`, { type:'success', duration:9000, action:{ label:'Undo', run:talUndoRun } });
+}
+async function talSave(patch){
+  markSyncSaving(); U95REV++; const S = { ledgers:state.ledgers, vouchers:state.vouchers, items:state.items, vNos:state.vNos || [], vEntry:vxClean(state.vEntry), ...patch };
+  try{ if(rbIsIndia()) S.gstCompliance = vxClean(state.gstCompliance || gstccData()); S.cosx = vxClean(cosS()); }catch(e){}
+  try{ await db.collection('companies').doc(currentCompany.id).set(S, { merge:true }); markSyncSaved(); return true; }catch(e){ console.error(e); toast('Could not save. Check the internet connection, then refresh the page and try again.', { type:'error', duration:9000 }); markSyncError(); return false; }
+}
+async function talUndoRun(){
+  const u = talUndo; if(!u || !currentCompany || currentCompany.id!==u.co){ toast('Open the company you imported into first'); return; } if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); state.vNos = (state.vNos || []).filter(x => !V.has(x.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
+  const usedL = new Set(), usedI = new Set(); state.vouchers.forEach(v => { (v.entries || []).forEach(e => usedL.add(e.ledgerId)); (v.items || []).forEach(i => usedI.add(i.itemId)); });
+  const NL = new Set(u.newLed), NI = new Set(u.newItems); state.ledgers = state.ledgers.filter(l => !NL.has(l.id) || usedL.has(l.id)); state.items = state.items.filter(i => !NI.has(i.id) || usedI.has(i.id));
+  u.led.forEach(o => { const i = state.ledgers.findIndex(l => l.id===o.id); if(i > -1) state.ledgers[i] = o; }); u.items.forEach(o => { const i = state.items.findIndex(l => l.id===o.id); if(i > -1) state.items[i] = o; });
+  if(u.gstFrom!=null) gstccData().settings.trackFrom = u.gstFrom; if(u.cosFrom!=null) cosS().from = u.cosFrom;
+  currentCompany.booksFrom = u.co0.booksFrom; if(!(await talSave({ booksFrom:u.co0.booksFrom }))) return;
+  vxInternalAudit = true; try{ logVoucherAudit('delete', null, { type:'Tally import', date:vxToday(), narration:`Undone: ${u.what}`, total:0, entries:[] }, null); } finally { vxInternalAudit = false; }
+  talUndo = null; modal = null; rbImp = null; render(); toast('Import undone', { type:'success' });
+}
+rbImpCommit = (o => async function(){ return rbImp && rbImp.tal ? talCommit() : o.apply(this, arguments); })(rbImpCommit);
+document.addEventListener('click', e => { const t = e.target; if(!t || !t.closest || !rbImp || modal!=='rbImport') return; if(t.closest('[data-tal-undo]')) talUndoRun(); else if(t.closest('[data-tal-more]')){ rbImp.tal.show += 300; talPaint(); } });
+document.addEventListener('change', e => {
+  const t = e.target, T = rbImp && rbImp.tal; if(!T || modal!=='rbImport' || !t.dataset) return;
+  if(t.dataset.talV){ const v = T.list.find(x => x.id===t.dataset.talV); if(v) v.on = t.checked; } else if(t.dataset.tal==='openDate') T.openDate = t.value; else if(t.dataset.tal) T[t.dataset.tal] = t.checked; else return;
+  talPaint();
+});
+function talPaint(){ const el = document.querySelector('.tal-list'), top = el ? el.scrollTop : 0, open = !!document.querySelector('.tal details[open]'), b = document.querySelector('.rbi-body'), bt = b ? b.scrollTop : 0; render(); const d = document.querySelector('.tal details'); if(d) d.open = open; const n = document.querySelector('.tal-list'); if(n) n.scrollTop = top; const nb = document.querySelector('.rbi-body'); if(nb) nb.scrollTop = bt; }
+// an imported voucher keeps the number it had in Tally. The numbers are a list of their own (vNos), because lists are
+// stored compressed: a company record holds about 1 MB and 40,000 indexed values, and thousands of small fields in vEntry.meta would fill it.
+let talNoCache = { a:null, n:-1, m:new Map() };
+function talNo(id){ const a = state.vNos; if(!a || !a.length) return ''; if(talNoCache.a!==a || talNoCache.n!==a.length) talNoCache = { a, n:a.length, m:new Map(a.map(x => [x.id, x.no])) }; return talNoCache.m.get(id) || ''; }
+vxMeta = (o => function(id, make){ const m = o(id, make), no = talNo(id); if(!no || (m && m.no)) return m; if(!m) return { no, tno:1 }; m.no = no; m.tno = 1; return m; })(vxMeta);
+salesVoucherInvoiceNumber = (o => function(v){ const m = v && vxMeta(v.id); return m && m.tno && m.no ? m.no : o.apply(this, arguments); })(salesVoucherInvoiceNumber);
+gstDocNumberMaps = (o => function(){ const r = o.apply(this, arguments); state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.tno && m.no) [r.inv, r.cn, r.dn].forEach(M => { if(M.has(v.id)) M.set(v.id, m.no); }); }); return r; })(gstDocNumberMaps);
+document.head.insertAdjacentHTML('beforeend', `<style>
+  /* the window scrolls and its buttons stay in view */
+  .rbi-card:has(.tal){max-height:92vh;display:flex;flex-direction:column;overflow:hidden}.rbi-card:has(.tal) .rbi-body{overflow:auto;min-height:0}.rbi-card:has(.tal) .rbi-body>*{flex-shrink:0}.rbi-card:has(.tal) .rbi-foot{position:sticky;bottom:-1px;background:var(--surface);padding:12px 0;margin-bottom:-12px;border-top:1px solid var(--border);z-index:2}.tal details{margin-top:10px}
+  .tal h3,.rbi-body>h3{margin:4px 0 8px;font-size:15px}.tal{margin:0 0 18px}.tal p{font-size:13px;line-height:1.55;margin:0 0 8px}.tal-notes{margin:0 0 10px;padding-left:18px;font-size:13px;line-height:1.6}
+  .tal-opt{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 12px}.tal-opt label{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 6px;text-transform:none;letter-spacing:0;font-weight:500;color:var(--ink)}.tal-opt label:first-child{flex-wrap:wrap}.tal-opt input[type=checkbox]{flex:none}.tal-opt input[type=date]{width:auto;padding:4px 8px}
+  .tal summary{cursor:pointer;color:var(--accent1);font-size:13px;margin:0 0 8px}.tal-list{max-height:300px;overflow:auto}.tal .tal-h{font-weight:600;margin-top:10px}
+</style>`);
+
+/* =====================================================================================================
+   h116 (Dec 2026) — 1. Customer page: one private link where a customer sees every invoice and what they owe.
+   It uses the same page (/i/<token>) and the same records (publicInvoices) as online invoices, with status
+   'account'. The links are on the company record: acLinks = { ledgerId: { t:token, c:companyId, at, h:fingerprint } }.
+   Kept apart from invLinks, because an older version of the app would take a customer's id for a deleted invoice.
+   ===================================================================================================== */
+function acLinks(c){ c = c || currentCompany; const L = (c && c.acLinks) || {}, o = {}; for(const k in L) if(L[k] && L[k].t && L[k].c===c.id) o[k] = L[k]; return o; }
+const acIsCust = l => !!l && l.partyType==='customer' && l.name!=='Walk-in Customer';
+function acFacts(l){
+  const s = currentCompany.invoiceSettings || {}, today = vxToday(), bal = r2(ledgerBalance(l.id)), due = Math.max(0, bal), left = new Map(partyOutstandingInvoices(l.id).map(i => [i.voucherId, i.remaining])), il = ivlLinks(), inv = [], pays = [];
+  const T = x => String(x==null ? '' : x).slice(0, 120);
+  state.vouchers.forEach(v => { const e = (v.entries || []).filter(x => x.ledgerId===l.id); if(!e.length) return; const dr = r2(e.reduce((a, x) => a + (x.dr || 0), 0)), cr = r2(e.reduce((a, x) => a + (x.cr || 0), 0));
+    if(v.type==='Sales' && dr){ const rem = left.get(v.id) || 0, dd = l.creditDays > 0 ? addDays(v.date, Number(l.creditDays)) : ''; inv.push({ d:v.date, c:v.createdAt || '', rem, o:{ k:'i', no:T(ivlNo(v)), dateT:fmtDateShort(v.date), totalT:ivlMoney(dr), dueT:rem ? ivlMoney(rem) : '', st:!rem ? 'paid' : dd && dd < today ? 'late' : rem < dr ? 'part' : 'due', by:rem && dd ? fmtDateShort(dd) : '', l:(il[v.id] || {}).t || '', its:(v.items || []).slice(0, 20).map(i => ({ n:T(i.name).slice(0, 80), q:String(r2(Number(i.qty) || 0)), a:ivlMoney(itemLineAmount(i)) })) } }); }
+    else if(cr) pays.push({ d:v.date, c:v.createdAt || '', o:{ k:'p', dateT:fmtDateShort(v.date), how:v.type==='Credit Note' ? 'Return or credit' : v.type==='Receipt' ? 'Payment received' : 'Adjustment', amtT:ivlMoney(cr) } }); });
+  const nw = (a, b) => a.d===b.d ? b.c.localeCompare(a.c) : (a.d < b.d ? 1 : -1); inv.sort(nw); pays.sort(nw);
+  const keep = new Set(inv.filter(x => x.rem).slice(0, 150).concat(inv.slice(0, 60))), rows = inv.filter(x => keep.has(x)).map(x => x.o);
+  rows.slice(80).forEach(o => { o.its = []; });
+  const others = rows.concat(pays.slice(0, 30).map(x => x.o)); const op = r2(Number(l.opening) || 0); if(op > 0) others.push({ k:'o', amtT:ivlMoney(op) }); if(inv.length > rows.length) others.push({ k:'m', n:inv.length - rows.length });
+  if(loyOn()){ const n = loyBal(l.id); if(n || (state.loyPts || []).some(x => x.l===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
+  const d = { cid:currentCompany.id, co:T(currentCompany.name), to:T(l.name), no:'', dateT:fmtDateShort(today), dueDate:'', dueDateT:'', total:bal, totalT:ivlMoney(Math.abs(bal)), due, dueT:ivlMoney(due), paidT:bal < -0.004 ? ivlMoney(-bal) : '', status:'account', upi:'', qr:'', link:ivlHttps(s.payUrl), bank:String(s.bankDetails || '').trim().slice(0, 1000), others, allDueT:ivlMoney(inv.filter(x => x.o.st==='late').reduce((a, x) => a + x.rem, 0)) };
+  const vpa = rbIntlOn() ? '' : rbUpiVpa(); if(vpa && due > 0){ d.upi = upiIntentUrl(vpa, s.upiPayeeName || currentCompany.name, due, 'Account ' + T(l.name).slice(0, 30)); d.qr = qrCodeSvg(d.upi, 4); }
+  return d;
+}
+// the statement the customer can download as a PDF: the last 12 months, with the balance after each entry
+function acHtml(l){
+  const from = addDays(vxToday(), -365), rows = []; let open = Number(l.opening) || 0;
+  state.vouchers.forEach(v => (v.entries || []).forEach(e => { if(e.ledgerId===l.id && (e.dr || e.cr)) rows.push({ d:v.date, c:v.createdAt || '', v, dr:e.dr || 0, cr:e.cr || 0 }); })); rows.sort((a, b) => a.d===b.d ? a.c.localeCompare(b.c) : (a.d < b.d ? -1 : 1));
+  let show = rows.filter(r => r.d >= from); if(show.length > 400) show = show.slice(-400); const first = rows.indexOf(show[0]); rows.slice(0, first < 0 ? rows.length : first).forEach(r => { open += r.dr - r.cr; });
+  let run = r2(open); const co = currentCompany, bal = n => `${ivlMoney(Math.abs(n))}${n < -0.004 ? ' in your favour' : ''}`, H = escapeHtml;
+  const body = show.map(r => { run = r2(run + r.dr - r.cr); return `<tr><td>${H(fmtDateShort(r.d))}</td><td>${H(r.v.type==='Sales' ? 'Invoice ' + ivlNo(r.v) : r.v.type==='Receipt' ? 'Payment received' : r.v.type)}</td><td class="n">${r.dr ? ivlMoney(r.dr) : ''}</td><td class="n">${r.cr ? ivlMoney(r.cr) : ''}</td><td class="n">${bal(run)}</td></tr>`; }).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Statement</title><style>body{font:13px/1.5 Arial,sans-serif;color:#17221C;margin:0;padding:28px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:18px 0 2px}.m{color:#56665D}table{width:100%;border-collapse:collapse;margin-top:16px}th{background:#EAF2ED;text-align:left}th,td{padding:7px 8px;border-bottom:1px solid #DCE6DF;vertical-align:top}.n{text-align:right;white-space:nowrap}.t td{font-weight:bold;border-top:2px solid #17221C}</style></head><body><h1>${H(co.name || '')}</h1><div class="m">${H([co.address, co.state, co.pincode].filter(Boolean).join(', '))}${co.gstin ? `<br>GSTIN: ${H(co.gstin)}` : ''}</div><h2>Statement of account: ${H(l.name)}</h2><div class="m">${H(l.address || '')}${l.address ? '<br>' : ''}As on ${H(fmtDateShort(vxToday()))}</div><table><tr><th>Date</th><th>Details</th><th class="n">Invoices</th><th class="n">Payments</th><th class="n">Balance</th></tr><tr><td></td><td>${first > 0 ? 'Balance brought forward' : 'Opening balance'}</td><td></td><td></td><td class="n">${bal(r2(open))}</td></tr>${body}<tr class="t"><td></td><td>${run < -0.004 ? 'Balance in your favour' : 'Balance to pay'}</td><td></td><td></td><td class="n">${ivlMoney(Math.abs(run))}</td></tr></table></body></html>`;
+}
+const acPrint = (l, d) => ivlHash(JSON.stringify([{ ...d, dateT:'' }, l.address, currentCompany.address, currentCompany.gstin]));
+async function acKeep(patch){
+  const id = currentCompany.id, w = {}; currentCompany.acLinks = currentCompany.acLinks || {};
+  for(const k in patch){ if(patch[k]){ currentCompany.acLinks[k] = patch[k]; w[k] = patch[k]; } else { delete currentCompany.acLinks[k]; w[k] = firebase.firestore.FieldValue.delete(); } }
+  await db.collection('companies').doc(id).set({ acLinks:w }, { merge:true });
+}
+async function acCreate(ledgerId){
+  if(isReadOnlyMode()) throw new Error(isSharedDemoId(currentCompany.id) ? 'Customer pages work in your own company, not in the demo.' : readOnlyToastMessage());
+  const have = acLinks()[ledgerId], l = ledgerOf(ledgerId); if(have) return have; if(!acIsCust(l)) throw new Error('Choose a customer first.');
+  const d = acFacts(l), L = { t:ivlToken(), c:currentCompany.id, at:new Date().toISOString(), h:acPrint(l, d) };
+  try{ await db.collection('publicInvoices').doc(L.t).set({ ...d, html:acHtml(l), by:currentUser.id, at:L.at }); }
+  catch(e){ throw new Error(/permission/i.test(String(e && (e.code || e.message))) ? 'Customer pages are not switched on for this site yet.' : 'Could not make the link. Check your internet connection.'); }
+  await acKeep({ [ledgerId]:L }); try{ logAudit('customer_page', `Customer page made for ${l.name}`, currentCompany.id, currentCompany.name); }catch(e){}
+  return L;
+}
+async function acStop(ledgerId){ const L = acLinks()[ledgerId]; if(!L) return; await db.collection('publicInvoices').doc(L.t).delete(); await acKeep({ [ledgerId]:null }); }
+ivlStopAll = (o => async function(c){ await o.apply(this, arguments); for(const L of Object.values(acLinks(c))) try{ await db.collection('publicInvoices').doc(L.t).delete(); }catch(e){ console.warn('customer page not removed', e); } })(ivlStopAll);
+let acTimer = 0, acBusy = false;
+async function acSync(){
+  if(acBusy || !currentCompany || !currentUser || isReadOnlyMode()) return 0;
+  const cid = currentCompany.id, links = acLinks(), patch = {}; if(!Object.keys(links).length) return 0; acBusy = true; let n = 0;
+  try{
+    for(const id of Object.keys(links)){
+      const L = links[id], l = ledgerOf(id);
+      if(!l){ try{ await db.collection('publicInvoices').doc(L.t).delete(); }catch(e){ continue; } patch[id] = null; continue; } // the customer was deleted here, so the page goes too
+      const d = acFacts(l), h = acPrint(l, d); if(h===L.h) continue;
+      try{ await db.collection('publicInvoices').doc(L.t).update({ ...d, html:acHtml(l) }); n++; }catch(e){ if(e && e.code==='not-found') patch[id] = null; continue; }
+      if(!currentCompany || currentCompany.id!==cid) return n; patch[id] = { ...L, h };
+    }
+    if(Object.keys(patch).length && currentCompany && currentCompany.id===cid) await acKeep(patch);
+  }catch(e){ console.warn('customer pages not updated', e); } finally { acBusy = false; }
+  return n;
+}
+ivlSoon = (o => function(ms){ o.apply(this, arguments); if(currentCompany && currentCompany.acLinks){ clearTimeout(acTimer); acTimer = setTimeout(acSync, (ms || 1500) + 700); } })(ivlSoon);
+function acText(l, L){ const b = r2(ledgerBalance(l.id)); return `Dear ${l.name},\n\nHere is your account with ${currentCompany.name}.${b > 0.004 ? ` Balance to pay: ${ivlMoney(b)}.` : ''}\n\nSee all your invoices and payments on this private page:\n${ivlUrl(L.t)}\n\nThank you.`; }
+function acOpen(ledgerId){
+  const l = ledgerOf(ledgerId); if(!acIsCust(l)){ toast('Customer pages work for customers.'); return; } const L = acLinks()[ledgerId], s = currentCompany.invoiceSettings || {};
+  const w = ts2Overlay(`Customer page: ${escapeHtml(l.name)}`, L ? `
+    <p class="ts2-p">Send this link to <b>${escapeHtml(l.name)}</b>. The page shows all their invoices, payments and the balance. It updates by itself when you save an entry.</p>
+    <label class="ts2-l" for="acLink">Link for your customer</label><input id="acLink" readonly value="${escapeAttr(ivlUrl(L.t))}" data-no-tr>
+    <div class="ivl-acts"><button type="button" class="btn" data-ac-act="copy">Copy link</button><button type="button" class="btn secondary" data-ac-act="wa">💬 WhatsApp</button><button type="button" class="btn secondary" data-ac-act="open">Open</button></div>
+    <p class="ts2-s" id="acSeen" style="text-align:left">Checking when it was last opened…</p><p class="ts2-err" role="alert" hidden></p>
+    <button type="button" class="ivl-stop" data-ac-act="stop">Stop this link</button>` : `
+    <p class="ts2-p">Make one private web page for <b>${escapeHtml(l.name)}</b> with all their invoices, payments and what they owe. They need no account to open it.</p>
+    <p class="ts2-p">Anyone who has the link can open the page, so send it only to your customer. You can stop the link at any time.</p>
+    ${rbUpiVpa() || ivlHttps(s.payUrl) || s.bankDetails ? '' : `<p class="ts2-warn">Add your ${rbIntlOn() ? 'online payment link or bank details' : 'UPI ID, online payment link or bank details'} in Invoice settings, so the page can show how to pay.</p>`}
+    <p class="ts2-err" role="alert" hidden></p><button type="button" class="btn ts2-ok" data-ts2="ok" data-ac-act="make">Make the link</button>`);
+  w.el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-ac-act]'); if(!b) return; const a = b.dataset.acAct;
+    if(a==='copy'){ try{ await navigator.clipboard.writeText(ivlUrl(L.t)); toast('Link copied', { type:'success' }); }catch(x){ w.el.querySelector('#acLink').select(); } return; }
+    if(a==='open'){ window.open(ivlUrl(L.t), '_blank', 'noopener'); return; }
+    if(a==='wa'){ window.open(rbWaUrl(rbWaNumber(l.mobile || l.phone), acText(l, L)), '_blank', 'noopener'); return; }
+    if(a==='stop' && !window.confirm('Stop this link? Your customer will no longer be able to open the page.')) return;
+    w.err(''); w.busy(true);
+    try{ if(a==='stop'){ await acStop(ledgerId); w.close('done'); toast('The link is stopped.', { type:'success' }); } else { await acCreate(ledgerId); w.close('done'); acOpen(ledgerId); } }
+    catch(x){ w.busy(false); w.err(x && x.message && !x.code ? x.message : 'That did not work. Check your internet connection.'); }
+  });
+  if(L) db.collection('publicInvoices').doc(L.t).get().then(d => { const x = w.el.querySelector('#acSeen'); if(!x) return; const s = d.exists && d.data().seenAt, t = s && (s.toDate ? s.toDate() : new Date(s)); x.textContent = !d.exists ? 'This link is no longer active. Stop it and make a new one.' : t ? `Last opened ${t.toLocaleString('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}` : 'Not opened yet.'; }).catch(() => { const x = w.el.querySelector('#acSeen'); if(x) x.textContent = ''; });
+}
+ledgerStatement = (o => function(id){ const h = o.apply(this, arguments), l = ledgerOf(id); return acIsCust(l) ? h.replace('<button type="button" class="btn small secondary" data-mx-led="wa"', () => `<button type="button" class="btn small secondary" data-ac="${escapeAttr(id)}" title="One private page with all of this customer's invoices">🔗 Customer page${acLinks()[id] ? ' ✓' : ''}</button><button type="button" class="btn small secondary" data-mx-led="wa"`) : h; })(ledgerStatement);
+
+/* =====================================================================================================
+   2. Loyalty points in POS. Settings: state.modx.loy = { on, per, earn, worth }. Points: state.loyPts = [{ id:voucherId, l:ledgerId, e:earned, u:used, d, k }]
+   (a list, so it is stored compressed; a correction made by hand has its own id, k = 1 and why).
+   A sale's points count only while its voucher is in the books, so deleting a sale takes its points back
+   (k = the voucher was archived with its year, so it still counts). Points used are a way of paying: the bill and
+   its tax stay whole, and their value goes to the expense ledger "Loyalty points used".
+   ===================================================================================================== */
+function loyS(){ const m = mxStore(); if(!m.loy || typeof m.loy!=='object') m.loy = {}; const s = m.loy; if(!(s.per > 0)) s.per = 100; if(!(s.earn > 0)) s.earn = 1; if(!(s.worth > 0)) s.worth = 1; return s; }
+const loyRec = id => (state.loyPts || []).find(x => x.id===id);
+const loyOn = () => !!(mxStore().loy && mxStore().loy.on);
+function loyAll(){ const a = state.loyPts || [], m = new Map(); if(!a.length) return m; const live = new Set(state.vouchers.map(v => v.id)); a.forEach(x => { if(x && (x.k || live.has(x.id))) m.set(x.l, (m.get(x.l) || 0) + (x.e || 0) - (x.u || 0)); }); return m; }
+const loyBal = id => loyAll().get(id) || 0;
+const loyPhone = x => String(x || '').replace(/\D/g, '').slice(-9);
+function loyCust(){ const l = pos && pos.customerId ? ledgerOf(pos.customerId) : null; return acIsCust(l) ? l : null; }
+// points used on this bill: never more than the customer has, or than the bill
+function loyUse(total){ if(!pos || !loyOn()) return { n:0, v:0 }; const l = loyCust(), want = Math.floor(Number(pos.pts) || 0); if(!l || want <= 0) return { n:0, v:0 }; const w = loyS().worth, n = Math.min(want, Math.floor(total / w + 1e-9), pos.returnMode ? 1e9 : Math.max(0, loyBal(l.id))); return { n, v:r2(n * w) }; }
+function loyEarn(total){ if(!loyOn()) return 0; const s = loyS(), n = Math.floor(r2(total) / s.per + 1e-9) * s.earn; return n; }
+mxPosSplit = (o => function(total){ const u = loyUse(total), r = o.call(this, r2(total - u.v)); return { ...r, pts:u }; })(mxPosSplit);
+mxPosQrHtml = (o => function(){ const h = o.apply(this, arguments); if(!h || !pos) return h; const t = posCartTotals(), sp = mxPosSplit(t.total); if(!sp.pts.n || sp.extra.length) return h; if(!(sp.first > 0)) return ''; const s = currentCompany.invoiceSettings || {}, svg = qrCodeSvg(upiIntentUrl(s.upiVpa, s.upiPayeeName || currentCompany.name, sp.first, 'POS sale'), 3); return h.replace(/<svg[\s\S]*<\/svg>/, () => svg).split(rbSym() + fmt(t.total)).join(rbSym() + fmt(sp.first)); })(mxPosQrHtml);
+function loyBoxInner(){
+  const l = loyCust(), t = posCartTotals(), s = loyS(), ret = pos.returnMode; if(!l && pos.newCustomerName) return '<p class="muted">The new customer earns points on this bill.</p>';
+  if(!l) return `<label class="mx-lbl" for="loyMob">Customer's mobile number, for points</label><div class="mx-pos-row"><input type="tel" id="loyMob" inputmode="tel" autocomplete="off" value="${escapeAttr(pos.loyMob || '')}" placeholder="Mobile number"><button type="button" class="btn small secondary" data-loy="find">Find</button></div>${pos.loyNew ? `<p class="muted">No customer has this number yet.</p><div class="mx-pos-row"><input type="text" id="loyName" autocomplete="off" placeholder="Customer's name" aria-label="Customer's name"><button type="button" class="btn small" data-loy="add">Add customer</button></div>` : ''}`;
+  const b = loyBal(l.id), u = loyUse(t.total), e = loyEarn(t.total - u.v);
+  return `<div class="loy-l"><span><b>${escapeHtml(l.name)}</b> has ${mfgQ(b)} point${b===1 ? '' : 's'}${b > 0 ? `, worth ${rbSym()}${fmt(b * s.worth)}` : ''}</span></div>
+    ${ret || b > 0 ? `<div class="mx-pos-row"><label class="mx-lbl" for="loyPts">${ret ? 'Refund in points' : 'Use points'}</label><input type="number" id="loyPts" min="0" step="1" value="${escapeAttr(pos.pts || '')}" placeholder="0">${ret ? '' : '<button type="button" class="btn small secondary" data-loy="all">Use all</button>'}</div>` : ''}
+    <p class="muted" id="loyNote">${loyNote(t, u, e)}</p>`;
+}
+function loyNote(t, u, e){ const ret = pos.returnMode; return [u.n ? `${mfgQ(u.n)} points = ${rbSym()}${fmt(u.v)}. ${ret ? 'Refund' : 'Left to pay'}: ${rbSym()}${fmt(r2(t.total - u.v))}.` : '', ret ? (e ? `This return takes back ${mfgQ(e)} points.` : '') : `This bill earns ${mfgQ(e)} point${e===1 ? '' : 's'}.`].filter(Boolean).join(' '); }
+viewPOS = (o => function(){
+  let h = o.apply(this, arguments); if(!pos) return h;
+  h = h.replace('title="F8">📊 Today\'s summary</button>', m => m + '<button type="button" class="btn small secondary" data-loy="set">🎁 Points</button>'); if(!loyOn()) return h;
+  h = h.replace('<label class="pos-checkbox-row">', () => `<div class="loy-box" id="loyBox">${loyBoxInner()}</div><label class="pos-checkbox-row">`);
+  const t = posCartTotals(), sp = mxPosSplit(t.total); if(sp.pts.n && pos.collectPayment) h = h.replace(/(<div class="totals-line )(?:un)?balanced(" id="posChangeLine"[^>]*>)[\s\S]*?<\/div>/, (m, a, b) => { const tend = Number(pos.amountTendered) || 0, ok = tend >= sp.first; return `${a}${ok ? 'balanced' : 'unbalanced'}${b}<span>${ok ? 'Change Due' : 'Amount Due'}</span><span>${rbSym()}${fmt(Math.abs(r2(tend - sp.first)))}</span></div>`; });
+  if(sp.pts.n) h = h.replace(/(id="posAmountTendered"[^>]*placeholder=")[^"]*/, (m, a) => a + fmt(sp.first)).replace('<span class="pos-checkout-label">Total Due</span>', '<span class="pos-checkout-label">Bill total</span>');
+  return h;
+})(viewPOS);
+updatePosTotals = (o => function(){
+  const r = o.apply(this, arguments); if(!pos || !loyOn()) return r; const t = posCartTotals(), sp = mxPosSplit(t.total), n = document.getElementById('loyNote'), c = document.getElementById('posChangeLine'), ti = document.getElementById('posAmountTendered');
+  if(n) n.textContent = loyNote(t, sp.pts, loyEarn(t.total - sp.pts.v));
+  if(ti && sp.pts.n) ti.placeholder = fmt(sp.first);
+  if(c && sp.pts.n){ const tend = ti ? Number(ti.value) || 0 : 0, ok = tend >= sp.first; c.className = 'totals-line ' + (ok ? 'balanced' : 'unbalanced'); c.innerHTML = `<span>${ok ? 'Change Due' : 'Amount Due'}</span><span>${rbSym()}${fmt(Math.abs(r2(tend - sp.first)))}</span>`; }
+  return r;
+})(updatePosTotals);
+// called by mxCompletePOSSale just before it saves: the points part of the payment, and what the bill earned
+function loyPost(main, pay, customerId, total, ret, now){
+  const l = ledgerOf(customerId); if(!loyOn() || !acIsCust(l)) return { pay, text:'' };
+  if(pos.customerId!==customerId) pos.customerId = customerId;
+  const u = loyUse(total); let e = loyEarn(total - u.v); if(ret) e = -Math.min(e, Math.max(0, loyBal(customerId)));
+  if(u.n){
+    const x = vxEnsureLedger('Loyalty points used', 'iexp'); if(x.created) saveLedgers(); const line = ret ? { ledgerId:x.id, dr:0, cr:u.v } : { ledgerId:x.id, dr:u.v, cr:0 };
+    if(pay) pay.entries.push(line); else pay = { id:uid('v'), date:main.date, type:'Journal', narration:ret ? 'POS Return: refund in points' : 'POS Quick Sale: paid with points', entries:ret ? [{ ledgerId:customerId, dr:u.v, cr:0 }, line] : [line, { ledgerId:customerId, dr:0, cr:u.v }], createdAt:now, pos:true };
+    pay.entries = pay.entries.filter(z => z.dr || z.cr); if(pay.entries.length===2 && ['Receipt','Payment'].includes(pay.type) && pay.entries.some(z => z.ledgerId===x.id)) pay.type = 'Journal'; // no money moved
+  }
+  if(e || u.n) (state.loyPts = state.loyPts || []).push({ id:main.id, l:customerId, e, u:ret ? -u.n : u.n, d:main.date });
+  return { pay, text:e || u.n ? ` · ${l.name}: ${mfgQ(loyBal(customerId) + e - (ret ? -u.n : u.n))} points` : '' };
+}
+// the customer sees their points on the bill
+invoiceHTMLForVoucher = (o => function(id){
+  const h = o.apply(this, arguments); if(!h || !loyOn()) return h; const x = loyRec(id); if(!x) return h;
+  const t = [x.e > 0 && `Points earned: ${mfgQ(x.e)}`, x.u > 0 && `Points used: ${mfgQ(x.u)}`, `Points balance: ${mfgQ(loyBal(x.l))}`].filter(Boolean).join(' · '), at = h.lastIndexOf('</body>'), line = `<div class="loy-print" style="margin:12px 0;font-size:12px;text-align:center">🎁 ${t}</div>`;
+  return at < 0 ? h + line : h.slice(0, at) + line + h.slice(at);
+})(invoiceHTMLForVoucher);
+// closing old years moves their vouchers out of the books; the points stay
+archiveFY = (o => async function(){ const a = state.loyPts || [], before = a.length ? new Set(state.vouchers.map(v => v.id)) : null; const r = await o.apply(this, arguments); if(before){ const live = new Set(state.vouchers.map(v => v.id)); let n = 0; state.loyPts.forEach(x => { if(before.has(x.id) && !live.has(x.id)){ x.k = 1; n++; } }); if(n) await uaeSaveField('loyPts'); } return r; })(archiveFY);
+function loySettings(){
+  const s = loyS(), ro = isReadOnlyMode() ? 'disabled' : '', sym = rbSym(), list = [...loyAll()].map(([id, n]) => [ledgerOf(id), n]).filter(([l, n]) => l && n).sort((a, b) => b[1] - a[1]);
+  const w = ts2Overlay('🎁 Loyalty points', `<p class="ts2-p">Customers earn points on each POS bill and use them to pay later.</p>
+    <label class="ivl-chk"><input type="checkbox" id="loyOnChk" ${s.on ? 'checked' : ''} ${ro}> Give points in POS</label>
+    <div class="loy-set"><label>For every ${sym}<input type="number" id="loyPer" min="1" step="1" value="${s.per}" ${ro}></label><label>give points<input type="number" id="loyEarn" min="1" step="1" value="${s.earn}" ${ro}></label><label>1 point is worth ${sym}<input type="number" id="loyWorth" min="0.01" step="0.01" value="${s.worth}" ${ro}></label></div>
+    <p class="ts2-s" id="loyEg" style="text-align:left"></p>
+    ${list.length ? `<label class="ts2-l">Customers with points</label><div class="loy-list">${list.slice(0, 200).map(([l, n]) => `<div><span>${escapeHtml(l.name)}</span><b>${mfgQ(n)}</b>${ro ? '' : `<button type="button" class="btn small secondary" data-loy-adj="${escapeAttr(l.id)}">Change</button>`}</div>`).join('')}</div>` : ''}
+    <p class="ts2-s" style="text-align:left">Points used are booked to the expense ledger “Loyalty points used”. The bill and its tax stay the same.</p>
+    <p class="ts2-err" role="alert" hidden></p>${ro ? '' : '<button type="button" class="btn ts2-ok" data-ts2="ok" data-loy-save>Save</button>'}`);
+  const q = i => w.el.querySelector(i), eg = () => { const p = Number(q('#loyPer').value), n = Number(q('#loyEarn').value), v = Number(q('#loyWorth').value); q('#loyEg').textContent = p > 0 && n > 0 && v > 0 ? `Example: a bill of ${sym}${fmt(p * 10)} earns ${mfgQ(n * 10)} points, worth ${sym}${fmt(n * 10 * v)}. That is ${mfgQ(r2(n * v / p * 100))}% back.` : ''; }; eg(); w.el.addEventListener('input', () => { w.err(''); eg(); });
+  w.el.addEventListener('click', async e => {
+    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ (state.loyPts = state.loyPts || []).push({ id:uid('pa'), l:l.id, e:n - have, u:0, d:vxToday(), k:1, why:'Changed by ' + vxUserName() }); await uaeSaveField('loyPts'); } w.close('done'); loySettings(); return; }
+    if(!e.target.closest('[data-loy-save]')) return; const p = Number(q('#loyPer').value), n = Math.floor(Number(q('#loyEarn').value)), v = Number(q('#loyWorth').value); if(!(p > 0 && n > 0 && v > 0)){ w.err('Fill in all three numbers. Each must be more than 0.'); return; }
+    if(n * v >= p){ w.err('With these numbers the points are worth as much as the bill or more. Check them again.'); return; }
+    Object.assign(s, { on:q('#loyOnChk').checked, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();
+  });
+}
+async function loyFind(){ const m = document.getElementById('loyMob'), q = loyPhone(m && m.value); pos.loyMob = m ? m.value : ''; if(q.length < 7){ toast('Type the full mobile number'); return; } const l = state.ledgers.find(x => acIsCust(x) && loyPhone(x.mobile || x.phone)===q); if(l){ pos.customerId = l.id; pos.loyNew = false; pos.loyMob = ''; render(); } else { pos.loyNew = true; render(); document.getElementById('loyName')?.focus(); } }
+async function loyAdd(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; } const n = ((document.getElementById('loyName') || {}).value || '').trim(); if(!n){ toast('Type the customer’s name'); return; }
+  let l = state.ledgers.find(x => acIsCust(x) && x.name.toLowerCase()===n.toLowerCase() && !loyPhone(x.mobile || x.phone)); // the same customer, only without a number so far
+  if(!l){ let nm = n; if(state.ledgers.some(x => x.name.toLowerCase()===n.toLowerCase())) nm = `${n} (${pos.loyMob.replace(/\D/g, '').slice(-4)})`; l = { id:uid('l'), name:nm, group:'sundeb', opening:0, partyType:'customer' }; state.ledgers.push(l); }
+  l.mobile = pos.loyMob.trim(); pos.customerId = l.id; pos.loyNew = false; pos.loyMob = ''; await saveLedgers(); render(); toast(`${l.name} added`, { type:'success' });
+}
+document.addEventListener('click', e => {
+  const t = e.target; if(!t || !t.closest) return; const a = t.closest('[data-ac]'); if(a){ acOpen(a.dataset.ac); return; }
+  const b = t.closest('[data-loy]'); if(!b) return; const k = b.dataset.loy; if(k==='set') loySettings(); else if(!pos) return; else if(k==='find') loyFind(); else if(k==='add') loyAdd(); else if(k==='all'){ pos.pts = Math.min(loyBal(pos.customerId), Math.floor(posCartTotals().total / loyS().worth + 1e-9)); render(); }
+});
+document.addEventListener('input', e => { if(!pos || !e.target) return; if(e.target.id==='loyPts'){ pos.pts = e.target.value; updatePosTotals(); } else if(e.target.id==='loyMob') pos.loyMob = e.target.value; });
+document.addEventListener('keydown', e => { if(e.key!=='Enter' || !e.target) return; if(e.target.id==='loyMob'){ e.preventDefault(); loyFind(); } else if(e.target.id==='loyName'){ e.preventDefault(); loyAdd(); } });
+document.addEventListener('change', e => { if(e.target && e.target.id==='posCustomer' && pos && loyOn()){ pos.customerId = e.target.value || null; pos.pts = ''; pos.loyNew = false; render(); } });
+document.head.insertAdjacentHTML('beforeend', `<style>
+  .loy-box{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:13px}.loy-box p{margin:6px 0 0;font-size:12.5px}.loy-box input{flex:1;min-width:0}.loy-l{margin:0 0 8px}
+  .loy-set{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0}.loy-set label{display:flex;flex-direction:column;justify-content:flex-end;gap:4px;font-size:13px}.loy-set input{width:100%}
+  .loy-list{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:10px;margin:0 0 12px}.loy-list div{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--border);font-size:13px}.loy-list div:first-child{border-top:0}.loy-list span{flex:1}
+  @media(max-width:480px){.loy-set{grid-template-columns:1fr}}
+</style>`);
+
+// h116 — Arabic and Russian for the reminders, customer page and points screens: [English, Arabic, Russian]
+(function(){
+  const T = [
+    ["Set reminders", "ضبط التذكيرات", "Настроить напоминания"],
+    ["Reminders", "التذكيرات", "Напоминания"],
+    ["🔔 Reminders", "🔔 التذكيرات", "🔔 Напоминания"],
+    ["🔔 Get these dates as reminders on your phone, even when the app is closed.", "🔔 احصل على تذكيرات بهذه المواعيد على هاتفك، حتى عندما يكون التطبيق مغلقًا.", "🔔 Получайте напоминания об этих датах на телефон, даже когда приложение закрыто."],
+    ["In your phone's calendar", "في تقويم هاتفك", "В календаре телефона"],
+    ["Adds the filing dates of the coming year to your calendar, with an alert before each one. It works when the app is closed, on any phone or computer.", "يضيف مواعيد الإقرارات للسنة القادمة إلى تقويمك، مع تنبيه قبل كل موعد. يعمل والتطبيق مغلق، على أي هاتف أو كمبيوتر.", "Добавляет в календарь сроки отчётности на год вперёд с напоминанием перед каждым. Работает при закрытом приложении, на любом телефоне или компьютере."],
+    ["{n} days before", "قبل {n} أيام", "за {n} дн."],
+    ["The day before", "قبل يوم واحد", "за день"],
+    ["On the day", "في اليوم نفسه", "в тот же день"],
+    ["at", "في", "в"],
+    ["Add {n} dates to my calendar", "إضافة {n} من المواعيد إلى تقويمي", "Добавить в календарь (дат: {n})"],
+    ["Add {n} date to my calendar", "إضافة موعد واحد إلى تقويمي", "Добавить в календарь (дат: {n})"],
+    ["How to add the file", "كيفية إضافة الملف", "Как добавить файл"],
+    ["On this device", "على هذا الجهاز", "На этом устройстве"],
+    ["Alerts for filing dates, approvals waiting for you, overdue invoices and low stock.", "تنبيهات لمواعيد الإقرارات والموافقات التي تنتظرك والفواتير المتأخرة والمخزون المنخفض.", "Уведомления о сроках отчётности, ожидающих согласованиях, просроченных счетах и малых остатках."],
+    ["Show alerts on this device", "إظهار التنبيهات على هذا الجهاز", "Показывать уведомления на этом устройстве"],
+    ["This browser does not support notifications.", "هذا المتصفح لا يدعم الإشعارات.", "Этот браузер не поддерживает уведомления."],
+    ["Notifications are blocked for this site. Allow them in your browser settings, then come back here.", "الإشعارات محظورة لهذا الموقع. اسمح بها في إعدادات المتصفح ثم عد إلى هنا.", "Уведомления для этого сайта заблокированы. Разрешите их в настройках браузера и вернитесь сюда."],
+    ["✓ Also checks about once a day when the app is closed. Your browser decides the exact time.", "✓ يتحقق أيضًا مرة يوميًا تقريبًا عندما يكون التطبيق مغلقًا. يحدد المتصفح الوقت بالضبط.", "✓ Проверяет примерно раз в день и при закрытом приложении. Точное время выбирает браузер."],
+    ["On this device, alerts come only while the app is open. For alerts when it is closed, use the calendar above, or install the app from Chrome or Edge.", "على هذا الجهاز، تصل التنبيهات فقط عندما يكون التطبيق مفتوحًا. للتنبيهات والتطبيق مغلق، استخدم التقويم أعلاه أو ثبّت التطبيق من Chrome أو Edge.", "На этом устройстве уведомления приходят, только пока приложение открыто. Чтобы получать их и при закрытом, используйте календарь выше или установите приложение из Chrome или Edge."],
+    ["There are no open dates for this company yet. Add your tax registration, or your own events in the Calendar.", "لا توجد مواعيد مفتوحة لهذه الشركة بعد. أضف تسجيلك الضريبي أو أحداثك في التقويم.", "Для этой компании пока нет открытых сроков. Добавьте налоговую регистрацию или свои события в календаре."],
+    ["🔗 Customer page", "🔗 صفحة العميل", "🔗 Страница клиента"],
+    ["🔗 Customer page ✓", "🔗 صفحة العميل ✓", "🔗 Страница клиента ✓"],
+    ["Link for your customer", "الرابط لعميلك", "Ссылка для клиента"],
+    ["Copy link", "نسخ الرابط", "Копировать ссылку"],
+    ["Stop this link", "إيقاف هذا الرابط", "Отключить ссылку"],
+    ["Make the link", "إنشاء الرابط", "Создать ссылку"],
+    ["Not opened yet.", "لم يُفتح بعد.", "Ещё не открывали."],
+    ["Send this link to", "أرسل هذا الرابط إلى", "Отправьте эту ссылку:"],
+    [". The page shows all their invoices, payments and the balance. It updates by itself when you save an entry.", ". تعرض الصفحة كل الفواتير والمدفوعات والرصيد، وتتحدث تلقائيًا عند حفظ أي قيد.", ". На странице — все счета, платежи и остаток. Она обновляется сама при сохранении записи."],
+    ["Make one private web page for", "أنشئ صفحة ويب خاصة لـ", "Создайте личную страницу для"],
+    ["with all their invoices, payments and what they owe. They need no account to open it.", "بكل الفواتير والمدفوعات والمبلغ المستحق. لا يحتاج العميل إلى حساب لفتحها.", "со всеми счетами, платежами и суммой долга. Аккаунт для просмотра не нужен."],
+    ["Anyone who has the link can open the page, so send it only to your customer. You can stop the link at any time.", "يمكن لأي شخص لديه الرابط فتح الصفحة، لذا أرسله إلى عميلك فقط. يمكنك إيقاف الرابط في أي وقت.", "Страницу может открыть любой, у кого есть ссылка, поэтому отправляйте её только клиенту. Ссылку можно отключить в любой момент."],
+    ["🎁 Points", "🎁 النقاط", "🎁 Баллы"],
+    ["🎁 Loyalty points", "🎁 نقاط الولاء", "🎁 Баллы лояльности"],
+    ["Customers earn points on each POS bill and use them to pay later.", "يكسب العملاء نقاطًا على كل فاتورة في نقطة البيع ويستخدمونها للدفع لاحقًا.", "Клиенты получают баллы за каждый чек и позже оплачивают ими покупки."],
+    ["Give points in POS", "منح النقاط في نقطة البيع", "Начислять баллы на кассе"],
+    ["give points", "امنح نقاطًا", "начислять баллов"],
+    ["Customers with points", "عملاء لديهم نقاط", "Клиенты с баллами"],
+    ["Change", "تغيير", "Изменить"],
+    ["Points used are booked to the expense ledger “Loyalty points used”. The bill and its tax stay the same.", "تُسجَّل النقاط المستخدمة في حساب المصروف «Loyalty points used». تبقى الفاتورة وضريبتها كما هي.", "Использованные баллы относятся на счёт расходов «Loyalty points used». Чек и налог не меняются."],
+    ["Customer's mobile number, for points", "رقم جوال العميل، للنقاط", "Мобильный номер клиента для баллов"],
+    ["Find", "بحث", "Найти"],
+    ["Add customer", "إضافة عميل", "Добавить клиента"],
+    ["No customer has this number yet.", "لا يوجد عميل بهذا الرقم بعد.", "Клиента с таким номером пока нет."],
+    ["The new customer earns points on this bill.", "يكسب العميل الجديد نقاطًا على هذه الفاتورة.", "Новый клиент получит баллы за этот чек."],
+    ["Use points", "استخدام النقاط", "Списать баллы"],
+    ["Refund in points", "الاسترداد بالنقاط", "Вернуть баллами"],
+    ["Use all", "استخدام الكل", "Списать все"],
+    ["Bill total", "إجمالي الفاتورة", "Сумма чека"],
+    ["This bill earns {n} points.", "تكسب هذه الفاتورة {n} نقطة.", "За этот чек начислится баллов: {n}."],
+    ["This bill earns {n} point.", "تكسب هذه الفاتورة {n} نقطة.", "За этот чек начислится баллов: {n}."],
+    ["To bring in", "للاستيراد", "К загрузке"],
+    ["Vouchers", "القيود", "Документы"],
+    ["Undo it", "تراجع", "Отменить"]
+  ];
+  if(typeof RB_I18N_DATA==='undefined' || !Array.isArray(RB_I18N_DATA)) return; const have = new Map(RB_I18N_DATA.map((r, i) => [r[0], i]));
+  T.forEach(([en, ar, ru]) => { const i = have.get(en); if(i==null){ RB_I18N_DATA.push([en, ar, ru]); return; } const r = RB_I18N_DATA[i]; if(!r[1] || r[1]==='=') r[1] = ar; if(!r[2] || r[2]==='=') r[2] = ru; });
+})();
 
 </script>
 </body>

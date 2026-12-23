@@ -6,6 +6,7 @@
 
 const CACHE_NAME = 'rb-shell-v7'; // bump this string on any future shell-asset change to bust old caches
 const SHARE_CACHE_NAME = 'rb-share-target';
+const REMINDER_CACHE = 'rb-reminders'; // the filing dates the app saved on this device (see index.html, remCacheSave)
 const CHECK_WAIT_MS = 3000;    // how long opening waits for the server to say whether there is a newer version
 const DOWNLOAD_WAIT_MS = 8000; // how long opening waits, in all, for that newer version to arrive
 const SHELL_ASSETS = [
@@ -27,7 +28,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(async names => {
-      const old = names.filter(n => n !== CACHE_NAME && n !== SHARE_CACHE_NAME);
+      const old = names.filter(n => n !== CACHE_NAME && n !== SHARE_CACHE_NAME && n !== REMINDER_CACHE);
       await Promise.all(old.map(n => caches.delete(n)));
       if(old.some(n => n.startsWith('rb-shell-'))) await tellWindows(); // pages opened by the previous worker may be an older version
     })
@@ -119,6 +120,33 @@ async function openAppPage(event){
   openedSaved = true;
   return cached;
 }
+
+// Reminders while the app is closed: the browser wakes this worker about once a day (installed app, Chrome and Edge)
+// and it looks at the saved dates. A day the browser skips is caught up the next time: each date has one alert per
+// chosen lead time (7, 3, 1 or 0 days before), sent at the first check on or after that day, and one when it is late.
+async function checkDue(now = new Date()){
+  if(self.Notification && Notification.permission !== 'granted') return 0;
+  const cache = await caches.open(REMINDER_CACHE), r = await cache.match('/rb-reminders.json');
+  if(!r) return 0;
+  const D = await r.json(), sent = D.sent = D.sent || {}, pad = n => String(n).padStart(2, '0'), today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const dayNo = d => Math.round(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 86400000), due = [];
+  for(const [cid, co] of Object.entries(D.cos || {})) for(const it of co.items || []){
+    const n = dayNo(it.d) - dayNo(today), lead = n < 0 ? (n >= -30 ? 'late' : null) : (co.days || []).slice().sort((a, b) => a - b).find(x => n <= x);
+    if(lead == null) continue;
+    const key = [cid, it.k, it.d, lead].join('|'); if(sent[key]) continue;
+    sent[key] = today; due.push({ n, t: it.t, co: co.name });
+  }
+  if(!due.length) return 0;
+  due.sort((a, b) => a.n - b.n);
+  const when = n => n < 0 ? 'Overdue' : n === 0 ? 'Due today' : n === 1 ? 'Due tomorrow' : `Due in ${n} days`, one = due.length === 1, hour = now.getHours();
+  await self.registration.showNotification(one ? `${when(due[0].n)}: ${due[0].t}` : `${due.length} filing dates need attention`, {
+    body: one ? due[0].co : due.slice(0, 4).map(x => `${when(x.n)}: ${x.t} — ${x.co}`).join('\n') + (due.length > 4 ? `\nand ${due.length - 4} more` : ''),
+    icon: 'icon-192.png', badge: 'icon-192.png', tag: 'rb-due', renotify: true, silent: hour < 8 || hour >= 21 });
+  await cache.put('/rb-reminders.json', new Response(JSON.stringify(D), { headers: { 'Content-Type': 'application/json' } }));
+  return due.length;
+}
+self.addEventListener('periodicsync', event => { if(event.tag === 'rb-due') event.waitUntil(checkDue().catch(() => {})); });
+self.addEventListener('message', event => { if(event.data && event.data.type === 'rb-check-due') event.waitUntil(checkDue().catch(() => {})); });
 
 // Clicking a local notification (see index.html's showLocalNotification()) focuses an already-open
 // app window/tab if one exists, or opens a new one otherwise, rather than doing nothing.
