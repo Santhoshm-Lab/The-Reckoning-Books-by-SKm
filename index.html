@@ -12942,6 +12942,8 @@ let state = {
   // is account/security history). before/after are compact snapshots {date,type,narration,total,entries},
   // never the full voucher object. Newest first, capped at 1000. See logVoucherAudit()/voucherHistoryFor().
   voucherAuditLog: [],
+  vNos: [],   // numbers that imported vouchers had in Tally: { id, no }
+  loyPts: [], // loyalty points: one record per POS sale or correction
   // [{id, date, type, narration, entries, items?, currency?, fxRate?, foreignAmount?, costCenterId?,
   // channel?, submittedBy (uid), submittedByName, submittedAt}] -- vouchers awaiting maker-checker
   // approval (see currentCompany.approvalSettings / voucherNeedsApproval()). Deliberately a SEPARATE
@@ -18230,6 +18232,8 @@ async function loadState(saved){
     state.docVaultCheck = data.docVaultCheck || null;
     state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
     state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : [];
+    state.vNos = Array.isArray(data.vNos) ? data.vNos : [];
+    state.loyPts = Array.isArray(data.loyPts) ? data.loyPts : [];
   }
   // Safety net: if this is the shared demo company but its sample vouchers are missing (e.g. an
   // older/partial seed from a previous version), reseed the full demo dataset on the spot —
@@ -20263,7 +20267,7 @@ function partyAgeingSummary(ledgerId, asOfDate){
 const BOOK_LISTS = ['ledgers','vouchers','items','stockAdjustments','warehouses','stockTransfers','cycleCounts','landedCostAllocations',
   'customerPriceOverrides','bankClears','reconciliations','recurringTemplates','fixedAssets','costCenters','costCategories','costCenterClasses',
   'currencies','budgets','bankRules','scenarios','employees','salaryVouchers','employeeLoans','fnfSettlements','quotations','salesOrders',
-  'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog'];
+  'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog','vNos','loyPts'];
 const BOOK_MAPS = ['spendControl','secretarial','gstCompliance','einvoiceRegister','einvHub','uaeTax','uaeCorp','afTax','afCorp','usTax','usCorp',
   'gbTax','gbCorp','inTax','aiBook','vEntry','modx','mfg','projx','cosx','firmx'];
 const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCheck'];
@@ -103471,7 +103475,7 @@ async function mxCompletePOSSale(){
   state.vouchers.push(main); if(pay) state.vouchers.push(pay);
   const btn = document.getElementById('posCompleteSale'); if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
   await saveVouchers();
-  if(loy.text) await mxSave();
+  if(loy.text) await uaeSaveField('loyPts');
   try{ main.entries.forEach(e => trackLedgerUsage(main.type, e.ledgerId)); if(pay) pay.entries.forEach(e => trackLedgerUsage(pay.type, e.ledgerId)); }catch(e){}
   try{ logVoucherAudit('create', main.id, null, voucherAuditSnapshot(main)); if(pay) logVoucherAudit('create', pay.id, null, voucherAuditSnapshot(pay)); }catch(e){}
   const shouldPrint = !ret && currentCompany.posAlwaysPrint!==false;
@@ -106670,21 +106674,21 @@ async function talCommit(){
   const led = new Map(state.ledgers.map(l => [key(l.name), l])), itm = new Map(state.items.map(i => [key(i.name), i]));
   T.items.forEach(x => { if(itm.has(key(x.name))) return; const it = { id:uid('i'), name:x.name, group:x.group && !/primary/i.test(x.group) ? x.group : '', unit:x.unit || 'NOS', hsn:x.hsn || '', rate:x.rate || x.openingRate || 0, gstRate:x.gstRate || 0, openingQty:x.openingQty || 0, openingRate:x.openingRate || 0, reorderLevel:0 }; state.items.push(it); itm.set(key(x.name), it); undo.newItems.push(it.id); });
   // 2. vouchers
-  const add = [], back = new Map(), qback = new Map(); let pl = 0; const isPL = l => ['Income','Expenses'].includes((groupOf(l.group) || {}).cat);
+  const add = [], nos = [], back = new Map(), qback = new Map(); let pl = 0; const isPL = l => ['Income','Expenses'].includes((groupOf(l.group) || {}).cat);
   P.take.forEach((v, i) => {
     const early = T.openDate && v.date < T.openDate, by = new Map();
     v.entries.forEach(e => { const l = led.get(key(e.name)), id = (T.gst && talGstLedger(l.name, l.group, v.type, e.dr)) || l.id, k = id + (e.dr ? 'd' : 'c'), o = by.get(k) || { ledgerId:id, dr:0, cr:0 }; o.dr = r2(o.dr + e.dr); o.cr = r2(o.cr + e.cr); by.set(k, o); });
     const entries = [...by.values()], items = v.items.map(s => ({ itemId:itm.get(key(s.name)).id, name:s.name, qty:s.qty, rate:s.rate }));
     if(early){ entries.forEach(e => back.set(e.ledgerId, r2((back.get(e.ledgerId) || 0) + e.dr - e.cr))); const d = itemVoucherDirection(v.type); items.forEach(s => qback.set(s.itemId, (qback.get(s.itemId) || 0) + d * s.qty)); }
     add.push({ id:v.id, date:v.date, type:v.type, narration:[v.narration, v.ref && v.ref!==v.no ? 'Ref ' + v.ref : ''].filter(Boolean).join(' · '), entries, ...(items.length ? { items } : {}), createdAt:new Date(Date.parse(v.date + 'T00:00:00Z') + (i % 80000) * 1000).toISOString(), importedAt:now });
-    const m = vxMeta(v.id, true); m.imp = 'tally'; if(v.no){ m.no = v.no; m.tno = 1; }
+    if(v.no) nos.push({ id:v.id, no:v.no });
   });
   // 3. older vouchers: take the openings back, and last years' profit out of the reserve that carries it
   const keep = l => { if(!undo.newLed.includes(l.id) && !undo.led.some(x => x.id===l.id)) undo.led.push(talCopy(l)); };
   back.forEach((a, id) => { const l = ledgerOf(id); if(!l || !a) return; if(isPL(l)){ pl = r2(pl + a); return; } keep(l); l.opening = r2((Number(l.opening) || 0) - a); });
   if(pl){ let r = state.ledgers.find(l => /^(profit\s*(&|and)\s*loss|retained earnings|reserves? (&|and) surplus)/i.test(l.name)) || state.ledgers.find(l => l.group==='ressur'); if(!r){ r = { id:uid('l'), name:'Profit & Loss A/c', group:'ressur', opening:0 }; state.ledgers.push(r); undo.newLed.push(r.id); } keep(r); r.opening = r2((Number(r.opening) || 0) - pl); }
   qback.forEach((q, id) => { const it = state.items.find(x => x.id===id); if(!it || !q) return; if(!undo.newItems.includes(id)) undo.items.push(talCopy(it)); it.openingQty = r2((Number(it.openingQty) || 0) - q); });
-  state.vouchers.push(...add); undo.vids = add.map(v => v.id);
+  state.vouchers.push(...add); undo.vids = add.map(v => v.id); const NV = new Set(undo.vids); state.vNos = (state.vNos || []).filter(x => !NV.has(x.id)).concat(nos);
   const first = add.reduce((m, v) => !m || v.date < m ? v.date : m, ''), patch = {}; if(first && co.booksFrom && first < co.booksFrom){ co.booksFrom = talFyStart(first); patch.booksFrom = co.booksFrom; }
   if(T.filed && add.length){ const tm = vxToday().slice(0, 7); if(first.slice(0, 7) < tm){ if(rbIsIndia()){ const s = gstccData().settings; if(!s.trackFrom){ undo.gstFrom = ''; s.trackFrom = aiAddMonths(tm, -1); } } if(!cosS().from){ undo.cosFrom = ''; cosS().from = tm + '-01'; } } }
   // 4. one save for everything, so a lost connection cannot leave half of it
@@ -106696,13 +106700,13 @@ async function talCommit(){
   talUndo = undo; view = 'daybook'; render(); toast(`Brought in ${undo.what}`, { type:'success', duration:9000, action:{ label:'Undo', run:talUndoRun } });
 }
 async function talSave(patch){
-  markSyncSaving(); U95REV++; const S = { ledgers:state.ledgers, vouchers:state.vouchers, items:state.items, vEntry:vxClean(state.vEntry), ...patch };
+  markSyncSaving(); U95REV++; const S = { ledgers:state.ledgers, vouchers:state.vouchers, items:state.items, vNos:state.vNos || [], vEntry:vxClean(state.vEntry), ...patch };
   try{ if(rbIsIndia()) S.gstCompliance = vxClean(state.gstCompliance || gstccData()); S.cosx = vxClean(cosS()); }catch(e){}
   try{ await db.collection('companies').doc(currentCompany.id).set(S, { merge:true }); markSyncSaved(); return true; }catch(e){ console.error(e); toast('Could not save. Check the internet connection, then refresh the page and try again.', { type:'error', duration:9000 }); markSyncError(); return false; }
 }
 async function talUndoRun(){
   const u = talUndo; if(!u || !currentCompany || currentCompany.id!==u.co){ toast('Open the company you imported into first'); return; } if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  const V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
+  const V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); state.vNos = (state.vNos || []).filter(x => !V.has(x.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
   const usedL = new Set(), usedI = new Set(); state.vouchers.forEach(v => { (v.entries || []).forEach(e => usedL.add(e.ledgerId)); (v.items || []).forEach(i => usedI.add(i.itemId)); });
   const NL = new Set(u.newLed), NI = new Set(u.newItems); state.ledgers = state.ledgers.filter(l => !NL.has(l.id) || usedL.has(l.id)); state.items = state.items.filter(i => !NI.has(i.id) || usedI.has(i.id));
   u.led.forEach(o => { const i = state.ledgers.findIndex(l => l.id===o.id); if(i > -1) state.ledgers[i] = o; }); u.items.forEach(o => { const i = state.items.findIndex(l => l.id===o.id); if(i > -1) state.items[i] = o; });
@@ -106719,7 +106723,11 @@ document.addEventListener('change', e => {
   talPaint();
 });
 function talPaint(){ const el = document.querySelector('.tal-list'), top = el ? el.scrollTop : 0, open = !!document.querySelector('.tal details[open]'), b = document.querySelector('.rbi-body'), bt = b ? b.scrollTop : 0; render(); const d = document.querySelector('.tal details'); if(d) d.open = open; const n = document.querySelector('.tal-list'); if(n) n.scrollTop = top; const nb = document.querySelector('.rbi-body'); if(nb) nb.scrollTop = bt; }
-// an imported voucher keeps the number it had in Tally
+// an imported voucher keeps the number it had in Tally. The numbers are a list of their own (vNos), because lists are
+// stored compressed: a company record holds about 1 MB and 40,000 indexed values, and thousands of small fields in vEntry.meta would fill it.
+let talNoCache = { a:null, n:-1, m:new Map() };
+function talNo(id){ const a = state.vNos; if(!a || !a.length) return ''; if(talNoCache.a!==a || talNoCache.n!==a.length) talNoCache = { a, n:a.length, m:new Map(a.map(x => [x.id, x.no])) }; return talNoCache.m.get(id) || ''; }
+vxMeta = (o => function(id, make){ const m = o(id, make), no = talNo(id); if(!no || (m && m.no)) return m; if(!m) return { no, tno:1 }; m.no = no; m.tno = 1; return m; })(vxMeta);
 salesVoucherInvoiceNumber = (o => function(v){ const m = v && vxMeta(v.id); return m && m.tno && m.no ? m.no : o.apply(this, arguments); })(salesVoucherInvoiceNumber);
 gstDocNumberMaps = (o => function(){ const r = o.apply(this, arguments); state.vouchers.forEach(v => { const m = vxMeta(v.id); if(m && m.tno && m.no) [r.inv, r.cn, r.dn].forEach(M => { if(M.has(v.id)) M.set(v.id, m.no); }); }); return r; })(gstDocNumberMaps);
 document.head.insertAdjacentHTML('beforeend', `<style>
@@ -106742,13 +106750,13 @@ function acFacts(l){
   const s = currentCompany.invoiceSettings || {}, today = vxToday(), bal = r2(ledgerBalance(l.id)), due = Math.max(0, bal), left = new Map(partyOutstandingInvoices(l.id).map(i => [i.voucherId, i.remaining])), il = ivlLinks(), inv = [], pays = [];
   const T = x => String(x==null ? '' : x).slice(0, 120);
   state.vouchers.forEach(v => { const e = (v.entries || []).filter(x => x.ledgerId===l.id); if(!e.length) return; const dr = r2(e.reduce((a, x) => a + (x.dr || 0), 0)), cr = r2(e.reduce((a, x) => a + (x.cr || 0), 0));
-    if(v.type==='Sales' && dr){ const rem = left.get(v.id) || 0, dd = l.creditDays > 0 ? addDays(v.date, Number(l.creditDays)) : ''; inv.push({ d:v.date, c:v.createdAt || '', rem, o:{ k:'i', no:T(ivlNo(v)), dateT:fmtDateShort(v.date), totalT:ivlMoney(dr), dueT:rem ? ivlMoney(rem) : '', st:!rem ? 'paid' : dd && dd < today ? 'late' : rem < dr ? 'part' : 'due', by:rem && dd ? fmtDateShort(dd) : '', l:(il[v.id] || {}).t || '', its:(v.items || []).slice(0, 20).map(i => [T(i.name).slice(0, 80), String(r2(Number(i.qty) || 0)), ivlMoney(itemLineAmount(i))]) } }); }
+    if(v.type==='Sales' && dr){ const rem = left.get(v.id) || 0, dd = l.creditDays > 0 ? addDays(v.date, Number(l.creditDays)) : ''; inv.push({ d:v.date, c:v.createdAt || '', rem, o:{ k:'i', no:T(ivlNo(v)), dateT:fmtDateShort(v.date), totalT:ivlMoney(dr), dueT:rem ? ivlMoney(rem) : '', st:!rem ? 'paid' : dd && dd < today ? 'late' : rem < dr ? 'part' : 'due', by:rem && dd ? fmtDateShort(dd) : '', l:(il[v.id] || {}).t || '', its:(v.items || []).slice(0, 20).map(i => ({ n:T(i.name).slice(0, 80), q:String(r2(Number(i.qty) || 0)), a:ivlMoney(itemLineAmount(i)) })) } }); }
     else if(cr) pays.push({ d:v.date, c:v.createdAt || '', o:{ k:'p', dateT:fmtDateShort(v.date), how:v.type==='Credit Note' ? 'Return or credit' : v.type==='Receipt' ? 'Payment received' : 'Adjustment', amtT:ivlMoney(cr) } }); });
   const nw = (a, b) => a.d===b.d ? b.c.localeCompare(a.c) : (a.d < b.d ? 1 : -1); inv.sort(nw); pays.sort(nw);
   const keep = new Set(inv.filter(x => x.rem).slice(0, 150).concat(inv.slice(0, 60))), rows = inv.filter(x => keep.has(x)).map(x => x.o);
   rows.slice(80).forEach(o => { o.its = []; });
   const others = rows.concat(pays.slice(0, 30).map(x => x.o)); const op = r2(Number(l.opening) || 0); if(op > 0) others.push({ k:'o', amtT:ivlMoney(op) }); if(inv.length > rows.length) others.push({ k:'m', n:inv.length - rows.length });
-  if(loyOn()){ const n = loyBal(l.id); if(n || Object.values(loyS().p).some(x => x.l===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
+  if(loyOn()){ const n = loyBal(l.id); if(n || (state.loyPts || []).some(x => x.l===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
   const d = { cid:currentCompany.id, co:T(currentCompany.name), to:T(l.name), no:'', dateT:fmtDateShort(today), dueDate:'', dueDateT:'', total:bal, totalT:ivlMoney(Math.abs(bal)), due, dueT:ivlMoney(due), paidT:bal < -0.004 ? ivlMoney(-bal) : '', status:'account', upi:'', qr:'', link:ivlHttps(s.payUrl), bank:String(s.bankDetails || '').trim().slice(0, 1000), others, allDueT:ivlMoney(inv.filter(x => x.o.st==='late').reduce((a, x) => a + x.rem, 0)) };
   const vpa = rbIntlOn() ? '' : rbUpiVpa(); if(vpa && due > 0){ d.upi = upiIntentUrl(vpa, s.upiPayeeName || currentCompany.name, due, 'Account ' + T(l.name).slice(0, 30)); d.qr = qrCodeSvg(d.upi, 4); }
   return d;
@@ -106824,14 +106832,16 @@ function acOpen(ledgerId){
 ledgerStatement = (o => function(id){ const h = o.apply(this, arguments), l = ledgerOf(id); return acIsCust(l) ? h.replace('<button type="button" class="btn small secondary" data-mx-led="wa"', () => `<button type="button" class="btn small secondary" data-ac="${escapeAttr(id)}" title="One private page with all of this customer's invoices">🔗 Customer page${acLinks()[id] ? ' ✓' : ''}</button><button type="button" class="btn small secondary" data-mx-led="wa"`) : h; })(ledgerStatement);
 
 /* =====================================================================================================
-   2. Loyalty points in POS. state.modx.loy = { on, per, earn, worth, p:{ voucherId:{ l:ledgerId, e:earned, u:used, d, k } }, adj:{ id:{ l, n, d, why } } }
+   2. Loyalty points in POS. Settings: state.modx.loy = { on, per, earn, worth }. Points: state.loyPts = [{ id:voucherId, l:ledgerId, e:earned, u:used, d, k }]
+   (a list, so it is stored compressed; a correction made by hand has its own id, k = 1 and why).
    A sale's points count only while its voucher is in the books, so deleting a sale takes its points back
    (k = the voucher was archived with its year, so it still counts). Points used are a way of paying: the bill and
    its tax stay whole, and their value goes to the expense ledger "Loyalty points used".
    ===================================================================================================== */
-function loyS(){ const m = mxStore(); if(!m.loy || typeof m.loy!=='object') m.loy = {}; const s = m.loy; if(!(s.per > 0)) s.per = 100; if(!(s.earn > 0)) s.earn = 1; if(!(s.worth > 0)) s.worth = 1; if(!s.p || typeof s.p!=='object') s.p = {}; if(!s.adj || typeof s.adj!=='object') s.adj = {}; return s; }
+function loyS(){ const m = mxStore(); if(!m.loy || typeof m.loy!=='object') m.loy = {}; const s = m.loy; if(!(s.per > 0)) s.per = 100; if(!(s.earn > 0)) s.earn = 1; if(!(s.worth > 0)) s.worth = 1; return s; }
+const loyRec = id => (state.loyPts || []).find(x => x.id===id);
 const loyOn = () => !!(mxStore().loy && mxStore().loy.on);
-function loyAll(){ const s = loyS(), live = new Set(state.vouchers.map(v => v.id)), m = new Map(), put = (l, n) => m.set(l, (m.get(l) || 0) + n); for(const id in s.p){ const x = s.p[id]; if(x && (x.k || live.has(id))) put(x.l, (x.e || 0) - (x.u || 0)); } for(const id in s.adj) if(s.adj[id]) put(s.adj[id].l, s.adj[id].n || 0); return m; }
+function loyAll(){ const a = state.loyPts || [], m = new Map(); if(!a.length) return m; const live = new Set(state.vouchers.map(v => v.id)); a.forEach(x => { if(x && (x.k || live.has(x.id))) m.set(x.l, (m.get(x.l) || 0) + (x.e || 0) - (x.u || 0)); }); return m; }
 const loyBal = id => loyAll().get(id) || 0;
 const loyPhone = x => String(x || '').replace(/\D/g, '').slice(-9);
 function loyCust(){ const l = pos && pos.customerId ? ledgerOf(pos.customerId) : null; return acIsCust(l) ? l : null; }
@@ -106874,17 +106884,17 @@ function loyPost(main, pay, customerId, total, ret, now){
     if(pay) pay.entries.push(line); else pay = { id:uid('v'), date:main.date, type:'Journal', narration:ret ? 'POS Return: refund in points' : 'POS Quick Sale: paid with points', entries:ret ? [{ ledgerId:customerId, dr:u.v, cr:0 }, line] : [line, { ledgerId:customerId, dr:0, cr:u.v }], createdAt:now, pos:true };
     pay.entries = pay.entries.filter(z => z.dr || z.cr); if(pay.entries.length===2 && ['Receipt','Payment'].includes(pay.type) && pay.entries.some(z => z.ledgerId===x.id)) pay.type = 'Journal'; // no money moved
   }
-  if(e || u.n) loyS().p[main.id] = { l:customerId, e, u:ret ? -u.n : u.n, d:main.date };
+  if(e || u.n) (state.loyPts = state.loyPts || []).push({ id:main.id, l:customerId, e, u:ret ? -u.n : u.n, d:main.date });
   return { pay, text:e || u.n ? ` · ${l.name}: ${mfgQ(loyBal(customerId) + e - (ret ? -u.n : u.n))} points` : '' };
 }
 // the customer sees their points on the bill
 invoiceHTMLForVoucher = (o => function(id){
-  const h = o.apply(this, arguments); if(!h || !mxStore().loy) return h; const x = loyS().p[id]; if(!x || !loyOn()) return h;
+  const h = o.apply(this, arguments); if(!h || !loyOn()) return h; const x = loyRec(id); if(!x) return h;
   const t = [x.e > 0 && `Points earned: ${mfgQ(x.e)}`, x.u > 0 && `Points used: ${mfgQ(x.u)}`, `Points balance: ${mfgQ(loyBal(x.l))}`].filter(Boolean).join(' · '), at = h.lastIndexOf('</body>'), line = `<div class="loy-print" style="margin:12px 0;font-size:12px;text-align:center">🎁 ${t}</div>`;
   return at < 0 ? h + line : h.slice(0, at) + line + h.slice(at);
 })(invoiceHTMLForVoucher);
 // closing old years moves their vouchers out of the books; the points stay
-archiveFY = (o => async function(){ const s = mxStore().loy ? loyS() : null, before = s ? new Set(state.vouchers.map(v => v.id)) : null; const r = await o.apply(this, arguments); if(s){ const live = new Set(state.vouchers.map(v => v.id)); let n = 0; for(const id in s.p) if(before.has(id) && !live.has(id)){ s.p[id].k = 1; n++; } if(n) await mxSave(); } return r; })(archiveFY);
+archiveFY = (o => async function(){ const a = state.loyPts || [], before = a.length ? new Set(state.vouchers.map(v => v.id)) : null; const r = await o.apply(this, arguments); if(before){ const live = new Set(state.vouchers.map(v => v.id)); let n = 0; state.loyPts.forEach(x => { if(before.has(x.id) && !live.has(x.id)){ x.k = 1; n++; } }); if(n) await uaeSaveField('loyPts'); } return r; })(archiveFY);
 function loySettings(){
   const s = loyS(), ro = isReadOnlyMode() ? 'disabled' : '', sym = rbSym(), list = [...loyAll()].map(([id, n]) => [ledgerOf(id), n]).filter(([l, n]) => l && n).sort((a, b) => b[1] - a[1]);
   const w = ts2Overlay('🎁 Loyalty points', `<p class="ts2-p">Customers earn points on each POS bill and use them to pay later.</p>
@@ -106896,7 +106906,7 @@ function loySettings(){
     <p class="ts2-err" role="alert" hidden></p>${ro ? '' : '<button type="button" class="btn ts2-ok" data-ts2="ok" data-loy-save>Save</button>'}`);
   const q = i => w.el.querySelector(i), eg = () => { const p = Number(q('#loyPer').value), n = Number(q('#loyEarn').value), v = Number(q('#loyWorth').value); q('#loyEg').textContent = p > 0 && n > 0 && v > 0 ? `Example: a bill of ${sym}${fmt(p * 10)} earns ${mfgQ(n * 10)} points, worth ${sym}${fmt(n * 10 * v)}. That is ${mfgQ(r2(n * v / p * 100))}% back.` : ''; }; eg(); w.el.addEventListener('input', () => { w.err(''); eg(); });
   w.el.addEventListener('click', async e => {
-    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ s.adj[uid('pa')] = { l:l.id, n:n - have, d:vxToday(), why:'Changed by ' + vxUserName() }; await mxSave(); } w.close('done'); loySettings(); return; }
+    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ (state.loyPts = state.loyPts || []).push({ id:uid('pa'), l:l.id, e:n - have, u:0, d:vxToday(), k:1, why:'Changed by ' + vxUserName() }); await uaeSaveField('loyPts'); } w.close('done'); loySettings(); return; }
     if(!e.target.closest('[data-loy-save]')) return; const p = Number(q('#loyPer').value), n = Math.floor(Number(q('#loyEarn').value)), v = Number(q('#loyWorth').value); if(!(p > 0 && n > 0 && v > 0)){ w.err('Fill in all three numbers. Each must be more than 0.'); return; }
     if(n * v >= p){ w.err('With these numbers the points are worth as much as the bill or more. Check them again.'); return; }
     Object.assign(s, { on:q('#loyOnChk').checked, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();

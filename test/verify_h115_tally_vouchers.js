@@ -82,6 +82,9 @@ const u16 = s => Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(s, 'utf16
   const N = 6000, big = env(Array.from({ length:N }, (_, i) => V('Sales', `2026${String(4 + i % 8).padStart(2, '0')}${String(1 + i % 28).padStart(2, '0')}`, 'B' + i, L('S &amp; S Stores', 1180, 'LEDGERENTRIES.LIST') + inv('Steel Rack', 1, 1000, 'Local Sales 18%', -1) + L('CGST', -90, 'LEDGERENTRIES.LIST') + L('SGST', -90, 'LEDGERENTRIES.LIST'), P('S &amp; S Stores'), 'big-' + i)));
   await page.evaluate(x => { window.__big = x; }, big); r = await page.evaluate(async () => { rbImportOpen(); const t = performance.now(), res = await talReadFiles([new File([__big], 'big.xml')]); rbImp = { ...rbImp, step:'preview', fileName:'big.xml', kind:'tally', rows:res.rows, tal:res.tal }; render(); const a = performance.now() - t, u = performance.now(); await rbImpCommit(); return { read:Math.round(a), add:Math.round(performance.now() - u), n:state.vouchers.length, tb:__tb()[0], mb:__big.length / 1e6 }; });
   ok(r.n===N + 7 && Math.abs(r.tb) < 0.01, `${N} vouchers come in`, r); ok(r.read < 15000 && r.add < 15000, 'in a reasonable time', r); console.log('  ', JSON.stringify(r));
+  // the real database refuses a list directly inside a list; the pretend one here does not
+  const nest = (v, inA, p = '') => Array.isArray(v) ? (inA ? [p] : v.flatMap((x, i) => nest(x, true, p + '[' + i + ']'))) : v && typeof v === 'object' ? Object.keys(v).flatMap(k => nest(v[k], false, p + '.' + k)) : [];
+  const bk = nest(await page.evaluate(() => JSON.parse(JSON.stringify(__fsStore.companies.fresh)))); ok(!bk.length, 'no list inside a list in the books', bk.slice(0, 5));
   const bad = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e)); ok(!bad.length, 'no page errors', bad.slice(0, 3)); await browser.close();
   console.log(`h115 Tally vouchers: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
