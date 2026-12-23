@@ -61,6 +61,7 @@
   function show(d) {
     main.replaceChildren(); document.title = `Invoice ${S(d.no, 60)} — ${S(d.co, 100)}`;
     const head = add(el('header'), el('p', 'from', S(d.co, 120)), el('p', 'to', 'For ' + S(d.to, 120))); main.appendChild(head);
+    if (d.status === 'account') return account(d);
     if (d.status === 'cancelled') { main.appendChild(add(el('div', 'card msg'), el('h1', '', 'This invoice was cancelled'), el('p', 't', `Please do not pay invoice ${S(d.no, 60)}. If you have a question, contact ${S(d.co, 120)}.`))); foot(d); return; }
     const due = Number(d.due) || 0, total = Number(d.total) || 0, paid = due <= 0, days = d.dueDate ? Math.round((new Date(new Date().toLocaleDateString('en-CA')) - new Date(S(d.dueDate, 10))) / 864e5) : null;
     const card = el('section', 'card'), left = add(el('div'), el('p', 'lab', paid ? 'Invoice total' : 'Balance to pay'), el('h1', 'big', S(paid ? d.totalT : d.dueT, 40)));
@@ -86,18 +87,50 @@
     dl.onclick = async () => { dl.disabled = true; dl.textContent = 'Making the PDF…'; try { await pdf(`Invoice-${S(d.no, 60).replace(/[^\w.-]+/g, '-')}.pdf`); } catch (e) { note.textContent = 'The PDF could not be made. Please check your internet connection and try again.'; } dl.disabled = false; dl.textContent = 'Download PDF'; };
     foot(d);
   }
+  // One customer's whole account: what they owe, every invoice, and their payments.
+  function account(d) {
+    document.title = `Your account — ${S(d.co, 100)}`;
+    const all = (Array.isArray(d.others) ? d.others : []).filter(o => o && typeof o === 'object').slice(0, 400), pick = k => all.filter(o => o.k === k), inv = pick('i'), pays = pick('p'), pts = pick('pts')[0], open = pick('o')[0], more = pick('m')[0];
+    const due = Number(d.due) || 0, ahead = !!d.paidT, unpaid = inv.filter(o => o.st !== 'paid'), late = inv.filter(o => o.st === 'late');
+    const card = el('section', 'card'), left = add(el('div'), el('p', 'lab', ahead ? 'You have paid ahead' : 'Balance to pay'), el('h1', 'big', S(ahead ? d.paidT : d.dueT, 40)));
+    left.appendChild(due <= 0 ? el('span', 'chip ok', ahead ? '✓ Nothing to pay' : '✓ All paid') : late.length ? el('span', 'chip late', `${late.length} invoice${late.length === 1 ? '' : 's'} overdue`) : el('span', 'chip due', `${unpaid.length} unpaid invoice${unpaid.length === 1 ? '' : 's'}`));
+    const f = el('dl', 'facts'); [['As on', d.dateT], late.length ? ['Overdue', d.allDueT] : null, open ? ['Earlier balance', open.amtT] : null, pts ? ['Your points', `${Number(pts.n) || 0}`] : null, pts && Number(pts.n) > 0 ? ['Points are worth', pts.amtT] : null].forEach(r => r && add(f, el('dt', '', r[0]), el('dd', '', S(r[1], 60))));
+    card.appendChild(add(el('div', 'top'), left, f));
+    const acts = el('div', 'acts'), upi = due > 0 ? upiLink(d.upi) : '', link = due > 0 ? httpsLink(d.link) : null, btn = (t, cls, href) => { const a = el('a', 'btn ' + cls, t); a.href = href; a.rel = 'noopener noreferrer'; return a; };
+    if (link) { const a = btn(`Pay ${S(d.dueT, 40)} online`, 'go', link.href); a.target = '_blank'; acts.appendChild(a); }
+    if (upi) acts.appendChild(btn(link ? 'Pay with a UPI app' : `Pay ${S(d.dueT, 40)} with a UPI app`, link ? '' : 'go', upi));
+    const dl = el('button', 'btn', 'Download statement'); dl.type = 'button'; acts.appendChild(dl); card.appendChild(acts);
+    const note = el('p', 't'); note.setAttribute('role', 'status'); note.style.marginTop = '10px'; if (link) note.textContent = `Online payment opens ${link.hostname}, chosen by ${S(d.co, 120)}.`; card.appendChild(note); main.appendChild(card);
+    if (upi || (due > 0 && d.bank)) {
+      const c = el('section', 'card'), r = el('div'); if (upi) { const id = (upi.match(/[?&]pa=([^&]+)/) || [])[1]; add(r, el('h2', '', 'Pay by UPI'), el('p', 't', 'On a computer? Scan this with the UPI app on your phone.')); let t = ''; try { t = decodeURIComponent(id || ''); } catch (e) {} if (t) add(r, el('code', '', t)); }
+      if (d.bank) { const h = el('h2', '', 'Pay by bank transfer'); if (upi) h.style.marginTop = '14px'; add(r, h, el('p', 'pre', S(d.bank, 1000)), el('p', 't', `Use “${S(d.to, 60)}” as the reference.`)); }
+      if (upi && /^<svg[\s\S]*<\/svg>$/.test(S(d.qr, 200000))) { const i = new Image(); i.alt = 'UPI QR code'; i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(d.qr); c.appendChild(add(el('div', 'pay'), add(el('div', 'qr'), i), r)); } else c.appendChild(r);
+      main.appendChild(c);
+    }
+    const CH = { paid: ['ok', 'Paid'], part: ['due', 'Part paid'], due: ['due', 'Not paid yet'], late: ['late', 'Overdue'] };
+    const list = (title, rows, shown) => { if (!rows.length) return; const c = add(el('section', 'card'), el('h2', '', title)); const box = el('div', 'rows'); c.appendChild(box); const put = n => { box.replaceChildren(...rows.slice(0, n)); }; put(shown); if (rows.length > shown) { const b = el('button', 'btn', `Show all ${rows.length}`); b.type = 'button'; b.style.marginTop = '12px'; b.onclick = () => { put(rows.length); b.remove(); }; c.appendChild(b); } main.appendChild(c); return c; };
+    const row = o => { const x = el('details', 'inv'), sm = el('summary'), h = CH[o.st] || CH.due; add(sm, add(el('span', 'a'), el('b', '', S(o.no, 60)), el('small', '', S(o.dateT, 30) + (o.by ? ` · due ${S(o.by, 30)}` : ''))), add(el('span', 'b'), el('b', '', S(o.st === 'paid' ? o.totalT : o.dueT, 40)), el('span', 'chip ' + h[0], h[1]))); x.appendChild(sm);
+      const its = Array.isArray(o.its) ? o.its.slice(0, 20) : [], t = el('table'); its.forEach(i => Array.isArray(i) && t.appendChild(add(el('tr'), el('td', '', S(i[0], 80)), el('td', '', '× ' + S(i[1], 20)), el('td', '', S(i[2], 40))))); t.appendChild(add(el('tr'), el('td', '', 'Invoice total'), el('td'), el('td', '', S(o.totalT, 40)))); x.appendChild(t);
+      if (/^[A-Za-z0-9]{40}$/.test(S(o.l, 60))) { const a = el('a', 'btn', 'Open this invoice'); a.href = '/i/' + o.l; a.style.marginTop = '10px'; x.appendChild(a); } return x; };
+    list('To pay', unpaid.map(row), 30); const c2 = list('Paid invoices', inv.filter(o => o.st === 'paid').map(row), 10); if (more && c2) c2.appendChild(el('p', 't', `${Number(more.n) || 0} older paid invoices are not listed.`));
+    list('Your payments', pays.map(o => add(el('div', 'inv pays'), add(el('span', 'a'), el('b', '', S(o.how, 60)), el('small', '', S(o.dateT, 30))), add(el('span', 'b'), el('b', '', S(o.amtT, 40))))), 10);
+    if (!inv.length && !pays.length) main.appendChild(add(el('section', 'card msg'), el('p', 't', 'There are no invoices on this account yet.')));
+    const hold = el('div', 'hold'); frame = document.createElement('iframe'); frame.title = 'Statement'; frame.setAttribute('sandbox', 'allow-same-origin'); frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1; frame.srcdoc = clean(d.html); hold.appendChild(frame); main.appendChild(hold);
+    dl.onclick = async () => { dl.disabled = true; dl.textContent = 'Making the PDF…'; try { await pdf(`Statement-${S(d.co, 60).replace(/[^\w.-]+/g, '-')}.pdf`); } catch (e) { note.textContent = 'The PDF could not be made. Please check your internet connection and try again.'; } dl.disabled = false; dl.textContent = 'Download statement'; };
+    foot(d);
+  }
   function foot(d) {
-    const p = el('p', 'foot', `This page is from ${S(d.co, 120)}. It never asks for a password, PIN or card number. If you were not expecting it, contact them before you pay.`), b = el('p', 'foot'), a = el('a', '', 'The Reckoning Books'); a.href = '/'; add(b, document.createTextNode('Invoice made with '), a); add(main, p, b);
+    const p = el('p', 'foot', `This page is from ${S(d.co, 120).replace(/\.$/, '')}. It never asks for a password, PIN or card number. If you were not expecting it, contact them before you pay.`), b = el('p', 'foot'), a = el('a', '', 'The Reckoning Books'); a.href = '/'; add(b, document.createTextNode((d.status === 'account' ? 'Page made with ' : 'Invoice made with ')), a); add(main, p, b);
   }
 
   (async () => {
-    if (!token) return say('This link is not complete', 'Ask the business to send the invoice link again.');
+    if (!token) return say('This link is not complete', 'Ask the business to send the link again.');
     try {
       let r = await get();
       if (r.status === 403 || r.status === 401) { extra = { 'X-Firebase-AppCheck': await checkToken() }; r = await get(); }
-      if (r.status === 404) return say('This invoice link is no longer active', 'The business may have stopped sharing it. Ask them for a new link.');
+      if (r.status === 404) return say('This link is no longer active', 'The business may have stopped sharing it. Ask them for a new link.');
       if (!r.ok) throw new Error('status ' + r.status);
       show(fields((await r.json()).fields)); seen();
-    } catch (e) { say('The invoice could not be opened', 'Please check your internet connection and try again.', true); }
+    } catch (e) { say('The page could not be opened', 'Please check your internet connection and try again.', true); }
   })();
 })();

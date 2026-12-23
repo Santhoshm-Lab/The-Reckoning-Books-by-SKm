@@ -14734,6 +14734,8 @@ function referralShareLink(){
 // user-facing ships; this is the one place in the app whose whole job is "tell people what's new,"
 // so the many AI/growth features built across past rounds don't stay permanently undiscovered.
 const WHATS_NEW_ITEMS = [
+  { date:'2026-12-23', icon:'🔗', tag:'Customers', title:'One private page for each customer', desc:'Open a customer in Ledgers → Customer page. They see all their invoices, payments and what they owe, and can pay from there. It updates by itself.' },
+  { date:'2026-12-23', icon:'🎁', tag:'POS', title:'Loyalty points', desc:'POS → Points. Customers earn points on each bill and use them to pay later. Find a customer by mobile number at the counter.' },
   { date:'2026-12-23', icon:'📥', tag:'Tally', title:'Bring your old vouchers from Tally too', desc:'Ledgers → Import from Tally or Excel. Choose the List of Accounts and Day Book files together. Vouchers, stock items and voucher numbers come in, nothing comes in twice, and you can undo it.' },
   { date:'2026-12-23', icon:'🔔', tag:'Reminders', title:'Filing reminders when the app is closed', desc:'Calendar or Compliance OS → Reminders. Put a year of GST, payroll and other filing dates in your phone\'s own calendar, with an alert before each one.' },
   { date:'2026-12-23', icon:'👥', tag:'Teams', title:'Two people, one company, no lost entries', desc:'Everyone can enter at the same time. Teammates\' entries appear on their own, and if two people change the same entry both versions are kept for you to compare.' },
@@ -72910,7 +72912,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h115 · 23 Dec 2026';
+const RB_BUILD = 'h116 · 23 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -103463,15 +103465,17 @@ async function mxCompletePOSSale(){
     }
   } else {
     main = Object.assign({ id: uid('v'), date: dateStr, type:'Credit Note', narration:'POS Return', channel:'In-Store', entries: entries.map(e => ({ ledgerId: e.ledgerId, dr: e.cr, cr: e.dr })), items: appliedItems, createdAt: now, pos:true }, extra, rbPosVatMeta(t.taxVal));
-    if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: t.total }], createdAt: now, pos:true };
+    if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: r2(t.total - loyUse(t.total).v) }], createdAt: now, pos:true };
   }
+  const loy = loyPost(main, pay, customerId, t.total, ret, now); pay = loy.pay;
   state.vouchers.push(main); if(pay) state.vouchers.push(pay);
   const btn = document.getElementById('posCompleteSale'); if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
   await saveVouchers();
+  if(loy.text) await mxSave();
   try{ main.entries.forEach(e => trackLedgerUsage(main.type, e.ledgerId)); if(pay) pay.entries.forEach(e => trackLedgerUsage(pay.type, e.ledgerId)); }catch(e){}
   try{ logVoucherAudit('create', main.id, null, voucherAuditSnapshot(main)); if(pay) logVoucherAudit('create', pay.id, null, voucherAuditSnapshot(pay)); }catch(e){}
   const shouldPrint = !ret && currentCompany.posAlwaysPrint!==false;
-  toast(ret ? `↩ Return completed — ₹${fmt(t.total)}${pay ? ' refunded' : ''}` : `✓ Sale completed — ₹${fmt(t.total)}`, { type:'success' });
+  toast((ret ? `↩ Return completed — ₹${fmt(t.total)}${pay ? ' refunded' : ''}` : `✓ Sale completed — ₹${fmt(t.total)}`) + loy.text, { type:'success' });
   pos = newPosCart();
   render();
   if(shouldPrint) printInvoiceForVoucher(main.id);
@@ -106724,6 +106728,199 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   .tal h3,.rbi-body>h3{margin:4px 0 8px;font-size:15px}.tal{margin:0 0 18px}.tal p{font-size:13px;line-height:1.55;margin:0 0 8px}.tal-notes{margin:0 0 10px;padding-left:18px;font-size:13px;line-height:1.6}
   .tal-opt{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 12px}.tal-opt label{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 6px;text-transform:none;letter-spacing:0;font-weight:500;color:var(--ink)}.tal-opt label:first-child{flex-wrap:wrap}.tal-opt input[type=checkbox]{flex:none}.tal-opt input[type=date]{width:auto;padding:4px 8px}
   .tal summary{cursor:pointer;color:var(--accent1);font-size:13px;margin:0 0 8px}.tal-list{max-height:300px;overflow:auto}.tal .tal-h{font-weight:600;margin-top:10px}
+</style>`);
+
+/* =====================================================================================================
+   h116 (Dec 2026) — 1. Customer page: one private link where a customer sees every invoice and what they owe.
+   It uses the same page (/i/<token>) and the same records (publicInvoices) as online invoices, with status
+   'account'. The links are on the company record: acLinks = { ledgerId: { t:token, c:companyId, at, h:fingerprint } }.
+   Kept apart from invLinks, because an older version of the app would take a customer's id for a deleted invoice.
+   ===================================================================================================== */
+function acLinks(c){ c = c || currentCompany; const L = (c && c.acLinks) || {}, o = {}; for(const k in L) if(L[k] && L[k].t && L[k].c===c.id) o[k] = L[k]; return o; }
+const acIsCust = l => !!l && l.partyType==='customer' && l.name!=='Walk-in Customer';
+function acFacts(l){
+  const s = currentCompany.invoiceSettings || {}, today = vxToday(), bal = r2(ledgerBalance(l.id)), due = Math.max(0, bal), left = new Map(partyOutstandingInvoices(l.id).map(i => [i.voucherId, i.remaining])), il = ivlLinks(), inv = [], pays = [];
+  const T = x => String(x==null ? '' : x).slice(0, 120);
+  state.vouchers.forEach(v => { const e = (v.entries || []).filter(x => x.ledgerId===l.id); if(!e.length) return; const dr = r2(e.reduce((a, x) => a + (x.dr || 0), 0)), cr = r2(e.reduce((a, x) => a + (x.cr || 0), 0));
+    if(v.type==='Sales' && dr){ const rem = left.get(v.id) || 0, dd = l.creditDays > 0 ? addDays(v.date, Number(l.creditDays)) : ''; inv.push({ d:v.date, c:v.createdAt || '', rem, o:{ k:'i', no:T(ivlNo(v)), dateT:fmtDateShort(v.date), totalT:ivlMoney(dr), dueT:rem ? ivlMoney(rem) : '', st:!rem ? 'paid' : dd && dd < today ? 'late' : rem < dr ? 'part' : 'due', by:rem && dd ? fmtDateShort(dd) : '', l:(il[v.id] || {}).t || '', its:(v.items || []).slice(0, 20).map(i => [T(i.name).slice(0, 80), String(r2(Number(i.qty) || 0)), ivlMoney(itemLineAmount(i))]) } }); }
+    else if(cr) pays.push({ d:v.date, c:v.createdAt || '', o:{ k:'p', dateT:fmtDateShort(v.date), how:v.type==='Credit Note' ? 'Return or credit' : v.type==='Receipt' ? 'Payment received' : 'Adjustment', amtT:ivlMoney(cr) } }); });
+  const nw = (a, b) => a.d===b.d ? b.c.localeCompare(a.c) : (a.d < b.d ? 1 : -1); inv.sort(nw); pays.sort(nw);
+  const keep = new Set(inv.filter(x => x.rem).slice(0, 150).concat(inv.slice(0, 60))), rows = inv.filter(x => keep.has(x)).map(x => x.o);
+  rows.slice(80).forEach(o => { o.its = []; });
+  const others = rows.concat(pays.slice(0, 30).map(x => x.o)); const op = r2(Number(l.opening) || 0); if(op > 0) others.push({ k:'o', amtT:ivlMoney(op) }); if(inv.length > rows.length) others.push({ k:'m', n:inv.length - rows.length });
+  if(loyOn()){ const n = loyBal(l.id); if(n || Object.values(loyS().p).some(x => x.l===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
+  const d = { cid:currentCompany.id, co:T(currentCompany.name), to:T(l.name), no:'', dateT:fmtDateShort(today), dueDate:'', dueDateT:'', total:bal, totalT:ivlMoney(Math.abs(bal)), due, dueT:ivlMoney(due), paidT:bal < -0.004 ? ivlMoney(-bal) : '', status:'account', upi:'', qr:'', link:ivlHttps(s.payUrl), bank:String(s.bankDetails || '').trim().slice(0, 1000), others, allDueT:ivlMoney(inv.filter(x => x.o.st==='late').reduce((a, x) => a + x.rem, 0)) };
+  const vpa = rbIntlOn() ? '' : rbUpiVpa(); if(vpa && due > 0){ d.upi = upiIntentUrl(vpa, s.upiPayeeName || currentCompany.name, due, 'Account ' + T(l.name).slice(0, 30)); d.qr = qrCodeSvg(d.upi, 4); }
+  return d;
+}
+// the statement the customer can download as a PDF: the last 12 months, with the balance after each entry
+function acHtml(l){
+  const from = addDays(vxToday(), -365), rows = []; let open = Number(l.opening) || 0;
+  state.vouchers.forEach(v => (v.entries || []).forEach(e => { if(e.ledgerId===l.id && (e.dr || e.cr)) rows.push({ d:v.date, c:v.createdAt || '', v, dr:e.dr || 0, cr:e.cr || 0 }); })); rows.sort((a, b) => a.d===b.d ? a.c.localeCompare(b.c) : (a.d < b.d ? -1 : 1));
+  let show = rows.filter(r => r.d >= from); if(show.length > 400) show = show.slice(-400); const first = rows.indexOf(show[0]); rows.slice(0, first < 0 ? rows.length : first).forEach(r => { open += r.dr - r.cr; });
+  let run = r2(open); const co = currentCompany, bal = n => `${ivlMoney(Math.abs(n))}${n < -0.004 ? ' in your favour' : ''}`, H = escapeHtml;
+  const body = show.map(r => { run = r2(run + r.dr - r.cr); return `<tr><td>${H(fmtDateShort(r.d))}</td><td>${H(r.v.type==='Sales' ? 'Invoice ' + ivlNo(r.v) : r.v.type==='Receipt' ? 'Payment received' : r.v.type)}</td><td class="n">${r.dr ? ivlMoney(r.dr) : ''}</td><td class="n">${r.cr ? ivlMoney(r.cr) : ''}</td><td class="n">${bal(run)}</td></tr>`; }).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Statement</title><style>body{font:13px/1.5 Arial,sans-serif;color:#17221C;margin:0;padding:28px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:18px 0 2px}.m{color:#56665D}table{width:100%;border-collapse:collapse;margin-top:16px}th{background:#EAF2ED;text-align:left}th,td{padding:7px 8px;border-bottom:1px solid #DCE6DF;vertical-align:top}.n{text-align:right;white-space:nowrap}.t td{font-weight:bold;border-top:2px solid #17221C}</style></head><body><h1>${H(co.name || '')}</h1><div class="m">${H([co.address, co.state, co.pincode].filter(Boolean).join(', '))}${co.gstin ? `<br>GSTIN: ${H(co.gstin)}` : ''}</div><h2>Statement of account: ${H(l.name)}</h2><div class="m">${H(l.address || '')}${l.address ? '<br>' : ''}As on ${H(fmtDateShort(vxToday()))}</div><table><tr><th>Date</th><th>Details</th><th class="n">Invoices</th><th class="n">Payments</th><th class="n">Balance</th></tr><tr><td></td><td>${first > 0 ? 'Balance brought forward' : 'Opening balance'}</td><td></td><td></td><td class="n">${bal(r2(open))}</td></tr>${body}<tr class="t"><td></td><td>${run < -0.004 ? 'Balance in your favour' : 'Balance to pay'}</td><td></td><td></td><td class="n">${ivlMoney(Math.abs(run))}</td></tr></table></body></html>`;
+}
+const acPrint = (l, d) => ivlHash(JSON.stringify([{ ...d, dateT:'' }, l.address, currentCompany.address, currentCompany.gstin]));
+async function acKeep(patch){
+  const id = currentCompany.id, w = {}; currentCompany.acLinks = currentCompany.acLinks || {};
+  for(const k in patch){ if(patch[k]){ currentCompany.acLinks[k] = patch[k]; w[k] = patch[k]; } else { delete currentCompany.acLinks[k]; w[k] = firebase.firestore.FieldValue.delete(); } }
+  await db.collection('companies').doc(id).set({ acLinks:w }, { merge:true });
+}
+async function acCreate(ledgerId){
+  if(isReadOnlyMode()) throw new Error(isSharedDemoId(currentCompany.id) ? 'Customer pages work in your own company, not in the demo.' : readOnlyToastMessage());
+  const have = acLinks()[ledgerId], l = ledgerOf(ledgerId); if(have) return have; if(!acIsCust(l)) throw new Error('Choose a customer first.');
+  const d = acFacts(l), L = { t:ivlToken(), c:currentCompany.id, at:new Date().toISOString(), h:acPrint(l, d) };
+  try{ await db.collection('publicInvoices').doc(L.t).set({ ...d, html:acHtml(l), by:currentUser.id, at:L.at }); }
+  catch(e){ throw new Error(/permission/i.test(String(e && (e.code || e.message))) ? 'Customer pages are not switched on for this site yet.' : 'Could not make the link. Check your internet connection.'); }
+  await acKeep({ [ledgerId]:L }); try{ logAudit('customer_page', `Customer page made for ${l.name}`, currentCompany.id, currentCompany.name); }catch(e){}
+  return L;
+}
+async function acStop(ledgerId){ const L = acLinks()[ledgerId]; if(!L) return; await db.collection('publicInvoices').doc(L.t).delete(); await acKeep({ [ledgerId]:null }); }
+ivlStopAll = (o => async function(c){ await o.apply(this, arguments); for(const L of Object.values(acLinks(c))) try{ await db.collection('publicInvoices').doc(L.t).delete(); }catch(e){ console.warn('customer page not removed', e); } })(ivlStopAll);
+let acTimer = 0, acBusy = false;
+async function acSync(){
+  if(acBusy || !currentCompany || !currentUser || isReadOnlyMode()) return 0;
+  const cid = currentCompany.id, links = acLinks(), patch = {}; if(!Object.keys(links).length) return 0; acBusy = true; let n = 0;
+  try{
+    for(const id of Object.keys(links)){
+      const L = links[id], l = ledgerOf(id);
+      if(!l){ try{ await db.collection('publicInvoices').doc(L.t).delete(); }catch(e){ continue; } patch[id] = null; continue; } // the customer was deleted here, so the page goes too
+      const d = acFacts(l), h = acPrint(l, d); if(h===L.h) continue;
+      try{ await db.collection('publicInvoices').doc(L.t).update({ ...d, html:acHtml(l) }); n++; }catch(e){ if(e && e.code==='not-found') patch[id] = null; continue; }
+      if(!currentCompany || currentCompany.id!==cid) return n; patch[id] = { ...L, h };
+    }
+    if(Object.keys(patch).length && currentCompany && currentCompany.id===cid) await acKeep(patch);
+  }catch(e){ console.warn('customer pages not updated', e); } finally { acBusy = false; }
+  return n;
+}
+ivlSoon = (o => function(ms){ o.apply(this, arguments); if(currentCompany && currentCompany.acLinks){ clearTimeout(acTimer); acTimer = setTimeout(acSync, (ms || 1500) + 700); } })(ivlSoon);
+function acText(l, L){ const b = r2(ledgerBalance(l.id)); return `Dear ${l.name},\n\nHere is your account with ${currentCompany.name}.${b > 0.004 ? ` Balance to pay: ${ivlMoney(b)}.` : ''}\n\nSee all your invoices and payments on this private page:\n${ivlUrl(L.t)}\n\nThank you.`; }
+function acOpen(ledgerId){
+  const l = ledgerOf(ledgerId); if(!acIsCust(l)){ toast('Customer pages work for customers.'); return; } const L = acLinks()[ledgerId], s = currentCompany.invoiceSettings || {};
+  const w = ts2Overlay(`Customer page: ${escapeHtml(l.name)}`, L ? `
+    <p class="ts2-p">Send this link to <b>${escapeHtml(l.name)}</b>. The page shows all their invoices, payments and the balance. It updates by itself when you save an entry.</p>
+    <label class="ts2-l" for="acLink">Link for your customer</label><input id="acLink" readonly value="${escapeAttr(ivlUrl(L.t))}" data-no-tr>
+    <div class="ivl-acts"><button type="button" class="btn" data-ac-act="copy">Copy link</button><button type="button" class="btn secondary" data-ac-act="wa">💬 WhatsApp</button><button type="button" class="btn secondary" data-ac-act="open">Open</button></div>
+    <p class="ts2-s" id="acSeen" style="text-align:left">Checking when it was last opened…</p><p class="ts2-err" role="alert" hidden></p>
+    <button type="button" class="ivl-stop" data-ac-act="stop">Stop this link</button>` : `
+    <p class="ts2-p">Make one private web page for <b>${escapeHtml(l.name)}</b> with all their invoices, payments and what they owe. They need no account to open it.</p>
+    <p class="ts2-p">Anyone who has the link can open the page, so send it only to your customer. You can stop the link at any time.</p>
+    ${rbUpiVpa() || ivlHttps(s.payUrl) || s.bankDetails ? '' : `<p class="ts2-warn">Add your ${rbIntlOn() ? 'online payment link or bank details' : 'UPI ID, online payment link or bank details'} in Invoice settings, so the page can show how to pay.</p>`}
+    <p class="ts2-err" role="alert" hidden></p><button type="button" class="btn ts2-ok" data-ts2="ok" data-ac-act="make">Make the link</button>`);
+  w.el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-ac-act]'); if(!b) return; const a = b.dataset.acAct;
+    if(a==='copy'){ try{ await navigator.clipboard.writeText(ivlUrl(L.t)); toast('Link copied', { type:'success' }); }catch(x){ w.el.querySelector('#acLink').select(); } return; }
+    if(a==='open'){ window.open(ivlUrl(L.t), '_blank', 'noopener'); return; }
+    if(a==='wa'){ window.open(rbWaUrl(rbWaNumber(l.mobile || l.phone), acText(l, L)), '_blank', 'noopener'); return; }
+    if(a==='stop' && !window.confirm('Stop this link? Your customer will no longer be able to open the page.')) return;
+    w.err(''); w.busy(true);
+    try{ if(a==='stop'){ await acStop(ledgerId); w.close('done'); toast('The link is stopped.', { type:'success' }); } else { await acCreate(ledgerId); w.close('done'); acOpen(ledgerId); } }
+    catch(x){ w.busy(false); w.err(x && x.message && !x.code ? x.message : 'That did not work. Check your internet connection.'); }
+  });
+  if(L) db.collection('publicInvoices').doc(L.t).get().then(d => { const x = w.el.querySelector('#acSeen'); if(!x) return; const s = d.exists && d.data().seenAt, t = s && (s.toDate ? s.toDate() : new Date(s)); x.textContent = !d.exists ? 'This link is no longer active. Stop it and make a new one.' : t ? `Last opened ${t.toLocaleString('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}` : 'Not opened yet.'; }).catch(() => { const x = w.el.querySelector('#acSeen'); if(x) x.textContent = ''; });
+}
+ledgerStatement = (o => function(id){ const h = o.apply(this, arguments), l = ledgerOf(id); return acIsCust(l) ? h.replace('<button type="button" class="btn small secondary" data-mx-led="wa"', () => `<button type="button" class="btn small secondary" data-ac="${escapeAttr(id)}" title="One private page with all of this customer's invoices">🔗 Customer page${acLinks()[id] ? ' ✓' : ''}</button><button type="button" class="btn small secondary" data-mx-led="wa"`) : h; })(ledgerStatement);
+
+/* =====================================================================================================
+   2. Loyalty points in POS. state.modx.loy = { on, per, earn, worth, p:{ voucherId:{ l:ledgerId, e:earned, u:used, d, k } }, adj:{ id:{ l, n, d, why } } }
+   A sale's points count only while its voucher is in the books, so deleting a sale takes its points back
+   (k = the voucher was archived with its year, so it still counts). Points used are a way of paying: the bill and
+   its tax stay whole, and their value goes to the expense ledger "Loyalty points used".
+   ===================================================================================================== */
+function loyS(){ const m = mxStore(); if(!m.loy || typeof m.loy!=='object') m.loy = {}; const s = m.loy; if(!(s.per > 0)) s.per = 100; if(!(s.earn > 0)) s.earn = 1; if(!(s.worth > 0)) s.worth = 1; if(!s.p || typeof s.p!=='object') s.p = {}; if(!s.adj || typeof s.adj!=='object') s.adj = {}; return s; }
+const loyOn = () => !!(mxStore().loy && mxStore().loy.on);
+function loyAll(){ const s = loyS(), live = new Set(state.vouchers.map(v => v.id)), m = new Map(), put = (l, n) => m.set(l, (m.get(l) || 0) + n); for(const id in s.p){ const x = s.p[id]; if(x && (x.k || live.has(id))) put(x.l, (x.e || 0) - (x.u || 0)); } for(const id in s.adj) if(s.adj[id]) put(s.adj[id].l, s.adj[id].n || 0); return m; }
+const loyBal = id => loyAll().get(id) || 0;
+const loyPhone = x => String(x || '').replace(/\D/g, '').slice(-9);
+function loyCust(){ const l = pos && pos.customerId ? ledgerOf(pos.customerId) : null; return acIsCust(l) ? l : null; }
+// points used on this bill: never more than the customer has, or than the bill
+function loyUse(total){ if(!pos || !loyOn()) return { n:0, v:0 }; const l = loyCust(), want = Math.floor(Number(pos.pts) || 0); if(!l || want <= 0) return { n:0, v:0 }; const w = loyS().worth, n = Math.min(want, Math.floor(total / w + 1e-9), pos.returnMode ? 1e9 : Math.max(0, loyBal(l.id))); return { n, v:r2(n * w) }; }
+function loyEarn(total){ if(!loyOn()) return 0; const s = loyS(), n = Math.floor(r2(total) / s.per + 1e-9) * s.earn; return n; }
+mxPosSplit = (o => function(total){ const u = loyUse(total), r = o.call(this, r2(total - u.v)); return { ...r, pts:u }; })(mxPosSplit);
+mxPosQrHtml = (o => function(){ const h = o.apply(this, arguments); if(!h || !pos) return h; const t = posCartTotals(), sp = mxPosSplit(t.total); if(!sp.pts.n || sp.extra.length) return h; if(!(sp.first > 0)) return ''; const s = currentCompany.invoiceSettings || {}, svg = qrCodeSvg(upiIntentUrl(s.upiVpa, s.upiPayeeName || currentCompany.name, sp.first, 'POS sale'), 3); return h.replace(/<svg[\s\S]*<\/svg>/, () => svg).split(rbSym() + fmt(t.total)).join(rbSym() + fmt(sp.first)); })(mxPosQrHtml);
+function loyBoxInner(){
+  const l = loyCust(), t = posCartTotals(), s = loyS(), ret = pos.returnMode; if(!l && pos.newCustomerName) return '<p class="muted">The new customer earns points on this bill.</p>';
+  if(!l) return `<label class="mx-lbl" for="loyMob">Customer's mobile number, for points</label><div class="mx-pos-row"><input type="tel" id="loyMob" inputmode="tel" autocomplete="off" value="${escapeAttr(pos.loyMob || '')}" placeholder="Mobile number"><button type="button" class="btn small secondary" data-loy="find">Find</button></div>${pos.loyNew ? `<p class="muted">No customer has this number yet.</p><div class="mx-pos-row"><input type="text" id="loyName" autocomplete="off" placeholder="Customer's name" aria-label="Customer's name"><button type="button" class="btn small" data-loy="add">Add customer</button></div>` : ''}`;
+  const b = loyBal(l.id), u = loyUse(t.total), e = loyEarn(t.total - u.v);
+  return `<div class="loy-l"><span><b>${escapeHtml(l.name)}</b> has ${mfgQ(b)} point${b===1 ? '' : 's'}${b > 0 ? `, worth ${rbSym()}${fmt(b * s.worth)}` : ''}</span></div>
+    ${ret || b > 0 ? `<div class="mx-pos-row"><label class="mx-lbl" for="loyPts">${ret ? 'Refund in points' : 'Use points'}</label><input type="number" id="loyPts" min="0" step="1" value="${escapeAttr(pos.pts || '')}" placeholder="0">${ret ? '' : '<button type="button" class="btn small secondary" data-loy="all">Use all</button>'}</div>` : ''}
+    <p class="muted" id="loyNote">${loyNote(t, u, e)}</p>`;
+}
+function loyNote(t, u, e){ const ret = pos.returnMode; return [u.n ? `${mfgQ(u.n)} points = ${rbSym()}${fmt(u.v)}. ${ret ? 'Refund' : 'Left to pay'}: ${rbSym()}${fmt(r2(t.total - u.v))}.` : '', ret ? (e ? `This return takes back ${mfgQ(e)} points.` : '') : `This bill earns ${mfgQ(e)} point${e===1 ? '' : 's'}.`].filter(Boolean).join(' '); }
+viewPOS = (o => function(){
+  let h = o.apply(this, arguments); if(!pos) return h;
+  h = h.replace('title="F8">📊 Today\'s summary</button>', m => m + '<button type="button" class="btn small secondary" data-loy="set">🎁 Points</button>'); if(!loyOn()) return h;
+  h = h.replace('<label class="pos-checkbox-row">', () => `<div class="loy-box" id="loyBox">${loyBoxInner()}</div><label class="pos-checkbox-row">`);
+  const t = posCartTotals(), sp = mxPosSplit(t.total); if(sp.pts.n && pos.collectPayment) h = h.replace(/(<div class="totals-line )(?:un)?balanced(" id="posChangeLine"[^>]*>)[\s\S]*?<\/div>/, (m, a, b) => { const tend = Number(pos.amountTendered) || 0, ok = tend >= sp.first; return `${a}${ok ? 'balanced' : 'unbalanced'}${b}<span>${ok ? 'Change Due' : 'Amount Due'}</span><span>${rbSym()}${fmt(Math.abs(r2(tend - sp.first)))}</span></div>`; });
+  if(sp.pts.n) h = h.replace(/(id="posAmountTendered"[^>]*placeholder=")[^"]*/, (m, a) => a + fmt(sp.first)).replace('<span class="pos-checkout-label">Total Due</span>', '<span class="pos-checkout-label">Bill total</span>');
+  return h;
+})(viewPOS);
+updatePosTotals = (o => function(){
+  const r = o.apply(this, arguments); if(!pos || !loyOn()) return r; const t = posCartTotals(), sp = mxPosSplit(t.total), n = document.getElementById('loyNote'), c = document.getElementById('posChangeLine'), ti = document.getElementById('posAmountTendered');
+  if(n) n.textContent = loyNote(t, sp.pts, loyEarn(t.total - sp.pts.v));
+  if(ti && sp.pts.n) ti.placeholder = fmt(sp.first);
+  if(c && sp.pts.n){ const tend = ti ? Number(ti.value) || 0 : 0, ok = tend >= sp.first; c.className = 'totals-line ' + (ok ? 'balanced' : 'unbalanced'); c.innerHTML = `<span>${ok ? 'Change Due' : 'Amount Due'}</span><span>${rbSym()}${fmt(Math.abs(r2(tend - sp.first)))}</span>`; }
+  return r;
+})(updatePosTotals);
+// called by mxCompletePOSSale just before it saves: the points part of the payment, and what the bill earned
+function loyPost(main, pay, customerId, total, ret, now){
+  const l = ledgerOf(customerId); if(!loyOn() || !acIsCust(l)) return { pay, text:'' };
+  if(pos.customerId!==customerId) pos.customerId = customerId;
+  const u = loyUse(total); let e = loyEarn(total - u.v); if(ret) e = -Math.min(e, Math.max(0, loyBal(customerId)));
+  if(u.n){
+    const x = vxEnsureLedger('Loyalty points used', 'iexp'); if(x.created) saveLedgers(); const line = ret ? { ledgerId:x.id, dr:0, cr:u.v } : { ledgerId:x.id, dr:u.v, cr:0 };
+    if(pay) pay.entries.push(line); else pay = { id:uid('v'), date:main.date, type:'Journal', narration:ret ? 'POS Return: refund in points' : 'POS Quick Sale: paid with points', entries:ret ? [{ ledgerId:customerId, dr:u.v, cr:0 }, line] : [line, { ledgerId:customerId, dr:0, cr:u.v }], createdAt:now, pos:true };
+    pay.entries = pay.entries.filter(z => z.dr || z.cr); if(pay.entries.length===2 && ['Receipt','Payment'].includes(pay.type) && pay.entries.some(z => z.ledgerId===x.id)) pay.type = 'Journal'; // no money moved
+  }
+  if(e || u.n) loyS().p[main.id] = { l:customerId, e, u:ret ? -u.n : u.n, d:main.date };
+  return { pay, text:e || u.n ? ` · ${l.name}: ${mfgQ(loyBal(customerId) + e - (ret ? -u.n : u.n))} points` : '' };
+}
+// the customer sees their points on the bill
+invoiceHTMLForVoucher = (o => function(id){
+  const h = o.apply(this, arguments); if(!h || !mxStore().loy) return h; const x = loyS().p[id]; if(!x || !loyOn()) return h;
+  const t = [x.e > 0 && `Points earned: ${mfgQ(x.e)}`, x.u > 0 && `Points used: ${mfgQ(x.u)}`, `Points balance: ${mfgQ(loyBal(x.l))}`].filter(Boolean).join(' · '), at = h.lastIndexOf('</body>'), line = `<div class="loy-print" style="margin:12px 0;font-size:12px;text-align:center">🎁 ${t}</div>`;
+  return at < 0 ? h + line : h.slice(0, at) + line + h.slice(at);
+})(invoiceHTMLForVoucher);
+// closing old years moves their vouchers out of the books; the points stay
+archiveFY = (o => async function(){ const s = mxStore().loy ? loyS() : null, before = s ? new Set(state.vouchers.map(v => v.id)) : null; const r = await o.apply(this, arguments); if(s){ const live = new Set(state.vouchers.map(v => v.id)); let n = 0; for(const id in s.p) if(before.has(id) && !live.has(id)){ s.p[id].k = 1; n++; } if(n) await mxSave(); } return r; })(archiveFY);
+function loySettings(){
+  const s = loyS(), ro = isReadOnlyMode() ? 'disabled' : '', sym = rbSym(), list = [...loyAll()].map(([id, n]) => [ledgerOf(id), n]).filter(([l, n]) => l && n).sort((a, b) => b[1] - a[1]);
+  const w = ts2Overlay('🎁 Loyalty points', `<p class="ts2-p">Customers earn points on each POS bill and use them to pay later.</p>
+    <label class="ivl-chk"><input type="checkbox" id="loyOnChk" ${s.on ? 'checked' : ''} ${ro}> Give points in POS</label>
+    <div class="loy-set"><label>For every ${sym}<input type="number" id="loyPer" min="1" step="1" value="${s.per}" ${ro}></label><label>give points<input type="number" id="loyEarn" min="1" step="1" value="${s.earn}" ${ro}></label><label>1 point is worth ${sym}<input type="number" id="loyWorth" min="0.01" step="0.01" value="${s.worth}" ${ro}></label></div>
+    <p class="ts2-s" id="loyEg" style="text-align:left"></p>
+    ${list.length ? `<label class="ts2-l">Customers with points</label><div class="loy-list">${list.slice(0, 200).map(([l, n]) => `<div><span>${escapeHtml(l.name)}</span><b>${mfgQ(n)}</b>${ro ? '' : `<button type="button" class="btn small secondary" data-loy-adj="${escapeAttr(l.id)}">Change</button>`}</div>`).join('')}</div>` : ''}
+    <p class="ts2-s" style="text-align:left">Points used are booked to the expense ledger “Loyalty points used”. The bill and its tax stay the same.</p>
+    <p class="ts2-err" role="alert" hidden></p>${ro ? '' : '<button type="button" class="btn ts2-ok" data-ts2="ok" data-loy-save>Save</button>'}`);
+  const q = i => w.el.querySelector(i), eg = () => { const p = Number(q('#loyPer').value), n = Number(q('#loyEarn').value), v = Number(q('#loyWorth').value); q('#loyEg').textContent = p > 0 && n > 0 && v > 0 ? `Example: a bill of ${sym}${fmt(p * 10)} earns ${mfgQ(n * 10)} points, worth ${sym}${fmt(n * 10 * v)}. That is ${mfgQ(r2(n * v / p * 100))}% back.` : ''; }; eg(); w.el.addEventListener('input', () => { w.err(''); eg(); });
+  w.el.addEventListener('click', async e => {
+    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ s.adj[uid('pa')] = { l:l.id, n:n - have, d:vxToday(), why:'Changed by ' + vxUserName() }; await mxSave(); } w.close('done'); loySettings(); return; }
+    if(!e.target.closest('[data-loy-save]')) return; const p = Number(q('#loyPer').value), n = Math.floor(Number(q('#loyEarn').value)), v = Number(q('#loyWorth').value); if(!(p > 0 && n > 0 && v > 0)){ w.err('Fill in all three numbers. Each must be more than 0.'); return; }
+    if(n * v >= p){ w.err('With these numbers the points are worth as much as the bill or more. Check them again.'); return; }
+    Object.assign(s, { on:q('#loyOnChk').checked, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();
+  });
+}
+async function loyFind(){ const m = document.getElementById('loyMob'), q = loyPhone(m && m.value); pos.loyMob = m ? m.value : ''; if(q.length < 7){ toast('Type the full mobile number'); return; } const l = state.ledgers.find(x => acIsCust(x) && loyPhone(x.mobile || x.phone)===q); if(l){ pos.customerId = l.id; pos.loyNew = false; pos.loyMob = ''; render(); } else { pos.loyNew = true; render(); document.getElementById('loyName')?.focus(); } }
+async function loyAdd(){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; } const n = ((document.getElementById('loyName') || {}).value || '').trim(); if(!n){ toast('Type the customer’s name'); return; }
+  let l = state.ledgers.find(x => acIsCust(x) && x.name.toLowerCase()===n.toLowerCase() && !loyPhone(x.mobile || x.phone)); // the same customer, only without a number so far
+  if(!l){ let nm = n; if(state.ledgers.some(x => x.name.toLowerCase()===n.toLowerCase())) nm = `${n} (${pos.loyMob.replace(/\D/g, '').slice(-4)})`; l = { id:uid('l'), name:nm, group:'sundeb', opening:0, partyType:'customer' }; state.ledgers.push(l); }
+  l.mobile = pos.loyMob.trim(); pos.customerId = l.id; pos.loyNew = false; pos.loyMob = ''; await saveLedgers(); render(); toast(`${l.name} added`, { type:'success' });
+}
+document.addEventListener('click', e => {
+  const t = e.target; if(!t || !t.closest) return; const a = t.closest('[data-ac]'); if(a){ acOpen(a.dataset.ac); return; }
+  const b = t.closest('[data-loy]'); if(!b) return; const k = b.dataset.loy; if(k==='set') loySettings(); else if(!pos) return; else if(k==='find') loyFind(); else if(k==='add') loyAdd(); else if(k==='all'){ pos.pts = Math.min(loyBal(pos.customerId), Math.floor(posCartTotals().total / loyS().worth + 1e-9)); render(); }
+});
+document.addEventListener('input', e => { if(!pos || !e.target) return; if(e.target.id==='loyPts'){ pos.pts = e.target.value; updatePosTotals(); } else if(e.target.id==='loyMob') pos.loyMob = e.target.value; });
+document.addEventListener('keydown', e => { if(e.key!=='Enter' || !e.target) return; if(e.target.id==='loyMob'){ e.preventDefault(); loyFind(); } else if(e.target.id==='loyName'){ e.preventDefault(); loyAdd(); } });
+document.addEventListener('change', e => { if(e.target && e.target.id==='posCustomer' && pos && loyOn()){ pos.customerId = e.target.value || null; pos.pts = ''; pos.loyNew = false; render(); } });
+document.head.insertAdjacentHTML('beforeend', `<style>
+  .loy-box{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:13px}.loy-box p{margin:6px 0 0;font-size:12.5px}.loy-box input{flex:1;min-width:0}.loy-l{margin:0 0 8px}
+  .loy-set{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0}.loy-set label{display:flex;flex-direction:column;justify-content:flex-end;gap:4px;font-size:13px}.loy-set input{width:100%}
+  .loy-list{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:10px;margin:0 0 12px}.loy-list div{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--border);font-size:13px}.loy-list div:first-child{border-top:0}.loy-list span{flex:1}
+  @media(max-width:480px){.loy-set{grid-template-columns:1fr}}
 </style>`);
 
 </script>
