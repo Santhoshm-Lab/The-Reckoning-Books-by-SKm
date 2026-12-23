@@ -38,7 +38,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   ok(await page.evaluate(() => view==='vat' && /VAT & Tax — UAE/.test(document.querySelector('.masthead h1').textContent)), 'asking for GST in a UAE company opens UAE VAT');
   await page.screenshot({ path: OUT + '/t_vat_home.png' });
   await page.evaluate(() => { view='dashboard'; render(); }); await page.waitForTimeout(300);
-  ok(await page.evaluate(() => /Salaries through WPS|Renew the trade licence/.test(document.getElementById('app').textContent) && !/GSTR-3B/.test(document.getElementById('app').textContent)), 'the dashboard compliance lane shows UAE dates, not GSTR-3B');
+  ok(await page.evaluate(() => cosObligations().some(o => /Salaries through WPS|Renew the trade licence/.test(o.title)) && !rbTodo().some(x => /GSTR/.test(x.t)) && !/GSTR-3B/.test(document.getElementById('app').textContent)), 'the to-do list uses the UAE dates, not GSTR-3B');
   await page.evaluate(() => goToTab('vat')); await page.waitForTimeout(200);
   await page.evaluate(() => goToTab('roc')); await page.waitForTimeout(300);
   ok(await page.evaluate(() => view==='uaecorp' && document.querySelectorAll('.uae-obl > li').length >= 5), 'asking for ROC opens UAE Company Compliance with its calendar');

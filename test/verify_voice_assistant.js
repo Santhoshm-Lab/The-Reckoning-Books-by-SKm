@@ -305,6 +305,8 @@ const FAKE = () => {
   await m.page.waitForTimeout(400);
   const mw = await m.page.evaluate(() => [rbvClean('You have **₹13,41,34,940.00** in cash'), rbvClean('₹5.39 L due'), rbvClean('Profit ₹2.26 Cr, down −₹29.96 L'), rbvClean('A fee of ₹250.50'), rbvClean('Margin 11.7% on 3 items')]);
   ok(mw[0] === 'You have 13.41 crore rupees in cash' && mw[1] === '5.39 lakh rupees due' && mw[2] === 'Profit 2.26 crore rupees, down minus 29.96 lakh rupees' && mw[3] === 'A fee of 250.5 rupees' && mw[4] === 'Margin 11.7% on 3 items', 'India: amounts are spoken in crore and lakh rupees: ' + JSON.stringify(mw));
+  ok(await m.page.evaluate(() => ['rbvFab', 'qaFab', 'diFab'].every(i => getComputedStyle(document.getElementById(i)).display === 'none')), 'Phone: the round buttons wait behind one button');
+  await m.page.click('#rbHelpFab'); await m.page.waitForTimeout(150);
   const mf = await m.page.evaluate(() => { const r = id => { const e = document.getElementById(id); if(!e) return null; const b = e.getBoundingClientRect(); return b.width ? b : null; };
     const a = r('rbvFab'), q = r('qaFab'), d = r('diFab'), bn = document.querySelector('.rb-bnav'), bb = bn && bn.getBoundingClientRect(); const over = (x, y) => x && y && !(x.right <= y.left || y.right <= x.left || x.bottom <= y.top || y.bottom <= x.top);
     return { a: a && [Math.round(a.left), Math.round(a.top), Math.round(a.width)], over: over(a, q) || over(a, d) || (bb && bb.height ? over(a, bb) : false), sw: document.documentElement.scrollWidth }; });
