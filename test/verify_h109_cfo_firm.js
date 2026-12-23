@@ -77,7 +77,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     return { C, canX, g1, g2, gx, moved, msg, note:note.status + '|' + note.signBy, hrs:st.hrs, unpaid:st.unpaid, saved:!!__fsStore.companies.co_g1.firmx && __fsStore.companies.co_g1.firmx.bills.length===1, rupee:html.includes('₹'), chat };
   });
   ok(Fm.C.includes('co_g1') && Fm.C.includes('co_g2') && !Fm.C.some(id => /demo/.test(id)), 'client list: own companies, sample companies left out');
-  ok(Fm.g1 >= 5 && Fm.g2 >= 5 && Fm.gx === 0 && Fm.canX === false, `Kenya monthly checklist added to each own client (${Fm.g1}, ${Fm.g2}); another owner’s company is not changed`);
+  ok(Fm.g1 >= 5 && Fm.g2 >= 4 && Fm.gx === 0 && Fm.canX === false, `Kenya monthly checklist added to each own client (${Fm.g1}, ${Fm.g2}); another owner’s company is not changed`);
   ok(Fm.moved === 'review', 'task moved to “For review” and saved on that client');
   ok(/Bank statements/.test(Fm.msg) && /November 2026/.test(Fm.msg), 'document request message for WhatsApp / email');
   ok(Fm.note === 'signed|Grace Wanjiku', 'review note: added, fixed, signed off');

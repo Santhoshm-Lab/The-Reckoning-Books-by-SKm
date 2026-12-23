@@ -178,7 +178,7 @@ async function books(o){
   });
   await page.waitForTimeout(300); au.sheets = await page.evaluate(() => window.__sheets);
   ok(au.letters >= 1 && au.letters === au.parties && au.kpis === 4, 'auditor pack: one confirmation letter per party with a balance: ' + JSON.stringify({ l:au.letters, p:au.parties }));
-  ok(['Debtors','Creditors','Fixed Assets','Loans','Bank'].every(n => au.sheets.some(s => s.startsWith(n + ':'))) && au.sheets.some(s => /^file:Audit_schedules_FY_/.test(s)), 'schedules workbook has Debtors, Creditors, Fixed Assets, Loans and Bank sheets: ' + JSON.stringify(au.sheets));
+  ok(['Debtors','Creditors','Fixed Assets','Loans','Bank'].every(n => au.sheets.some(s => s.startsWith(n + ':'))) && au.sheets.some(s => /^file:.*_Audit_Pack_FY_/.test(s)), 'schedules workbook has Debtors, Creditors, Fixed Assets, Loans and Bank sheets: ' + JSON.stringify(au.sheets));
   await page.screenshot({ path: OUT + '/t_audit.png' });
 
   // ---- chat routes + inbox
