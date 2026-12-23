@@ -10615,6 +10615,10 @@ const db = firebase.firestore();
 // - Pieces are never deleted straight away. A replaced piece is noted in "zgc" and removed a month
 //   later, in a transaction, only if no list points at it (see RBZ.collect), so two people saving
 //   the same company at once can never leave a list pointing at a removed piece.
+// - The settings-style records that hold something per voucher (e-invoice numbers and QR codes, voucher numbers and notes,
+//   online invoice links: R.maps) are plain maps while small. A plain map counts in full against the 1 MiB, and every value
+//   in it is indexed twice (the database allows 40,000 index entries on a document). So a big one is written as rows, in
+//   pieces like a big list, and "zm_<field>" keeps the piece ids. A plain copy next to it can only hold newer entries.
 // - Browsers without CompressionStream write the same format with the data stored uncompressed.
 //   Reading never needs CompressionStream: the gunzip below is plain JS.
 // - If the database rules don't allow the pieces yet, lists are kept on the document compressed
@@ -10636,7 +10640,38 @@ const RBZ = (function(){
   // site, which may still be an older version. Everywhere else every company is converted.
   R.preview = typeof location !== 'undefined' && /--/.test(location.hostname || '');
   R.names = {};
-  const isMeta = k => k === 'zgc' || k.startsWith('z_') || k.startsWith('zs_');
+  const isMeta = k => k === 'zgc' || k.startsWith('z_') || k.startsWith('zs_') || k.startsWith('zm_');
+  const isPieces = k => k.startsWith('zs_') || k.startsWith('zm_');
+  R.maps = new Set();                               // the maps that may be packed; the app fills this in
+  // Browsers still running a version that cannot read packed maps get a week to reload, unless a map is close to the limits.
+  R.mapFrom = Date.parse('2026-12-31T00:00:00Z');
+  R.mapBig = (bytes, leaves) => Date.now() < R.mapFrom ? bytes > 400 * 1024 || leaves > 9000 : bytes > 64 * 1024 || leaves > 2000;
+  const mapable = (path, k, v) => R.maps.has(k) && isMap(v) && /^companies\/[^\/]+$/.test(path);
+  const hasMaps = (path, data) => !!data && typeof data === 'object' && Object.keys(data).some(k => mapable(path, k, data[k]));
+  // how many single values a map holds; -1 when it holds something JSON cannot carry (a stored time, a delete marker)
+  function leaves(v){
+    if(v === null || v === undefined || typeof v === 'string' || typeof v === 'boolean') return 1;
+    if(typeof v === 'number') return isFinite(v) ? 1 : -1;
+    if(isArr(v)){ let n = 1; for(const x of v){ const c = leaves(x); if(c < 0) return -1; n += c; } return n; }
+    if(!isMap(v)) return -1;
+    let n = 0; for(const k of Object.keys(v)){ const c = leaves(v[k]); if(c < 0) return -1; n += c; } return n;
+  }
+  // A map as rows: one per key, or one per entry of a big inner map (vEntry.meta), so one change rewrites one piece.
+  function rowsOf(m){
+    const r = [];
+    for(const k of Object.keys(m)){ const v = m[k], q = isMap(v) ? Object.keys(v) : []; if(v === undefined) continue; if(q.length > 50){ for(const j of q) if(v[j] !== undefined) r.push({ id: k + '/' + j, p: [k, j], v: v[j] }); } else r.push({ id: k, p: [k], v }); }
+    return r;
+  }
+  function mapOf(rows){
+    const o = {};
+    for(const r of rows){ const [k, j] = r.p; if(k === '__proto__' || j === '__proto__') continue; if(r.p.length < 2) o[k] = r.v; else (o[k] || (o[k] = {}))[j] = r.v; }
+    return o;
+  }
+  // what an older version wrote beside a packed map, on top of it; a number already given to an entry stays
+  function overMap(base, top){
+    for(const k of Object.keys(top)){ if(k === '__proto__') continue; const a = Object.prototype.hasOwnProperty.call(base, k) ? base[k] : undefined, b = top[k]; if(isMap(a) && isMap(b)) overMap(a, b); else if(!(k === 'no' && a && typeof a === 'string')) base[k] = b; }
+    return base;
+  }
   const zable = (k, v) => Array.isArray(v) && !KEEP.has(k) && !isMeta(k);
 
   // ---- gunzip (RFC 1952 wrapper around RFC 1951 inflate), checked with CRC-32 and length ----
@@ -10804,7 +10839,7 @@ const RBZ = (function(){
   const dec = typeof TextDecoder === 'function' ? new TextDecoder() : null;
   function noteRaw(path, raw){
     const man = {};
-    for(const k of Object.keys(raw)) if(k.startsWith('zs_') && raw[k] && isArr(raw[k].s)) man[k.slice(3)] = raw[k].s.slice();
+    for(const k of Object.keys(raw)) if(isPieces(k) && raw[k] && isArr(raw[k].s)) man[k.slice(3)] = raw[k].s.slice();
     R.man[path] = man; R.gcs[path] = Object.assign({}, raw.zgc || {});
     if(path.split('/').length === 2 && typeof raw.name === 'string') R.names[coOf(path)] = raw.name;
   }
@@ -10813,7 +10848,7 @@ const RBZ = (function(){
     const path = snap.ref.path; if(!PATH_RE.test(path)) return;
     const raw = rawData(snap); if(!raw) return;
     noteRaw(path, raw);
-    const fields = Object.keys(raw).filter(k => k.startsWith('zs_'));
+    const fields = Object.keys(raw).filter(isPieces);
     if(!fields.length) return;
     const co = coOf(path), got = {}, seen = R.seg[path] = R.seg[path] || {};
     await Promise.all(fields.map(async k => {
@@ -10888,7 +10923,7 @@ const RBZ = (function(){
           cache[f] = dec.decode(raw); R.ratio[path + '|' + f] = u8.length / Math.max(1, raw.length);
         }
         packed = JSON.parse(cache[f]);
-      } else if(k.startsWith('zs_')){
+      } else if(isPieces(k)){
         f = k.slice(3); delete obj[k];
         if(cache[f] === undefined){
           const parts = (pieceStore.get(snap) || {})[f];
@@ -10899,6 +10934,7 @@ const RBZ = (function(){
           R.ratio[path + '|' + f] = zb / Math.max(1, rb);
         }
         packed = [].concat(...cache[f].map(t => JSON.parse(t)));
+        if(k.startsWith('zm_')){ packed = mapOf(packed); obj[f] = isMap(obj[f]) ? overMap(packed, obj[f]) : packed; continue; }
       } else continue;
       done.add(f);
       if(isArr(obj[f]) && isArr(packed)){ obj[f] = mergeLists(packed, obj[f], path, f); plainHere.push(f); }
@@ -10930,12 +10966,18 @@ const RBZ = (function(){
   async function gzipText(t){ return canZip ? gzip(t) : gzipStored(t); }
   // Runs synchronously inside set()/update(): takes the JSON of every list now, so edits the app makes
   // to these arrays after calling set() can't leak into the save.
-  function plan(path, data){
+  // maps: big maps are packed too. Only for a save that holds each map whole, never for one that adds to what is stored.
+  function plan(path, data, maps){
     const p = {};
     if(!data || typeof data !== 'object') return p;
     const ok = allowed(path, data);
     for(const k of Object.keys(data)){
       const v = data[k];
+      if(maps && mapable(path, k, v)){
+        const n = leaves(v), t = n < 0 ? '' : JSON.stringify(v), size = t ? utf8(t) : 0;
+        p[k] = n >= 0 && ok && R.enabled && R.segOK !== 'denied' && R.mapBig(size, n) ? { mode: 'pieces', map: true, text: t, size, pieces: cut(rowsOf(v)) } : { mode: 'plain', map: true };
+        continue;
+      }
       if(!zable(k, v)) continue;
       const whole = JSON.stringify(v), size = utf8(whole);
       if(!ok || !R.enabled || size < MIN_ZIP) p[k] = { mode: 'plain' };
@@ -10956,7 +10998,8 @@ const RBZ = (function(){
       const v = data[k], p = pl[k];
       if(!p){ out[k] = v; continue; }
       if(p.mode === 'plain'){
-        out[k] = v; if(merge){ out['z_' + k] = del; out['zs_' + k] = del; }
+        out[k] = v; if(merge && !p.map){ out['z_' + k] = del; out['zs_' + k] = del; }
+        if(p.map){ if(merge && (oldMan[k] || !wait)) out['zm_' + k] = del; delete R.ratio[path + '|' + k]; }
         retire(k); delete newMan[k]; if(isArr(v)) delete R.ratio[path + '|' + k];
         continue;
       }
@@ -10971,8 +11014,8 @@ const RBZ = (function(){
           const u8 = await gzipText(t); zb += u8.length;
           pieceWrites.push({ id, u8, path, f: k });
         }
-        out['zs_' + k] = { s: ids, n: isArr(v) ? v.length : 0, b: zb };
-        if(merge){ out[k] = del; out['z_' + k] = del; }
+        out[(p.map ? 'zm_' : 'zs_') + k] = { s: ids, n: isArr(v) ? v.length : Object.keys(v).length, b: zb };
+        if(merge){ out[k] = del; if(!p.map) out['z_' + k] = del; }
         retire(k, seenIds); newMan[k] = ids;
         R.ratio[path + '|' + k] = zb / Math.max(1, p.size);
         continue;
@@ -10983,7 +11026,7 @@ const RBZ = (function(){
       retire(k); delete newMan[k];
       R.ratio[path + '|' + k] = u8.length / Math.max(1, p.size);
     }
-    if(!merge){ for(const f of Object.keys(oldMan)) if(!(('zs_' + f) in out)) retire(f); }
+    if(!merge){ for(const f of Object.keys(oldMan)) if(!(('zs_' + f) in out) && !(('zm_' + f) in out)) retire(f); }
     // Write the new pieces before the document that points at them. Until the rules are known to
     // allow pieces, wait for the server to accept them; if it refuses, keep the lists on the document.
     let forceMerge = false;
@@ -11002,14 +11045,14 @@ const RBZ = (function(){
           const exists = await origDocGet.call(ref).then(d => d.exists, e2 => { if(isDenied(e2)) return false; throw e2; });
           if(!exists){
             const first = {};
-            for(const k of Object.keys(out)) if(!k.startsWith('zs_') && k !== 'zgc') first[k] = out[k];
+            for(const k of Object.keys(out)) if(!isPieces(k) && k !== 'zgc') first[k] = out[k];
             await (merge ? origSet.call(ref, first, { merge: true }) : origSet.call(ref, first));
             try{ await Promise.all(writeAll()); ok = true; R.segOK = true; forceMerge = true; }catch(e2){ if(!isDenied(e2)) throw e2; }
           }
           if(!ok){
             R.segOK = 'denied';
             console.warn('Storage: the database rules do not allow list pieces yet; keeping lists on the document.');
-            for(const k of Object.keys(pl)) if(pl[k].mode === 'pieces') pl[k].mode = 'inline';
+            for(const k of Object.keys(pl)) if(pl[k].mode === 'pieces') pl[k].mode = pl[k].map ? 'plain' : 'inline';
             return pack(ref, path, data, merge, pl, wait);
           }
         }
@@ -11047,11 +11090,11 @@ const RBZ = (function(){
     if(!PATH_RE.test(path) || (opts && opts.mergeFields)) return origSet.apply(this, arguments);
     if(opts && opts.merge){ const t = R.team.save(this, data, false); if(t) return t; }
     if(opts && opts.merge && isMap(data) && 'tw' in data){ data = Object.assign({}, data); delete data.tw; } // a copy read earlier must not turn the revision number back
-    if(!touches(data)){
+    if(!touches(data) && ((opts && opts.merge) || !hasMaps(path, data))){
       if(!queues.get(path)) return watch(path, origSet.apply(this, arguments));
       return watch(path, run(path, () => ({ p: origSet.call(this, data, opts) })));
     }
-    const merge = !!(opts && opts.merge), pl = plan(path, data);
+    const merge = !!(opts && opts.merge), pl = plan(path, data, !merge);
     return watch(path, run(path, async () => {
       const { out, after, forceMerge } = await pack(this, path, data, merge, pl);
       const p = forceMerge ? origSet.call(this, out, { merge: true }) : opts === undefined ? origSet.call(this, out) : origSet.call(this, out, opts);
@@ -11063,11 +11106,11 @@ const RBZ = (function(){
   FS.DocumentReference.prototype.update = function(data){
     const path = this.path;
     if(arguments.length === 1 && PATH_RE.test(path)){ const t = R.team.save(this, data, true); if(t) return t; }
-    if(!PATH_RE.test(path) || arguments.length !== 1 || !touches(data)){
+    if(!PATH_RE.test(path) || arguments.length !== 1 || !(touches(data) || hasMaps(path, data))){
       if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(path, () => ({ p: origUpdate.apply(this, a) }))); }
       return origUpdate.apply(this, arguments);
     }
-    const pl = plan(path, data);
+    const pl = plan(path, data, true); // update() replaces a map as a whole
     return watch(path, run(path, async () => {
       const { out, after } = await pack(this, path, data, true, pl);
       if(out.zgc){ for(const id of Object.keys(out.zgc)) out['zgc.' + id] = out.zgc[id]; delete out.zgc; } // update() replaces maps; add keys instead
@@ -11104,7 +11147,7 @@ const RBZ = (function(){
       await db.runTransaction(async tx => {
         const doc = await tx.get(ref), piece = await tx.get(pref);
         const raw = doc.exists ? rawData(doc) : {};
-        const used = Object.keys(raw).some(k => k.startsWith('zs_') && raw[k] && isArr(raw[k].s) && raw[k].s.includes(id));
+        const used = Object.keys(raw).some(k => isPieces(k) && raw[k] && isArr(raw[k].s) && raw[k].s.includes(id));
         const old = piece.exists && Date.now() - tsMs(rawData(piece).t) > GC_MS;
         if(!used && old){ tx.delete(pref); removed++; }
         // Drop the note once the piece is gone, or in use again (a later replacement notes it afresh).
@@ -11123,7 +11166,7 @@ const RBZ = (function(){
     const path = 'companies/' + company.id;
     let rest = {}, bytes = 0;
     for(const k of Object.keys(company)){
-      if(!zable(k, company[k])){ rest[k] = company[k]; continue; }
+      if(!zable(k, company[k]) && !(R.maps.has(k) && isMap(company[k]) && R.ratio[path + '|' + k] !== undefined)){ rest[k] = company[k]; continue; }
       const len = utf8(JSON.stringify(company[k]));
       const r = R.ratio[path + '|' + k];
       bytes += (r === undefined || len < MIN_ZIP ? len : Math.ceil(len * r)) + k.length + 3;
@@ -11268,10 +11311,11 @@ const RBZ = (function(){
     return m;
   }
   // ---- the stored form of one field ----
-  const form = (raw, f) => ({ p: raw[f], z: raw['z_' + f], s: raw['zs_' + f] && raw['zs_' + f].s });
+  const form = (raw, f) => ({ p: raw[f], z: raw['z_' + f], s: raw['zs_' + f] && raw['zs_' + f].s, m: raw['zm_' + f] && raw['zm_' + f].s });
   const bytesSame = (a, b) => { const x = a.toUint8Array(), y = b.toUint8Array(); if(x.length !== y.length) return false; for(let i = 0; i < x.length; i++) if(x[i] !== y[i]) return false; return true; };
-  const sameForm = (a, b) => (!!a.z === !!b.z) && (!!a.s === !!b.s) && (!a.z || bytesSame(a.z, b.z)) && (!a.s || (a.s.length === b.s.length && a.s.every((x, i) => x === b.s[i]))) && eq(a.p, b.p);
-  const fieldsOf = raw => { const s = new Set(); for(const k of Object.keys(raw)) if(k !== 'zgc' && k !== 'tw') s.add(k.startsWith('zs_') ? k.slice(3) : k.startsWith('z_') ? k.slice(2) : k); return s; };
+  const idsSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const sameForm = (a, b) => (!!a.m === !!b.m) && (!a.m || idsSame(a.m, b.m)) && (!!a.z === !!b.z) && (!!a.s === !!b.s) && (!a.z || bytesSame(a.z, b.z)) && (!a.s || (a.s.length === b.s.length && a.s.every((x, i) => x === b.s[i]))) && eq(a.p, b.p);
+  const fieldsOf = raw => { const s = new Set(); for(const k of Object.keys(raw)) if(k !== 'zgc' && k !== 'tw') s.add(isPieces(k) ? k.slice(3) : k.startsWith('z_') ? k.slice(2) : k); return s; };
   async function pieceText(B, id){
     if(B.txt.has(id)) return B.txt.get(id);
     const d = await origDocGet.call(pieceRef(coOf(B.path), id)), b = d.exists ? d.data().b : null;
@@ -11280,6 +11324,7 @@ const RBZ = (function(){
   }
   async function unform(B, x, f, skip){
     let packed;
+    if(x.m){ const o = mapOf([].concat(...(await Promise.all(x.m.map(id => pieceText(B, id)))).map(t => JSON.parse(t)))); return isMap(x.p) ? overMap(o, x.p) : o; }
     if(x.s) packed = [].concat(...(await Promise.all(x.s.filter(id => !skip || !skip.has(id)).map(id => pieceText(B, id)))).map(t => JSON.parse(t)));
     else if(x.z) packed = JSON.parse(dec.decode(gunzip(x.z.toUint8Array())));
     return packed === undefined ? x.p : isArr(x.p) && isArr(packed) ? mergeLists(packed, x.p, B.path, f) : packed;
@@ -11292,7 +11337,7 @@ const RBZ = (function(){
     catch(e){
       if(!e || !e.rbzMissing) throw e;
       // The version this browser started from is gone (a tab left open for a month): keep everything found on either side.
-      return { was: [], now: await unform(B, now, f), part: true, lost: true };
+      return { was: was.m || now.m ? {} : [], now: await unform(B, now, f), part: true, lost: true };
     }
   }
   const listy = c => (isArr(c.was) || c.was === undefined) && (isArr(c.now) || c.now === undefined) && (isArr(c.was) || isArr(c.now));
@@ -11305,7 +11350,7 @@ const RBZ = (function(){
       const go = (hold, tell) => {
         const v = hold[f];
         if(listy(c) && (isArr(v) || v === undefined)){ if(!isArr(v)) hold[f] = []; const r = intoList(hold[f], c.was || [], c.now || [], ws, tell, f, c.part, c.lost); if(tell) sum[f] = r; }
-        else { const r = blend(v, ws, c.was, c.now, false, true, tell, f, f); if(r === undefined) delete hold[f]; else hold[f] = r; if(tell) sum[f] = true; }
+        else { const r = blend(v, ws === undefined ? c.was : ws, c.was, c.now, false, true, tell, f, f); if(r === undefined) delete hold[f]; else hold[f] = r; if(tell) sum[f] = true; }
       };
       if(B === T.cur) for(const h of T.target(B, f) || []) if(h) go(h.o, h.tell ? notes : null);
       for(const job of B.jobs) if(f in job.data){ if(job.pl[f] && job.pl[f].text !== undefined) jobList(job, f); go(job.val, null); job.redo.add(f); }
@@ -11385,14 +11430,15 @@ const RBZ = (function(){
         if(big && same){ write[f] = new Array(job.n[f]); pl[f] = job.pl[f]; continue; }  // untouched elsewhere: exactly as captured
         const v = mine[f] = text ? jobList(job, f) : job.val[f];
         if(isArr(v) && !KEEP.has(f) && (same || listy(c))){ const l = copy(v); if(c) intoList(l, c.was || [], c.now || [], B.ws[f], notes, f, c.part, c.lost); write[f] = l; }
-        else { const at = same ? was.p : c.now, w = same ? was.p : c.was, x = blend(v, B.ws[f] === undefined ? w : B.ws[f], w, at, true, job.whole || T.isWhole(f), notes, f, f); write[f] = x === undefined ? null : x; }
+        else { const cur = same ? (was.m ? await unform(B, was, f) : was.p) : null, at = same ? cur : c.now, w = same ? cur : c.was, x = blend(v, B.ws[f] === undefined ? w : B.ws[f], w, at, true, job.whole || T.isWhole(f), notes, f, f); write[f] = x === undefined ? null : x; }
       }
       const clash = notes.filter(x => x.kind === 'both' && isMap(x.theirs));
       if(clash.length){
         const now = form(raw, 'teamClash'), old = (now.p || now.z || now.s) ? await unform(B, now, 'teamClash') : [], by = raw.tw || {}, me = T.who();
         write.teamClash = clash.slice(0, 10).map((x, i) => ({ id: 'tc_' + Date.now().toString(36) + i + T.dev.slice(0, 4), at: new Date().toISOString(), f: x.f, rid: x.theirs.id || '', theirs: copy(x.theirs), theirsBy: by.n || '', by: me.n || '' })).concat(isArr(old) ? old : []).slice(0, 40);
       }
-      Object.assign(pl, plan(path, Object.fromEntries(Object.keys(write).filter(f => !pl[f]).map(f => [f, write[f]]))));
+      Object.assign(pl, plan(path, Object.fromEntries(Object.keys(write).filter(f => !pl[f]).map(f => [f, write[f]])), true));
+      for(const f of Object.keys(write)) if(write[f] === null && raw['zm_' + f]) pl[f] = { mode: 'plain', map: true };
       const { out, after } = await pack(ref, path, write, true, pl, true);
       if(out.zgc){ for(const id of Object.keys(out.zgc)) out['zgc.' + id] = out.zgc[id]; delete out.zgc; }
       const r = Math.max(B.r, Number(raw.tw && raw.tw.r) || 0) + 1;
@@ -11413,8 +11459,8 @@ const RBZ = (function(){
       if(v === undefined) delete B.ws[f]; else B.ws[f] = v;
     }
     for(const f of Object.keys(done.write)){ // the stored form now; a removed form is a delete marker, not a value
-      const z = done.out['z_' + f], q = done.out['zs_' + f];
-      B.raw[f] = q && isArr(q.s) ? { s: q.s } : z && typeof z.toUint8Array === 'function' ? { z } : { p: done.out[f] };
+      const z = done.out['z_' + f], q = done.out['zs_' + f], m = done.out['zm_' + f];
+      B.raw[f] = m && isArr(m.s) ? { m: m.s } : q && isArr(q.s) ? { s: q.s } : z && typeof z.toUint8Array === 'function' ? { z } : { p: done.out[f] };
     }
     if(done.write.teamClash) for(const h of T.target(B, 'teamClash') || []) if(h) h.o.teamClash = copy(done.write.teamClash);
     const seen = new Set(done.notes.map(x => x.f + (x.theirs || x.mine || {}).id));
@@ -11425,7 +11471,7 @@ const RBZ = (function(){
   T.isWhole = () => false;
   T._ = { intoList, blend, eq, copy, keyList };
   R.afterWrite = function(){}; R.onTooBig = function(){};
-  R.gzip = gzip; R.gzipStored = gzipStored; R.gunzip = gunzip; R.crc32 = crc32; R.cut = cut;
+  R.gzip = gzip; R.gzipStored = gzipStored; R.gunzip = gunzip; R.crc32 = crc32; R.cut = cut; R._map = { rowsOf, mapOf, overMap, leaves };
   return R;
 })();
 // Dark mode: declared this early (rather than alongside the other UI state further down) so it can
@@ -14736,6 +14782,9 @@ function referralShareLink(){
 // user-facing ships; this is the one place in the app whose whole job is "tell people what's new,"
 // so the many AI/growth features built across past rounds don't stay permanently undiscovered.
 const WHATS_NEW_ITEMS = [
+  { date:'2026-12-23', icon:'🌐', tag:'Languages', title:'Customer pages and Tally import in more languages', desc:'Your customers can read their invoice and account page in English, Tamil, Hindi, Arabic or Russian. The Tally and Excel import window follows the app\'s language too.' },
+  { date:'2026-12-23', icon:'🎁', tag:'POS', title:'Points follow a changed bill', desc:'If you correct the amount or the customer on a POS bill later, its loyalty points are worked out again.' },
+  { date:'2026-12-23', icon:'🏢', tag:'Storage', title:'More room for very large companies', desc:'Voucher numbers, e-invoice details and online invoice links now take far less space, so a company can keep growing. Everyone on a team should refresh the page once.' },
   { date:'2026-12-23', icon:'🔗', tag:'Customers', title:'One private page for each customer', desc:'Open a customer in Ledgers → Customer page. They see all their invoices, payments and what they owe, and can pay from there. It updates by itself.' },
   { date:'2026-12-23', icon:'🎁', tag:'POS', title:'Loyalty points', desc:'POS → Points. Customers earn points on each bill and use them to pay later. Find a customer by mobile number at the counter.' },
   { date:'2026-12-23', icon:'📥', tag:'Tally', title:'Bring your old vouchers from Tally too', desc:'Ledgers → Import from Tally or Excel. Choose the List of Accounts and Day Book files together. Vouchers, stock items and voucher numbers come in, nothing comes in twice, and you can undo it.' },
@@ -20270,6 +20319,7 @@ const BOOK_LISTS = ['ledgers','vouchers','items','stockAdjustments','warehouses'
   'purchaseOrders','deliveryChallans','taxDeductions','automationLog','pendingVouchers','voucherAuditLog','vNos','loyPts'];
 const BOOK_MAPS = ['spendControl','secretarial','gstCompliance','einvoiceRegister','einvHub','uaeTax','uaeCorp','afTax','afCorp','usTax','usCorp',
   'gbTax','gbCorp','inTax','aiBook','vEntry','modx','mfg','projx','cosx','firmx'];
+RBZ.maps = new Set([...BOOK_MAPS, 'invLinks', 'acLinks']); // these are packed when they grow big (see the storage part)
 const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCheck'];
 const BOOK_FIELDS = new Set([...BOOK_LISTS, ...BOOK_MAPS, ...BOOK_VAULT]);
 // Who owns the company, who may open it, its passwords and its status are never written to a backup file or changed by a restore.
@@ -68796,7 +68846,7 @@ function attachHandlers(){
         // brand-new object, not merged, so this is the only chance to snapshot the "before" state.
         const beforeSnap = idx>-1 ? voucherAuditSnapshot(state.vouchers[idx]) : null;
         if(idx>-1){
-          const createdAt = state.vouchers[idx].createdAt || new Date().toISOString();
+          const createdAt = state.vouchers[idx].createdAt || new Date().toISOString(), wasPos = state.vouchers[idx].pos===true;
           state.vouchers[idx] = { id: vform.id, date: vform.date, type: effectiveType, narration: vform.narration, entries, createdAt, updatedAt: new Date().toISOString() };
           if(appliedItems) state.vouchers[idx].items = appliedItems;
           if(foreignTotal!=null){ state.vouchers[idx].currency = vform.currency; state.vouchers[idx].fxRate = fx; state.vouchers[idx].foreignAmount = foreignTotal; }
@@ -68804,6 +68854,7 @@ function attachHandlers(){
           if(costAllocationsToSave) state.vouchers[idx].costAllocations = costAllocationsToSave;
           if(vform.type==='Sales' && vform.channel) state.vouchers[idx].channel = vform.channel;
           if(vform.vat) state.vouchers[idx].vat = vform.vat;
+          if(wasPos) state.vouchers[idx].pos = true;
         }
         await saveVouchers();
         if(idx>-1) logVoucherAudit('update', vform.id, beforeSnap, voucherAuditSnapshot(state.vouchers[idx]));
@@ -72920,7 +72971,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h116 · 23 Dec 2026';
+const RB_BUILD = 'h117 · 23 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -104134,9 +104185,9 @@ function ivlHtml(v){
   const d = new DOMParser().parseFromString(rbDisplayCurrency(h), 'text/html'); d.querySelectorAll('script,.upi-pay-block,.upi-paynow').forEach(e => e.remove());
   return '<!DOCTYPE html>' + d.documentElement.outerHTML;
 }
-async function ivlKeep(patch){ // changes only the named links on the company record
+async function ivlKeep(patch){ // changes only the named links on the company record. A removed one becomes null: a delete marker cannot reach into a packed record.
   const id = currentCompany.id; currentCompany.invLinks = currentCompany.invLinks || {};
-  const w = {}; for(const k in patch){ if(patch[k]){ currentCompany.invLinks[k] = patch[k]; w[k] = patch[k]; } else { delete currentCompany.invLinks[k]; w[k] = firebase.firestore.FieldValue.delete(); } }
+  const w = {}; for(const k in patch){ if(patch[k]){ currentCompany.invLinks[k] = patch[k]; w[k] = patch[k]; } else { currentCompany.invLinks[k] = w[k] = null; } }
   await db.collection('companies').doc(id).set({ invLinks: w }, { merge:true });
 }
 async function ivlCreate(voucherId){
@@ -106616,7 +106667,7 @@ function talPanel(){
   const T = rbImp.tal, P = talPlan(), n = st => T.list.filter(v => v.st===st).length, all = T.list, cur = s => fmt(Math.abs(s)) + (s < 0 ? ' Cr' : s > 0 ? ' Dr' : ''), types = {};
   P.take.forEach(v => { types[v.type] = (types[v.type] || 0) + 1; });
   const dates = P.take.map(v => v.date).sort(), newItems = T.items.filter(x => !state.items.some(i => i.name.toLowerCase().trim()===x.name.toLowerCase().trim())).length;
-  const notes = [n('have') && `${n('have')} already brought in earlier`, n('lock') && `${n('lock')} in your locked period (up to ${uaeDate(currentCompany.lockDate)}). Move the lock date in Edit Company to bring them in`, n('bad') && `${n('bad')} could not be read`, ...Object.entries(T.skipped).map(([k, c]) => `${c} not brought in: ${k.toLowerCase()}`)].filter(Boolean);
+  const notes = [n('have') && `${n('have')} already brought in earlier`, n('lock') && `${n('lock')} in your locked period (up to ${uaeDate(currentCompany.lockDate)}). Move the lock date in Edit Company to bring them in`, n('bad') && `${n('bad')} could not be read`, ...Object.entries(T.skipped).map(([k, c]) => `${c} not brought in: ${k[0].toLowerCase() + k.slice(1)}`)].filter(Boolean);
   const probs = all.filter(v => ['bad','like'].includes(v.st)), rest = all.filter(v => v.st==='new'), show = probs.concat(rest).slice(0, T.show), like = n('like');
   const G = [['cash', 'Cash'], ['bank', 'Bank'], ['sundeb', 'Customers owe'], ['sundcr', 'You owe suppliers'], ['sales', 'Sales'], ['purch', 'Purchases']].filter(([g]) => P.sum[g]);
   return `<section class="tal"><h3>Vouchers</h3>
@@ -106657,7 +106708,7 @@ async function talReadFiles(files){
       if(/<VOUCHER[\s>]/i.test(xml) || /<STOCKITEM[\s>]/i.test(xml)){ const x = await talParse(xml); if(!T) T = { list:[], skipped:{}, items:[] }; const have = new Set(T.list.map(v => v.id)); T.list.push(...x.list.filter(v => !have.has(v.id))); T.items = [...x.items, ...T.items].sort((a, b) => (b.master ? 1 : 0) - (a.master ? 1 : 0)).filter((it, i, A) => { const f1 = A.findIndex(y => y.name.toLowerCase()===it.name.toLowerCase()); if(f1!==i){ A[f1].used = A[f1].used || it.used; if(A[f1].rate==null) A[f1].rate = it.rate; } return f1===i; }); Object.entries(x.skipped).forEach(([k, c]) => { T.skipped[k] = (T.skipped[k] || 0) + c; }); }
     } else rows.push(...(await rbImpRead(f)).rows);
   }
-  if(!rows.length && !(T && (T.list.length || T.items.length))) throw new Error(T && Object.keys(T.skipped).length ? 'This file has no vouchers that can be brought in. It holds: ' + Object.keys(T.skipped).join(', ').toLowerCase() + '.' : 'No ledgers or vouchers were found in this file. In Tally, open List of Accounts or Day Book, press Alt+E (Export) and choose Format: XML (Data Interchange).');
+  if(!rows.length && !(T && (T.list.length || T.items.length))) throw new Error(T && Object.keys(T.skipped).length ? 'This file has no vouchers that can be brought in. It holds: ' + Object.keys(T.skipped).map(k => k[0].toLowerCase() + k.slice(1)).join(', ') + '.' : 'No ledgers or vouchers were found in this file. In Tally, open List of Accounts or Day Book, press Alt+E (Export) and choose Format: XML (Data Interchange).');
   rows = rbImpPrepare(rows); return { kind, name:names.join(', '), rows, tal:T ? talPrepare(T, rows) : null };
 }
 const talCopy = x => JSON.parse(JSON.stringify(x));
@@ -106760,7 +106811,7 @@ function acFacts(l){
   const keep = new Set(inv.filter(x => x.rem).slice(0, 150).concat(inv.slice(0, 60))), rows = inv.filter(x => keep.has(x)).map(x => x.o);
   rows.slice(80).forEach(o => { o.its = []; });
   const others = rows.concat(pays.slice(0, 30).map(x => x.o)); const op = r2(Number(l.opening) || 0); if(op > 0) others.push({ k:'o', amtT:ivlMoney(op) }); if(inv.length > rows.length) others.push({ k:'m', n:inv.length - rows.length });
-  if(loyOn()){ const n = loyBal(l.id); if(n || (state.loyPts || []).some(x => x.l===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
+  if(loyOn()){ const n = loyBal(l.id); if(n || (state.loyPts || []).some(x => x.l===l.id || x.ul===l.id)) others.push({ k:'pts', n, amtT:ivlMoney(n * loyS().worth) }); }
   const d = { cid:currentCompany.id, co:T(currentCompany.name), to:T(l.name), no:'', dateT:fmtDateShort(today), dueDate:'', dueDateT:'', total:bal, totalT:ivlMoney(Math.abs(bal)), due, dueT:ivlMoney(due), paidT:bal < -0.004 ? ivlMoney(-bal) : '', status:'account', upi:'', qr:'', link:ivlHttps(s.payUrl), bank:String(s.bankDetails || '').trim().slice(0, 1000), others, allDueT:ivlMoney(inv.filter(x => x.o.st==='late').reduce((a, x) => a + x.rem, 0)) };
   const vpa = rbIntlOn() ? '' : rbUpiVpa(); if(vpa && due > 0){ d.upi = upiIntentUrl(vpa, s.upiPayeeName || currentCompany.name, due, 'Account ' + T(l.name).slice(0, 30)); d.qr = qrCodeSvg(d.upi, 4); }
   return d;
@@ -106777,7 +106828,7 @@ function acHtml(l){
 const acPrint = (l, d) => ivlHash(JSON.stringify([{ ...d, dateT:'' }, l.address, currentCompany.address, currentCompany.gstin]));
 async function acKeep(patch){
   const id = currentCompany.id, w = {}; currentCompany.acLinks = currentCompany.acLinks || {};
-  for(const k in patch){ if(patch[k]){ currentCompany.acLinks[k] = patch[k]; w[k] = patch[k]; } else { delete currentCompany.acLinks[k]; w[k] = firebase.firestore.FieldValue.delete(); } }
+  for(const k in patch){ if(patch[k]){ currentCompany.acLinks[k] = patch[k]; w[k] = patch[k]; } else { currentCompany.acLinks[k] = w[k] = null; } }
   await db.collection('companies').doc(id).set({ acLinks:w }, { merge:true });
 }
 async function acCreate(ledgerId){
@@ -106836,7 +106887,8 @@ function acOpen(ledgerId){
 ledgerStatement = (o => function(id){ const h = o.apply(this, arguments), l = ledgerOf(id); return acIsCust(l) ? h.replace('<button type="button" class="btn small secondary" data-mx-led="wa"', () => `<button type="button" class="btn small secondary" data-ac="${escapeAttr(id)}" title="One private page with all of this customer's invoices">🔗 Customer page${acLinks()[id] ? ' ✓' : ''}</button><button type="button" class="btn small secondary" data-mx-led="wa"`) : h; })(ledgerStatement);
 
 /* =====================================================================================================
-   2. Loyalty points in POS. Settings: state.modx.loy = { on, per, earn, worth }. Points: state.loyPts = [{ id:voucherId, l:ledgerId, e:earned, u:used, d, k }]
+   2. Loyalty points in POS. Settings: state.modx.loy = { on, per, earn, worth }. Points: state.loyPts = [{ id:voucherId, l:ledgerId, e:earned, u:used, d, k, p, g, w, ul }]
+   (p, g, w = the rates on the day of the bill: every p earns g points, a point is worth w. ul = who used the points, when the bill was moved to another customer later)
    (a list, so it is stored compressed; a correction made by hand has its own id, k = 1 and why).
    A sale's points count only while its voucher is in the books, so deleting a sale takes its points back
    (k = the voucher was archived with its year, so it still counts). Points used are a way of paying: the bill and
@@ -106845,7 +106897,7 @@ ledgerStatement = (o => function(id){ const h = o.apply(this, arguments), l = le
 function loyS(){ const m = mxStore(); if(!m.loy || typeof m.loy!=='object') m.loy = {}; const s = m.loy; if(!(s.per > 0)) s.per = 100; if(!(s.earn > 0)) s.earn = 1; if(!(s.worth > 0)) s.worth = 1; return s; }
 const loyRec = id => (state.loyPts || []).find(x => x.id===id);
 const loyOn = () => !!(mxStore().loy && mxStore().loy.on);
-function loyAll(){ const a = state.loyPts || [], m = new Map(); if(!a.length) return m; const live = new Set(state.vouchers.map(v => v.id)); a.forEach(x => { if(x && (x.k || live.has(x.id))) m.set(x.l, (m.get(x.l) || 0) + (x.e || 0) - (x.u || 0)); }); return m; }
+function loyAll(){ const a = state.loyPts || [], m = new Map(); if(!a.length) return m; const live = new Set(state.vouchers.map(v => v.id)); a.forEach(x => { if(x && (x.k || live.has(x.id))){ const put = (l, n) => m.set(l, (m.get(l) || 0) + n); put(x.l, x.e || 0); put(x.ul || x.l, -(x.u || 0)); } }); return m; }
 const loyBal = id => loyAll().get(id) || 0;
 const loyPhone = x => String(x || '').replace(/\D/g, '').slice(-9);
 function loyCust(){ const l = pos && pos.customerId ? ledgerOf(pos.customerId) : null; return acIsCust(l) ? l : null; }
@@ -106888,9 +106940,42 @@ function loyPost(main, pay, customerId, total, ret, now){
     if(pay) pay.entries.push(line); else pay = { id:uid('v'), date:main.date, type:'Journal', narration:ret ? 'POS Return: refund in points' : 'POS Quick Sale: paid with points', entries:ret ? [{ ledgerId:customerId, dr:u.v, cr:0 }, line] : [line, { ledgerId:customerId, dr:0, cr:u.v }], createdAt:now, pos:true };
     pay.entries = pay.entries.filter(z => z.dr || z.cr); if(pay.entries.length===2 && ['Receipt','Payment'].includes(pay.type) && pay.entries.some(z => z.ledgerId===x.id)) pay.type = 'Journal'; // no money moved
   }
-  if(e || u.n) (state.loyPts = state.loyPts || []).push({ id:main.id, l:customerId, e, u:ret ? -u.n : u.n, d:main.date });
+  if(e || u.n) (state.loyPts = state.loyPts || []).push({ id:main.id, l:customerId, e, u:ret ? -u.n : u.n, d:main.date, ...loyRates() });
   return { pay, text:e || u.n ? ` · ${l.name}: ${mfgQ(loyBal(customerId) + e - (ret ? -u.n : u.n))} points` : '' };
 }
+const loyRates = () => { const s = loyS(); return { p:s.per, g:s.earn, w:s.worth }; };
+// A POS bill or return changed later: work its points out again, at the rates of the day it was made.
+// Points already used stay used, because their payment entry is a voucher of its own.
+function loyEdited(id, before){
+  const v = state.vouchers.find(x => x.id===id), a = state.loyPts || []; let x = loyRec(id); if(!v || (x && x.k)) return null;
+  if(!x){ // no points until now: the bill was too small, or had no customer
+    if(!loyOn() || !mxIsPosVoucher(v) || !['Sales','Credit Note'].includes(v.type)) return null;
+    const s = loyS(), first = s.since ? '' : a.reduce((m, r) => !r.why && r.d && (!m || r.d < m) ? r.d : m, '');
+    if(s.since ? String(v.createdAt || '') < s.since : !first || v.date < first) return null; // made before points were switched on
+  }
+  const ret = v.type==='Credit Note', ok = ret || v.type==='Sales', side = e => r2(ret ? (e.cr || 0) - (e.dr || 0) : (e.dr || 0) - (e.cr || 0));
+  const line = ok ? (v.entries || []).find(e => side(e) > 0 && acIsCust(ledgerOf(e.ledgerId))) : null, l = line && ledgerOf(line.ledgerId);
+  const total = l ? r2(v.entries.filter(e => e.ledgerId===l.id).reduce((n, e) => n + side(e), 0)) : 0;
+  if(before && l && (!x || x.l===l.id)){ const was = (before.entries || []).filter(e => e.ledger===l.name); if(was.length && r2(was.reduce((n, e) => n + side(e), 0))===total && before.type===v.type) return null; } // the amount and the customer are as before
+  if(!x && !l) return null;
+  const r = x && x.p > 0 ? x : { ...loyRates(), u:x ? x.u : 0 }, base = Math.max(0, r2(total - Math.abs(r.u || 0) * r.w)); let e = l ? Math.floor(base / r.p + 1e-9) * r.g : 0;
+  const who = l ? l.id : x.l, now = x ? x.e || 0 : 0;
+  if(ret && e) e = -Math.min(e, Math.max(0, loyBal(who) - (x && x.l===who ? now : 0))); // a return never takes back more than the customer has
+  if(x ? (e===now && who===x.l) : !e) return null;
+  if(!x){ x = { id, l:who, e:0, u:0, d:v.date }; (state.loyPts = state.loyPts || []).push(x); }
+  if(x.u && who!==x.l && !x.ul) x.ul = x.l; if(x.ul===who) delete x.ul;
+  Object.assign(x, { l:who, e, d:v.date, p:r.p, g:r.g, w:r.w });
+  return { name:(ledgerOf(who) || {}).name || '', n:loyBal(who) };
+}
+let loyDone = null;
+logVoucherAudit = (o => function(action, voucherId, before){
+  const r = o.apply(this, arguments);
+  if(action==='update') try{
+    const c = loyEdited(voucherId, before);
+    if(c){ if(loyDone) loyDone.push(c); else { const list = loyDone = [c]; Promise.resolve().then(async () => { loyDone = null; await uaeSaveField('loyPts'); toast(list.length===1 ? `🎁 Points updated: ${list[0].name} now has ${mfgQ(list[0].n)}` : `🎁 Points updated on ${list.length} bills`, { type:'info' }); if(currentCompany.acLinks) ivlSoon(); }); } }
+  }catch(e){ console.error('Points were not updated', e); }
+  return r;
+})(logVoucherAudit);
 // the customer sees their points on the bill
 invoiceHTMLForVoucher = (o => function(id){
   const h = o.apply(this, arguments); if(!h || !loyOn()) return h; const x = loyRec(id); if(!x) return h;
@@ -106913,7 +106998,7 @@ function loySettings(){
     const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ (state.loyPts = state.loyPts || []).push({ id:uid('pa'), l:l.id, e:n - have, u:0, d:vxToday(), k:1, why:'Changed by ' + vxUserName() }); await uaeSaveField('loyPts'); } w.close('done'); loySettings(); return; }
     if(!e.target.closest('[data-loy-save]')) return; const p = Number(q('#loyPer').value), n = Math.floor(Number(q('#loyEarn').value)), v = Number(q('#loyWorth').value); if(!(p > 0 && n > 0 && v > 0)){ w.err('Fill in all three numbers. Each must be more than 0.'); return; }
     if(n * v >= p){ w.err('With these numbers the points are worth as much as the bill or more. Check them again.'); return; }
-    Object.assign(s, { on:q('#loyOnChk').checked, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();
+    const on = q('#loyOnChk').checked; if(on && !s.on) s.since = new Date().toISOString(); Object.assign(s, { on, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();
   });
 }
 async function loyFind(){ const m = document.getElementById('loyMob'), q = loyPhone(m && m.value); pos.loyMob = m ? m.value : ''; if(q.length < 7){ toast('Type the full mobile number'); return; } const l = state.ledgers.find(x => acIsCust(x) && loyPhone(x.mobile || x.phone)===q); if(l){ pos.customerId = l.id; pos.loyNew = false; pos.loyMob = ''; render(); } else { pos.loyNew = true; render(); document.getElementById('loyName')?.focus(); } }
@@ -106999,6 +107084,150 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   if(typeof RB_I18N_DATA==='undefined' || !Array.isArray(RB_I18N_DATA)) return; const have = new Map(RB_I18N_DATA.map((r, i) => [r[0], i]));
   T.forEach(([en, ar, ru]) => { const i = have.get(en); if(i==null){ RB_I18N_DATA.push([en, ar, ru]); return; } const r = RB_I18N_DATA[i]; if(!r[1] || r[1]==='=') r[1] = ar; if(!r[2] || r[2]==='=') r[2] = ru; });
 })();
+
+/* =====================================================================================================
+   The Tally / Excel import window in Tamil, Hindi, Arabic and Russian. The table is used only while that
+   window is open (and for its own messages), so short words such as "Cash" or "No." never touch another
+   screen. Blanks: {n} a number, {d} a date, {x} a name or an amount, {w} a list whose parts are translated too.
+   Names, Tally's own menu words and the accounting groups stay as they are in Tally.
+   ===================================================================================================== */
+const RB_IMP_TR = [["Import from Tally or Excel","Tally அல்லது Excel-இலிருந்து இறக்குமதி","Tally या Excel से आयात","استيراد من Tally أو Excel","Импорт из Tally или Excel"],
+  ["Check the import","இறக்குமதியைச் சரிபார்க்கவும்","आयात जाँचें","مراجعة الاستيراد","Проверка импорта"],
+  ["Close","மூடு","बंद करें","إغلاق","Закрыть"],
+  ["Bring in your ledgers, customers, suppliers, opening balances and old vouchers. You see everything before it is added, and you can undo it.","உங்கள் லெட்ஜர்கள், வாடிக்கையாளர்கள், விநியோகஸ்தர்கள், தொடக்க இருப்புகள், பழைய வவுச்சர்கள் அனைத்தையும் கொண்டு வாருங்கள். சேர்ப்பதற்கு முன் எல்லாவற்றையும் பார்க்கலாம்; பின்னர் செயல்தவிர்க்கவும் முடியும்.","अपने लेजर, ग्राहक, आपूर्तिकर्ता, शुरुआती शेष और पुराने वाउचर लाएँ। जोड़ने से पहले आप सब कुछ देखते हैं, और इसे वापस भी ले सकते हैं।","أدخل حساباتك وعملاءك ومورّديك والأرصدة الافتتاحية والسندات القديمة. ترى كل شيء قبل إضافته، ويمكنك التراجع عنه.","Перенесите счета, покупателей, поставщиков, начальные остатки и старые документы. Вы видите всё до добавления и можете отменить импорт."],
+  ["Choose one or more files","ஒன்று அல்லது அதற்கு மேற்பட்ட கோப்புகளைத் தேர்ந்தெடுக்கவும்","एक या अधिक फ़ाइलें चुनें","اختر ملفًا واحدًا أو أكثر","Выберите один или несколько файлов"],
+  ["Reading the file…","கோப்பு படிக்கப்படுகிறது…","फ़ाइल पढ़ी जा रही है…","جارٍ قراءة الملف…","Чтение файла…"],
+  ["From Tally","Tally-இலிருந்து","Tally से","من Tally","Из Tally"],
+  ["Gateway of Tally → Display More Reports → List of Accounts","Tally-இல் திறக்கவும்: Gateway of Tally → Display More Reports → List of Accounts","Tally में खोलें: Gateway of Tally → Display More Reports → List of Accounts","في Tally افتح: Gateway of Tally → Display More Reports → List of Accounts","В Tally откройте: Gateway of Tally → Display More Reports → List of Accounts"],
+  ["Press Alt+E (Export) → Format:","Alt+E (Export) அழுத்தி, Format-இல் தேர்ந்தெடுக்கவும்:","Alt+E (Export) दबाएँ, फिर Format में चुनें:","اضغط Alt+E (Export)، ثم اختر في Format:","Нажмите Alt+E (Export), затем в поле Format выберите:"],
+  ["For old vouchers too:","பழைய வவுச்சர்களும் வேண்டுமெனில்:","पुराने वाउचर भी लाने हों तो:","وللسندات القديمة أيضًا:","Чтобы перенести и старые документы:"],
+  ["open Day Book, press Alt+F2 and set the full period, then Alt+E → XML in the same way","Day Book-ஐத் திறந்து, Alt+F2 அழுத்தி முழுக் காலத்தையும் அமைத்து, அதேபோல் Alt+E → XML செய்யவும்","Day Book खोलें, Alt+F2 दबाकर पूरी अवधि चुनें, फिर इसी तरह Alt+E → XML करें","افتح Day Book واضغط Alt+F2 وحدّد الفترة كاملة، ثم Alt+E → XML بالطريقة نفسها","откройте Day Book, нажмите Alt+F2 и задайте весь период, затем так же Alt+E → XML"],
+  ["Choose both .xml files here together","இரண்டு .xml கோப்புகளையும் இங்கே ஒன்றாகத் தேர்ந்தெடுக்கவும்","दोनों .xml फ़ाइलें यहाँ एक साथ चुनें","اختر ملفَّي ‎.xml هنا معًا","Выберите здесь оба файла .xml вместе"],
+  ["Not brought in: stock journals, orders, cost centres and bill-by-bill references.","கொண்டு வரப்படாதவை: ஸ்டாக் ஜர்னல்கள், ஆர்டர்கள், காஸ்ட் சென்டர்கள், பில் வாரியான குறிப்புகள்.","ये नहीं लाए जाते: स्टॉक जर्नल, ऑर्डर, कॉस्ट सेंटर और बिल-वार संदर्भ।","لا يتم إدخال: قيود المخزون والطلبات ومراكز التكلفة ومراجع الفواتير.","Не переносятся: складские журналы, заказы, центры затрат и привязка оплат к счетам."],
+  ["From Excel","Excel-இலிருந்து","Excel से","من Excel","Из Excel"],
+  ["Use our template, or any sheet with a “Ledger Name” and an “Opening Balance” (or Debit / Credit) column","எங்கள் மாதிரிக் கோப்பைப் பயன்படுத்தவும், அல்லது “Ledger Name”, “Opening Balance” (அல்லது Debit / Credit) நெடுவரிசைகள் உள்ள எந்தத் தாளையும் பயன்படுத்தவும்","हमारा टेम्पलेट इस्तेमाल करें, या कोई भी शीट जिसमें “Ledger Name” और “Opening Balance” (या Debit / Credit) कॉलम हों","استخدم قالبنا، أو أي ورقة فيها عمود “Ledger Name” وعمود “Opening Balance” (أو Debit / Credit)","Используйте наш шаблон или любую таблицу со столбцами “Ledger Name” и “Opening Balance” (или Debit / Credit)"],
+  ["Tally’s Trial Balance exported to Excel also works","Tally-இன் Trial Balance-ஐ Excel-ஆக ஏற்றுமதி செய்ததும் பயன்படும்","Tally का Trial Balance, Excel में निकाला हुआ, भी चलेगा","ويصلح أيضًا ميزان المراجعة (Trial Balance) المصدَّر من Tally إلى Excel","Подойдёт и Trial Balance, выгруженный из Tally в Excel"],
+  ["⬇ Download the Excel template","⬇ Excel மாதிரிக் கோப்பைப் பதிவிறக்கவும்","⬇ Excel टेम्पलेट डाउनलोड करें","⬇ تنزيل قالب Excel","⬇ Скачать шаблон Excel"],
+  ["Check before importing — {x}","இறக்குமதிக்கு முன் சரிபார்க்கவும் — {x}","आयात से पहले जाँचें — {x}","راجع قبل الاستيراد — {x}","Проверьте перед импортом — {x}"],
+  ["To bring in","கொண்டு வர வேண்டியவை","लाने हैं","سيتم إدخالها","К переносу"],
+  ["New stock items","புதிய சரக்குப் பொருட்கள்","नए स्टॉक आइटम","أصناف مخزون جديدة","Новые товары"],
+  ["From {d} to {d}.","{d} முதல் {d} வரை.","{d} से {d} तक।","من {d} إلى {d}.","С {d} по {d}."],
+  ["{n} already brought in earlier","{n} முன்பே கொண்டு வரப்பட்டவை","{n} पहले ही लाए जा चुके हैं","{n} أُدخلت من قبل","Уже перенесены ранее: {n}"],
+  ["{n} in your locked period (up to {d}). Move the lock date in Edit Company to bring them in","{n} உங்கள் பூட்டப்பட்ட காலத்தில் ({d} வரை) உள்ளன. அவற்றைக் கொண்டு வர, Edit Company-இல் பூட்டுத் தேதியை மாற்றவும்","{n} आपकी लॉक की गई अवधि ({d} तक) में हैं। इन्हें लाने के लिए Edit Company में लॉक तारीख बदलें","{n} ضمن فترتك المقفلة (حتى {d}). لإدخالها غيّر تاريخ الإقفال في بيانات الشركة","В закрытом периоде (по {d}): {n}. Чтобы перенести их, измените дату закрытия в данных компании"],
+  ["{n} could not be read","{n} படிக்க முடியவில்லை","{n} पढ़े नहीं जा सके","{n} تعذّرت قراءتها","Не удалось прочитать: {n}"],
+  ["{n} not brought in: {w}","{n} கொண்டு வரப்படாது: {w}","{n} नहीं लाए जाएँगे: {w}","{n} لن يتم إدخالها: {w}","Не переносятся: {n} ({w})"],
+  ["deleted in Tally","Tally-இல் நீக்கப்பட்டவை","Tally में हटाए गए","محذوفة في Tally","удалены в Tally"],
+  ["cancelled in Tally","Tally-இல் ரத்து செய்யப்பட்டவை","Tally में रद्द किए गए","ملغاة في Tally","отменены в Tally"],
+  ["optional vouchers","விருப்ப (Optional) வவுச்சர்கள்","वैकल्पिक (Optional) वाउचर","سندات اختيارية","необязательные документы"],
+  ["stock journals and physical stock","ஸ்டாக் ஜர்னல்கள், நேரடிச் சரக்குக் கணக்கெடுப்பு","स्टॉक जर्नल और भौतिक स्टॉक","قيود المخزون والجرد الفعلي","складские журналы и инвентаризация"],
+  ["orders","ஆர்டர்கள்","ऑर्डर","الطلبات","заказы"],
+  ["memo and reversing entries","மெமோ மற்றும் ரிவர்சிங் பதிவுகள்","मेमो और रिवर्सिंग प्रविष्टियाँ","قيود المذكرة والقيود العكسية","мемо и сторнирующие записи"],
+  ["delivery and receipt notes","டெலிவரி மற்றும் ரசீதுக் குறிப்புகள்","डिलीवरी और रसीद नोट","إشعارات التسليم والاستلام","накладные на отгрузку и приёмку"],
+  ["attendance","வருகைப் பதிவு","उपस्थिति","الحضور","учёт времени"],
+  ["{n} looks like an entry you already typed here (same date, amount and ledgers), so it is left out. Tick it below to bring it in anyway.","{n} பதிவு நீங்கள் இங்கே ஏற்கனவே உள்ளிட்டது போல உள்ளது (அதே தேதி, தொகை, லெட்ஜர்கள்), அதனால் விடப்பட்டுள்ளது. இருந்தாலும் கொண்டு வர, கீழே அதைத் தேர்வு செய்யவும்.","{n} प्रविष्टि यहाँ पहले से दर्ज प्रविष्टि जैसी है (वही तारीख, राशि और लेजर), इसलिए छोड़ी गई है। फिर भी लानी हो तो नीचे उस पर निशान लगाएँ।","{n} يشبه قيدًا أدخلته هنا من قبل (التاريخ والمبلغ والحسابات نفسها)، لذلك تُرك. ضع علامة عليه أدناه لإدخاله رغم ذلك.","Похожа на уже введённую здесь запись (та же дата, сумма и счета), поэтому пропущена: {n}. Отметьте её ниже, чтобы всё же перенести."],
+  ["{n} look like entries you already typed here (same date, amount and ledgers), so they are left out. Tick them below to bring them in anyway.","{n} பதிவுகள் நீங்கள் இங்கே ஏற்கனவே உள்ளிட்டவை போல உள்ளன (அதே தேதி, தொகை, லெட்ஜர்கள்), அதனால் விடப்பட்டுள்ளன. இருந்தாலும் கொண்டு வர, கீழே அவற்றைத் தேர்வு செய்யவும்.","{n} प्रविष्टियाँ यहाँ पहले से दर्ज प्रविष्टियों जैसी हैं (वही तारीख, राशि और लेजर), इसलिए छोड़ी गई हैं। फिर भी लानी हों तो नीचे उन पर निशान लगाएँ।","{n} تشبه قيودًا أدخلتها هنا من قبل (التاريخ والمبلغ والحسابات نفسها)، لذلك تُركت. ضع علامة عليها أدناه لإدخالها رغم ذلك.","Похожи на уже введённые здесь записи (та же дата, сумма и счета), поэтому пропущены: {n}. Отметьте их ниже, чтобы всё же перенести."],
+  ["These ledgers are used in vouchers, so tick them in the ledger list: {x}.","இந்த லெட்ஜர்கள் வவுச்சர்களில் பயன்படுத்தப்பட்டுள்ளன, அதனால் லெட்ஜர் பட்டியலில் இவற்றைத் தேர்வு செய்யவும்: {x}.","ये लेजर वाउचरों में इस्तेमाल हुए हैं, इसलिए लेजर सूची में इन पर निशान लगाएँ: {x}.","هذه الحسابات مستخدمة في السندات، لذا ضع علامة عليها في قائمة الحسابات: {x}.","Эти счета используются в документах, отметьте их в списке счетов: {x}."],
+  ["Opening balances are as on","தொடக்க இருப்புகளின் தேதி","शुरुआती शेष इस तारीख के हैं","الأرصدة الافتتاحية كما في","Начальные остатки на дату"],
+  ["{n} voucher is older than this date. Your opening balances already hold them, so the openings will be moved back and today's balances will not change.","{n} வவுச்சர் இந்தத் தேதிக்கு முந்தையது. உங்கள் தொடக்க இருப்பில் அது ஏற்கனவே சேர்ந்துள்ளது; அதனால் தொடக்க இருப்பு பின்னோக்கிச் சரிசெய்யப்படும், இன்றைய இருப்பு மாறாது.","{n} वाउचर इस तारीख से पुराना है। वह आपके शुरुआती शेष में पहले से शामिल है, इसलिए शुरुआती शेष पीछे ले जाया जाएगा और आज का शेष नहीं बदलेगा।","{n} سند أقدم من هذا التاريخ. أرصدتك الافتتاحية تشمله بالفعل، لذلك ستُعاد الأرصدة الافتتاحية إلى الوراء ولن تتغير أرصدة اليوم.","Документов старше этой даты: {n}. Они уже учтены в начальных остатках, поэтому остатки будут пересчитаны назад, а сегодняшние не изменятся."],
+  ["{n} vouchers are older than this date. Your opening balances already hold them, so the openings will be moved back and today's balances will not change.","{n} வவுச்சர்கள் இந்தத் தேதிக்கு முந்தையவை. உங்கள் தொடக்க இருப்பில் அவை ஏற்கனவே சேர்ந்துள்ளன; அதனால் தொடக்க இருப்பு பின்னோக்கிச் சரிசெய்யப்படும், இன்றைய இருப்பு மாறாது.","{n} वाउचर इस तारीख से पुराने हैं। वे आपके शुरुआती शेष में पहले से शामिल हैं, इसलिए शुरुआती शेष पीछे ले जाया जाएगा और आज का शेष नहीं बदलेगा।","{n} من السندات أقدم من هذا التاريخ. أرصدتك الافتتاحية تشملها بالفعل، لذلك ستُعاد الأرصدة الافتتاحية إلى الوراء ولن تتغير أرصدة اليوم.","Документов старше этой даты: {n}. Они уже учтены в начальных остатках, поэтому остатки будут пересчитаны назад, а сегодняшние не изменятся."],
+  ["This is the start date Tally used for the opening balances. All the vouchers are on or after it.","தொடக்க இருப்புகளுக்கு Tally பயன்படுத்திய தொடக்கத் தேதி இது. எல்லா வவுச்சர்களும் இந்தத் தேதியிலோ அதற்குப் பின்னரோ உள்ளவை.","शुरुआती शेष के लिए Tally ने यही तारीख ली थी। सभी वाउचर इसी तारीख के या इसके बाद के हैं।","هذا هو تاريخ البداية الذي استخدمه Tally للأرصدة الافتتاحية. كل السندات في هذا التاريخ أو بعده.","Это дата, на которую Tally рассчитал начальные остатки. Все документы датированы ею или позже."],
+  ["Put CGST, SGST and IGST in the app's GST ledgers, so GST reports fill by themselves","CGST, SGST, IGST-ஐ இந்த ஆப்பின் GST லெட்ஜர்களில் சேர்க்கவும்; GST அறிக்கைகள் தானாக நிரம்பும்","CGST, SGST और IGST को ऐप के GST लेजर में डालें, ताकि GST रिपोर्ट अपने आप भरें","ضع CGST وSGST وIGST في حسابات GST في التطبيق، فتمتلئ تقارير GST تلقائيًا","Отнести CGST, SGST и IGST на счета GST в приложении, чтобы отчёты по GST заполнялись сами"],
+  ["Returns for the old months are already filed, so do not show them as overdue","பழைய மாதங்களுக்கான ரிட்டர்ன்கள் ஏற்கனவே தாக்கல் செய்யப்பட்டுவிட்டன; அவற்றைத் தாமதம் எனக் காட்ட வேண்டாம்","पुराने महीनों के रिटर्न पहले ही भरे जा चुके हैं, इसलिए उन्हें बकाया न दिखाएँ","إقرارات الأشهر السابقة مقدَّمة بالفعل، فلا تعرضها كمتأخرة","Отчёты за прошлые месяцы уже сданы, не показывать их как просроченные"],
+  ["Balances after this import. Check them against Tally's Trial Balance.","இந்த இறக்குமதிக்குப் பின் இருப்புகள். Tally-இன் Trial Balance-உடன் ஒப்பிட்டுப் பார்க்கவும்.","इस आयात के बाद के शेष। इन्हें Tally के Trial Balance से मिलाएँ।","الأرصدة بعد هذا الاستيراد. قارنها بميزان المراجعة (Trial Balance) في Tally.","Остатки после импорта. Сверьте их с Trial Balance в Tally."],
+  ["Cash","ரொக்கம்","नकद","نقد","Наличные"],
+  ["Bank","வங்கி","बैंक","البنك","Банк"],
+  ["Customers owe","வாடிக்கையாளர்கள் தர வேண்டியது","ग्राहकों से लेना है","مستحق على العملاء","Должны покупатели"],
+  ["You owe suppliers","விநியோகஸ்தர்களுக்குத் தர வேண்டியது","आपूर्तिकर्ताओं को देना है","مستحق للمورّدين","Вы должны поставщикам"],
+  ["Sales","விற்பனை","बिक्री","المبيعات","Продажи"],
+  ["Purchases","கொள்முதல்","खरीद","المشتريات","Закупки"],
+  ["See the vouchers ({n})","வவுச்சர்களைப் பார்க்கவும் ({n})","वाउचर देखें ({n})","عرض السندات ({n})","Показать документы ({n})"],
+  ["Vouchers to bring in","கொண்டு வர வேண்டிய வவுச்சர்கள்","लाए जाने वाले वाउचर","السندات المراد إدخالها","Документы к переносу"],
+  ["No.","எண்","सं.","الرقم","№"],
+  ["Details","விவரம்","विवरण","التفاصيل","Подробности"],
+  ["No readable date","படிக்கக்கூடிய தேதி இல்லை","तारीख पढ़ी नहीं जा सकी","لا يوجد تاريخ مقروء","Дата не распознана"],
+  ["No amounts in it","தொகை எதுவும் இல்லை","इसमें कोई राशि नहीं है","لا توجد فيه مبالغ","Нет сумм"],
+  ["Not balanced: Dr {x}, Cr {x}","சமநிலையில் இல்லை: Dr {x}, Cr {x}","मेल नहीं खाता: Dr {x}, Cr {x}","غير متوازن: مدين {x}، دائن {x}","Не сходится: Дт {x}, Кт {x}"],
+  ["Looks like one you have","உங்களிடம் ஏற்கனவே உள்ளது போல உள்ளது","आपके पास पहले से मौजूद जैसा है","يشبه قيدًا موجودًا لديك","Похоже на уже имеющийся"],
+  ["Show more","மேலும் காட்டு","और दिखाएँ","عرض المزيد","Показать ещё"],
+  ["Last import: {w}.","கடைசி இறக்குமதி: {w}.","पिछला आयात: {w}.","آخر استيراد: {w}.","Последний импорт: {w}."],
+  ["Undo it","செயல்தவிர்","वापस लें","التراجع عنه","Отменить"],
+  ["Undo","செயல்தவிர்","वापस लें","تراجع","Отменить"],
+  ["New ledgers","புதிய லெட்ஜர்கள்","नए लेजर","حسابات جديدة","Новые счета"],
+  ["Suppliers","விநியோகஸ்தர்கள்","आपूर्तिकर्ता","المورّدون","Поставщики"],
+  ["Opening Dr","தொடக்க இருப்பு Dr","शुरुआती शेष Dr","افتتاحي مدين","Начальный Дт"],
+  ["Opening Cr","தொடக்க இருப்பு Cr","शुरुआती शेष Cr","افتتاحي دائن","Начальный Кт"],
+  ["Difference","வித்தியாசம்","अंतर","الفرق","Разница"],
+  ["Balanced ✓","சமநிலை ✓","बराबर ✓","متوازن ✓","Сходится ✓"],
+  ["The opening balances do not tally by {x}. You can still import — the difference shows up in your Trial Balance until it is corrected (for example, a missing stock or Profit & Loss ledger).","தொடக்க இருப்புகளில் {x} வித்தியாசம் உள்ளது. இருந்தாலும் இறக்குமதி செய்யலாம்; சரிசெய்யும் வரை இந்த வித்தியாசம் Trial Balance-இல் தெரியும் (உதாரணமாக, விடுபட்ட ஸ்டாக் அல்லது லாப நஷ்ட லெட்ஜர்).","शुरुआती शेष में {x} का अंतर है। आप फिर भी आयात कर सकते हैं; ठीक होने तक यह अंतर Trial Balance में दिखेगा (जैसे छूटा हुआ स्टॉक या लाभ-हानि लेजर)।","الأرصدة الافتتاحية غير متطابقة بفارق {x}. يمكنك الاستيراد رغم ذلك، وسيظهر الفرق في ميزان المراجعة حتى يُصحَّح (مثل حساب مخزون أو أرباح وخسائر ناقص).","Начальные остатки не сходятся на {x}. Импортировать всё же можно: разница будет видна в оборотной ведомости, пока её не исправят (например, нет счёта запасов или прибылей и убытков)."],
+  ["Cash, bank and debtor balances are mostly on the credit side, which usually means debit and credit are swapped in this file.","ரொக்கம், வங்கி, வாடிக்கையாளர் இருப்புகள் பெரும்பாலும் Credit பக்கத்தில் உள்ளன. பொதுவாக இந்தக் கோப்பில் Debit, Credit இடம் மாறியுள்ளது என்று பொருள்.","नकद, बैंक और ग्राहकों के शेष ज़्यादातर क्रेडिट पक्ष में हैं। आम तौर पर इसका मतलब है कि इस फ़ाइल में डेबिट और क्रेडिट उलटे हैं।","أرصدة النقد والبنك والعملاء معظمها في الجانب الدائن، وهذا يعني عادةً أن المدين والدائن معكوسان في هذا الملف.","Остатки по кассе, банку и покупателям в основном кредитовые. Обычно это значит, что дебет и кредит в файле перепутаны."],
+  ["Swap Dr / Cr for all","எல்லாவற்றுக்கும் Dr / Cr மாற்று","सबके लिए Dr / Cr बदलें","عكس المدين / الدائن للكل","Поменять Дт / Кт для всех"],
+  ["Dr / Cr swapped","Dr / Cr மாற்றப்பட்டது","Dr / Cr बदले गए","تم عكس المدين / الدائن","Дт / Кт переставлены"],
+  ["Select all","அனைத்தையும் தேர்ந்தெடு","सभी चुनें","تحديد الكل","Выбрать все"],
+  ["Show only rows to check ({n})","சரிபார்க்க வேண்டியவற்றை மட்டும் காட்டு ({n})","केवल जाँचने वाली पंक्तियाँ दिखाएँ ({n})","عرض الصفوف التي تحتاج مراجعة فقط ({n})","Только строки для проверки ({n})"],
+  ["Ledgers to import","இறக்குமதி செய்ய வேண்டிய லெட்ஜர்கள்","आयात होने वाले लेजर","الحسابات المراد استيرادها","Счета для импорта"],
+  ["Tally group","Tally குழு","Tally का समूह","المجموعة في Tally","Группа в Tally"],
+  ["Group in file","கோப்பில் உள்ள குழு","फ़ाइल में समूह","المجموعة في الملف","Группа в файле"],
+  ["Group here","இங்குள்ள குழு","यहाँ का समूह","المجموعة هنا","Группа здесь"],
+  ["Opening","தொடக்க இருப்பு","शुरुआती शेष","الافتتاحي","Начальный"],
+  ["Repeated in file","கோப்பில் இருமுறை உள்ளது","फ़ाइल में दोहराया गया","مكرر في الملف","Повторяется в файле"],
+  ["Exists — adds opening","ஏற்கனவே உள்ளது — தொடக்க இருப்பு சேர்க்கப்படும்","पहले से है — शुरुआती शेष जुड़ेगा","موجود — سيُضاف الرصيد الافتتاحي","Уже есть — добавится остаток"],
+  ["Exists — fills blank details","ஏற்கனவே உள்ளது — விடுபட்ட விவரங்கள் நிரப்பப்படும்","पहले से है — खाली विवरण भरेंगे","موجود — ستُملأ البيانات الناقصة","Уже есть — заполнятся пустые данные"],
+  ["Customer","வாடிக்கையாளர்","ग्राहक","عميل","Покупатель"],
+  ["Supplier","விநியோகஸ்தர்","आपूर्तिकर्ता","مورّد","Поставщик"],
+  ["Seen in vouchers","வவுச்சர்களில் காணப்பட்டது","वाउचरों में मिला","ورد في السندات","Встречается в документах"],
+  ["Guessed — please check","ஊகம் — சரிபார்க்கவும்","अनुमान है — कृपया जाँचें","تخمين — يرجى المراجعة","Предположение — проверьте"],
+  ["Show all {n} rows","{n} வரிசைகளையும் காட்டு","सभी {n} पंक्तियाँ दिखाएँ","عرض كل الصفوف ({n})","Показать все строки ({n})"],
+  ["← Choose another file","← வேறு கோப்பைத் தேர்ந்தெடுக்கவும்","← दूसरी फ़ाइल चुनें","← اختر ملفًا آخر","← Выбрать другой файл"],
+  ["Bringing them in…","கொண்டு வரப்படுகின்றன…","लाए जा रहे हैं…","جارٍ الإدخال…","Переносим…"],
+  ["Import {n} ledgers and update {n}","{n} லெட்ஜர்களை இறக்குமதி செய்து, {n} புதுப்பிக்கவும்","{n} लेजर आयात करें और {n} अपडेट करें","استيراد الحسابات ({n}) وتحديث ({n})","Импорт счетов: {n}, обновить: {n}"],
+  ["Import {n} ledger and update {n}","{n} லெட்ஜரை இறக்குமதி செய்து, {n} புதுப்பிக்கவும்","{n} लेजर आयात करें और {n} अपडेट करें","استيراد الحسابات ({n}) وتحديث ({n})","Импорт счетов: {n}, обновить: {n}"],
+  ["Import {n} ledgers","{n} லெட்ஜர்களை இறக்குமதி செய்","{n} लेजर आयात करें","استيراد الحسابات ({n})","Импорт счетов: {n}"],
+  ["Import {n} ledger","{n} லெட்ஜரை இறக்குமதி செய்","{n} लेजर आयात करें","استيراد الحسابات ({n})","Импорт счетов: {n}"],
+  ["Bring in {n} vouchers and {n} ledgers","{n} வவுச்சர்கள், {n} லெட்ஜர்களைக் கொண்டு வா","{n} वाउचर और {n} लेजर लाएँ","إدخال السندات ({n}) والحسابات ({n})","Перенести документы: {n}, счета: {n}"],
+  ["Bring in {n} vouchers and {n} ledger","{n} வவுச்சர்கள், {n} லெட்ஜரைக் கொண்டு வா","{n} वाउचर और {n} लेजर लाएँ","إدخال السندات ({n}) والحسابات ({n})","Перенести документы: {n}, счета: {n}"],
+  ["Bring in {n} voucher and {n} ledgers","{n} வவுச்சர், {n} லெட்ஜர்களைக் கொண்டு வா","{n} वाउचर और {n} लेजर लाएँ","إدخال السندات ({n}) والحسابات ({n})","Перенести документы: {n}, счета: {n}"],
+  ["Bring in {n} voucher and {n} ledger","{n} வவுச்சர், {n} லெட்ஜரைக் கொண்டு வா","{n} वाउचर और {n} लेजर लाएँ","إدخال السندات ({n}) والحسابات ({n})","Перенести документы: {n}, счета: {n}"],
+  ["Bring in {n} vouchers","{n} வவுச்சர்களைக் கொண்டு வா","{n} वाउचर लाएँ","إدخال السندات ({n})","Перенести документы: {n}"],
+  ["Bring in {n} voucher","{n} வவுச்சரைக் கொண்டு வா","{n} वाउचर लाएँ","إدخال السندات ({n})","Перенести документы: {n}"],
+  ["Bring in {x}","கொண்டு வா: {x}","लाएँ: {x}","إدخال: {x}","Перенести: {x}"],
+  ["Import {x}","இறக்குமதி செய்: {x}","आयात करें: {x}","استيراد: {x}","Импорт: {x}"],
+  ["Group for {x}","{x} — குழு","{x} का समूह","مجموعة {x}","Группа для {x}"],
+  ["{n} vouchers","{n} வவுச்சர்கள்","{n} वाउचर","{n} من السندات","документов: {n}"],
+  ["{n} voucher","{n} வவுச்சர்","{n} वाउचर","سند واحد","документов: {n}"],
+  ["{n} ledgers","{n} லெட்ஜர்கள்","{n} लेजर","{n} من الحسابات","счетов: {n}"],
+  ["{n} ledger","{n} லெட்ஜர்","{n} लेजर","حساب واحد","счетов: {n}"],
+  ["{n} stock items","{n} சரக்குப் பொருட்கள்","{n} स्टॉक आइटम","{n} من الأصناف","товаров: {n}"],
+  ["{n} stock item","{n} சரக்குப் பொருள்","{n} स्टॉक आइटम","صنف واحد","товаров: {n}"],
+  ["details filled in","விவரங்கள் நிரப்பப்பட்டன","विवरण भरे गए","استكمال البيانات","данные заполнены"],
+  ["Brought in {w}","கொண்டு வரப்பட்டவை: {w}","लाए गए: {w}","تم إدخال: {w}","Перенесено: {w}"],
+  ["Import undone","இறக்குமதி செயல்தவிர்க்கப்பட்டது","आयात वापस लिया गया","تم التراجع عن الاستيراد","Импорт отменён"],
+  ["Open the company you imported into first","முதலில் இறக்குமதி செய்த நிறுவனத்தைத் திறக்கவும்","पहले वह कंपनी खोलें जिसमें आयात किया था","افتح أولًا الشركة التي استوردت إليها","Сначала откройте компанию, в которую импортировали"],
+  ["Your entries need approval in this company. Ask an admin or approver to bring in the vouchers.","இந்த நிறுவனத்தில் உங்கள் பதிவுகளுக்கு ஒப்புதல் தேவை. வவுச்சர்களைக் கொண்டு வர அட்மின் அல்லது ஒப்புதல் அளிப்பவரைக் கேட்கவும்.","इस कंपनी में आपकी प्रविष्टियों को मंज़ूरी चाहिए। वाउचर लाने के लिए एडमिन या मंज़ूरी देने वाले से कहें।","قيودك تحتاج إلى موافقة في هذه الشركة. اطلب من المسؤول أو المعتمِد إدخال السندات.","В этой компании ваши записи требуют утверждения. Попросите администратора или утверждающего перенести документы."],
+  ["Could not save. Check the internet connection, then refresh the page and try again.","சேமிக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து, பக்கத்தைப் புதுப்பித்து மீண்டும் முயலவும்.","सहेजा नहीं जा सका। इंटरनेट कनेक्शन जाँचें, पेज रीफ़्रेश करें और फिर कोशिश करें।","تعذّر الحفظ. تحقق من الاتصال بالإنترنت، ثم حدّث الصفحة وحاول مرة أخرى.","Не удалось сохранить. Проверьте интернет, обновите страницу и повторите."],
+  ["Could not read this file.","இந்தக் கோப்பைப் படிக்க முடியவில்லை.","यह फ़ाइल पढ़ी नहीं जा सकी।","تعذّرت قراءة هذا الملف.","Не удалось прочитать файл."],
+  ["Choose a Tally XML file, an Excel file (.xlsx / .xls) or a CSV.","Tally XML கோப்பு, Excel கோப்பு (.xlsx / .xls) அல்லது CSV-ஐத் தேர்ந்தெடுக்கவும்.","Tally XML फ़ाइल, Excel फ़ाइल (.xlsx / .xls) या CSV चुनें।","اختر ملف XML من Tally أو ملف Excel (‎.xlsx / .xls) أو CSV.","Выберите файл XML из Tally, файл Excel (.xlsx / .xls) или CSV."],
+  ["No ledger rows were found under the headings.","தலைப்புகளின் கீழ் லெட்ஜர் வரிசைகள் எதுவும் இல்லை.","शीर्षकों के नीचे कोई लेजर पंक्ति नहीं मिली।","لم يُعثر على صفوف حسابات تحت العناوين.","Под заголовками не найдено ни одного счёта."],
+  ["This file has no vouchers that can be brought in. It holds: {w}.","இந்தக் கோப்பில் கொண்டு வரக்கூடிய வவுச்சர்கள் இல்லை. இதில் உள்ளவை: {w}.","इस फ़ाइल में लाने लायक कोई वाउचर नहीं है। इसमें हैं: {w}.","لا يحتوي هذا الملف على سندات يمكن إدخالها. فيه: {w}.","В этом файле нет документов для переноса. В нём: {w}."],
+  ["No ledgers or vouchers were found in this file. In Tally, open List of Accounts or Day Book, press Alt+E (Export) and choose Format: XML (Data Interchange).","இந்தக் கோப்பில் லெட்ஜர்களோ வவுச்சர்களோ இல்லை. Tally-இல் List of Accounts அல்லது Day Book-ஐத் திறந்து, Alt+E (Export) அழுத்தி, Format: XML (Data Interchange) தேர்ந்தெடுக்கவும்.","इस फ़ाइल में कोई लेजर या वाउचर नहीं मिला। Tally में List of Accounts या Day Book खोलें, Alt+E (Export) दबाएँ और Format: XML (Data Interchange) चुनें।","لم يُعثر على حسابات أو سندات في هذا الملف. في Tally افتح List of Accounts أو Day Book واضغط Alt+E (Export) واختر Format: XML (Data Interchange).","В файле не найдено ни счетов, ни документов. В Tally откройте List of Accounts или Day Book, нажмите Alt+E (Export) и выберите Format: XML (Data Interchange)."],
+  ["{x} Dr","","","{x} مدين","{x} Дт"],
+  ["{x} Cr","","","{x} دائن","{x} Кт"],
+  ["🎁 Points updated: {x} now has {n}","🎁 புள்ளிகள் புதுப்பிக்கப்பட்டன: {x} — இப்போது {n}","🎁 पॉइंट अपडेट हुए: {x} — अब {n}","🎁 تم تحديث النقاط: {x} — الآن {n}","🎁 Баллы обновлены: {x} — теперь {n}"],
+  ["🎁 Points updated on {n} bills","🎁 {n} பில்களில் புள்ளிகள் புதுப்பிக்கப்பட்டன","🎁 {n} बिलों पर पॉइंट अपडेट हुए","🎁 تم تحديث النقاط في الفواتير ({n})","🎁 Баллы обновлены в счетах: {n}"]];
+let rbImpTrMap = null;
+function rbImpTr(t, lang){
+  const col = { ta:1, hi:2, ar:3, ru:4 }[lang]; if(!col) return null;
+  if(!rbImpTrMap){ rbImpTrMap = { m:new Map(), re:[] }; const esc = x => x.replace(/[.*+?^$()|[\]\\]/g, '\\$&'), B = { n:'(\\d[\\d,]*)', d:'(\\d{1,2} [A-Za-z]+\\.? \\d{4})', x:'(.+)', w:'(.+)' };
+    RB_IMP_TR.forEach(r => { if(!/\{[ndxw]\}/.test(r[0])){ rbImpTrMap.m.set(r[0], r); return; } const ty = []; rbImpTrMap.re.push({ re:new RegExp('^' + esc(r[0]).replace(/\{([ndxw])\}/g, (_, k) => { ty.push(k); return B[k]; }) + '$'), ty, r }); }); }
+  const hit = rbImpTrMap.m.get(t); if(hit) return hit[col] || null;
+  for(const { re, ty, r } of rbImpTrMap.re){ const g = re.exec(t); if(!g || !r[col] || (/^\{x\} [DC]r$/.test(r[0]) && !/^[^A-Za-z]+$/.test(g[1]))) continue;
+    const v = { n:[], d:[], x:[], w:[] }; ty.forEach((k, i) => v[k].push(k==='d' ? (['ar','ru'].includes(lang) ? rbI18nDate(g[i + 1], lang) : null) || g[i + 1] : k==='w' ? g[i + 1].split(', ').map(p => rbImpTr(p, lang) || p).join(lang==='ar' ? '، ' : ', ') : g[i + 1]));
+    return r[col].replace(/\{([ndxw])\}/g, (_, k) => v[k].shift()); }
+  return null;
+}
+rbTrOne = (o => function(s){
+  if(rbLang!=='en' && (modal==='rbImport' || /^\s*(🎁 Points updated|Brought in |Import undone|Open the company you imported)/.test(s))){ const r = rbImpTr(String(s).replace(/\s+/g, ' ').trim(), rbLang); if(r) return r; }
+  return o.apply(this, arguments);
+})(rbTrOne);
 
 </script>
 </body>
