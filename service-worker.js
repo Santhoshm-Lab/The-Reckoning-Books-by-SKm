@@ -64,23 +64,36 @@ const pageSig = r => r ? (r.headers.get('etag') || r.headers.get('last-modified'
 const isRealPage = r => !!(r && r.ok && r.type === 'basic' && (r.headers.get('content-type') || '').includes('text/html'));
 const wait = ms => new Promise(r => setTimeout(() => r('late'), ms));
 
-// The app's code is in its own file, app.<fingerprint>.js, named in the page (see tools/build.js). A page is only
-// saved once the code it names is saved too, so the saved copy always opens; code older than the previous version is removed.
-const CODE_FILE = /\/app\.[0-9a-f]+\.js/g;
+// The app's code is in its own files (see tools/build.js), named in the page:
+//   app.<fingerprint>.js         what every person needs: always saved together with the page
+//   app.<part>.<fingerprint>.js  one country's screens, or the Arabic and Russian words: saved once this device has used that part
+// A page is only saved once the code it needs is saved too, so the saved copy always opens; code older than the previous version is removed.
+const CODE_FILE = /\/app\.(?:[a-z]+\.)?[0-9a-f]+\.js/g;
+const partOf = p => (p.match(/\/app\.([a-z]+)\.[0-9a-f]+\.js$/) || [])[1] || '';
+const isCode = r => !!(r && r.ok && (r.headers.get('content-type') || '').includes('javascript'));
 async function savePage(cache, resp){
   if(!isRealPage(resp)) return false;
   const codeOf = async r => [...new Set((await r.clone().text()).match(CODE_FILE) || [])].map(p => new URL(p, self.location.origin).href);
-  const need = await codeOf(resp), before = await cache.match('./index.html');
-  const keep = before ? need.concat(await codeOf(before)) : need; // the previous page may be opening at this very moment
+  const named = await codeOf(resp), before = await cache.match('./index.html');
+  const used = new Set((await cache.keys()).map(k => partOf(new URL(k.url).pathname))); // the parts this device has used so far
+  const need = named.filter(u => { const p = partOf(new URL(u).pathname); return !p || used.has(p); });
+  const keep = before ? named.concat(await codeOf(before)) : named; // the previous page may be opening at this very moment
   for(const u of need){
     if(await cache.match(u)) continue;
     const r = await fetch(u);
-    if(!r.ok || !(r.headers.get('content-type') || '').includes('javascript')) return false;
+    if(!isCode(r)) return false;
     await cache.put(u, r);
   }
   await cache.put('./index.html', resp);
   for(const k of await cache.keys()) if(new URL(k.url).pathname.search(CODE_FILE) === 0 && !keep.includes(k.url)) await cache.delete(k);
   return true;
+}
+// A part that is used for the first time: saved for the next time, also without internet.
+async function openPart(event){
+  const saved = await caches.match(event.request); if(saved) return saved;
+  const r = await fetch(event.request);
+  if(isCode(r)){ const copy = r.clone(); event.waitUntil(caches.open(CACHE_NAME).then(c => c.put(event.request.url, copy)).catch(() => {})); }
+  return r;
 }
 
 // Opening the app: ask the server which version is the newest (only the reply's headers are needed, so
@@ -146,6 +159,9 @@ async function checkDue(now = new Date()){
   return due.length;
 }
 self.addEventListener('periodicsync', event => { if(event.tag === 'rb-due') event.waitUntil(checkDue().catch(() => {})); });
+// Parts the page fetched before this worker was in charge (the very first visit).
+self.addEventListener('message', event => { const d = event.data; if(!d || d.type !== 'rb-part' || typeof d.path !== 'string' || !partOf(d.path)) return;
+  event.waitUntil(caches.open(CACHE_NAME).then(async c => { const u = new URL(d.path, self.location.origin); if(u.origin !== self.location.origin || await c.match(u.href)) return; const r = await fetch(u.href); if(isCode(r)) await c.put(u.href, r); }).catch(() => {})); });
 self.addEventListener('message', event => { if(event.data && event.data.type === 'rb-check-due') event.waitUntil(checkDue().catch(() => {})); });
 
 // Clicking a local notification (see index.html's showLocalNotification()) focuses an already-open
@@ -189,6 +205,8 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request).catch(() => caches.match('./index.html')));
     return;
   }
+
+  if(url.origin === self.location.origin && partOf(url.pathname)){ event.respondWith(openPart(event)); return; }
 
   // Everything else same-origin (icons, manifest): cache-first, falling back to network.
   if(url.origin === self.location.origin){

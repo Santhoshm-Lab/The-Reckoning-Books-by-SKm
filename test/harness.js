@@ -16,7 +16,7 @@ async function open(file, opts = {}) {
       const p = u.replace(/^https?:\/\/rb\.test\//, '').split('?')[0] || 'index.html';
       if (p === 'index.html') return route.fulfill({ status: 200, contentType: 'text/html', body: fs.readFileSync(file) });
       const own = path.join(path.dirname(fs.realpathSync(file)), p); // app.<fingerprint>.js of the released form (tools/build.js)
-      if (/^app\.[0-9a-f]+\.js$/.test(p) && fs.existsSync(own)) return route.fulfill({ status: 200, contentType: 'application/javascript', body: fs.readFileSync(own) });
+      if (/^app\.([a-z]+\.)?[0-9a-f]+\.js$/.test(p) && fs.existsSync(own)) return route.fulfill({ status: 200, contentType: 'application/javascript', body: fs.readFileSync(own) });
       const f = path.join(__dirname, '..', p);
       if (fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
       return route.fulfill({ status: 404, body: '' });
@@ -34,6 +34,8 @@ async function open(file, opts = {}) {
   // Storage compression (RBZ) is tested on its own (opts.rbz); everywhere else lists are kept plain so tests can read the store directly.
   if (!opts.rbz) await page.evaluate(() => { try { if (typeof RBZ !== 'undefined') RBZ.enabled = false; } catch (e) {} }).catch(() => {});
   if (opts.realJs) await page.waitForLoadState('load'); // these libraries load in the background
+  // the released form comes in parts (tools/split.js): tests start with the shared ones here; verify_h121_parts.js (opts.parts) checks how they arrive
+  if (!opts.parts) await page.evaluate(() => typeof __rbWant === 'function' ? Promise.all([__rbWant('rest'), __rbWant('words')]).then(() => {}) : undefined).catch(() => {});
   if (opts.waitFor) { await page.waitForFunction(opts.waitFor, null, { timeout: 30000 }); return { browser, ctx, page, errors }; }
   try { await page.waitForFunction(() => typeof renderGateway === 'function' && typeof screen !== 'undefined' && screen !== 'loading', null, { timeout: 30000 }); } catch (e) { console.log('LOAD FAIL', errors.slice(0, 8), await page.evaluate(() => [typeof renderGateway, String(typeof screen === 'string' ? screen : 'obj')]).catch(x => x.message)); throw e; }
   return { browser, ctx, page, errors };
