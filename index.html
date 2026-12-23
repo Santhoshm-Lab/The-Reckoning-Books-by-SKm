@@ -10830,6 +10830,7 @@ const RBZ = (function(){
     pieceStore.set(snap, got);
   }
   const origDocGet = FS.DocumentReference.prototype.get;
+  const origDocSnap = FS.DocumentReference.prototype.onSnapshot;
   FS.DocumentReference.prototype.get = async function(opts){
     const path = this.path;
     if(!PATH_RE.test(path)) return origDocGet.apply(this, arguments);
@@ -10945,7 +10946,7 @@ const RBZ = (function(){
   }
   const isDenied = e => /permission|insufficient/i.test(String(e && (e.code || '') + ' ' + (e.message || e)));
   // Builds the document write, writes any new pieces first, and returns what to hand to set()/update().
-  async function pack(ref, path, data, merge, pl){
+  async function pack(ref, path, data, merge, pl, wait){
     const out = {}, del = FS.FieldValue.delete(), co = coOf(path), key = keyOf(path);
     const gcAdd = {}, oldMan = R.man[path] || {}, newMan = Object.assign({}, merge ? oldMan : {});
     const pieceWrites = [], seen = R.seg[path] = R.seg[path] || {};
@@ -11009,10 +11010,11 @@ const RBZ = (function(){
             R.segOK = 'denied';
             console.warn('Storage: the database rules do not allow list pieces yet; keeping lists on the document.');
             for(const k of Object.keys(pl)) if(pl[k].mode === 'pieces') pl[k].mode = 'inline';
-            return pack(ref, path, data, merge, pl);
+            return pack(ref, path, data, merge, pl, wait);
           }
         }
-      } else ps.forEach(p => p.catch(e => console.warn('Storage: a list piece failed to save', e)));
+      } else if(wait) await Promise.all(ps); // a transaction is not queued behind them
+      else ps.forEach(p => p.catch(e => console.warn('Storage: a list piece failed to save', e)));
       for(const w of pieceWrites) seen[w.id] = { t: Date.now(), at: Date.now(), size: w.u8.length };
     }
     if(Object.keys(gcAdd).length){
@@ -11043,6 +11045,8 @@ const RBZ = (function(){
   FS.DocumentReference.prototype.set = function(data, opts){
     const path = this.path;
     if(!PATH_RE.test(path) || (opts && opts.mergeFields)) return origSet.apply(this, arguments);
+    if(opts && opts.merge){ const t = R.team.save(this, data, false); if(t) return t; }
+    if(opts && opts.merge && isMap(data) && 'tw' in data){ data = Object.assign({}, data); delete data.tw; } // a copy read earlier must not turn the revision number back
     if(!touches(data)){
       if(!queues.get(path)) return watch(path, origSet.apply(this, arguments));
       return watch(path, run(path, () => ({ p: origSet.call(this, data, opts) })));
@@ -11058,6 +11062,7 @@ const RBZ = (function(){
   const origUpdate = FS.DocumentReference.prototype.update;
   FS.DocumentReference.prototype.update = function(data){
     const path = this.path;
+    if(arguments.length === 1 && PATH_RE.test(path)){ const t = R.team.save(this, data, true); if(t) return t; }
     if(!PATH_RE.test(path) || arguments.length !== 1 || !touches(data)){
       if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(path, () => ({ p: origUpdate.apply(this, a) }))); }
       return origUpdate.apply(this, arguments);
@@ -11149,6 +11154,276 @@ const RBZ = (function(){
       return { p };
     });
   };
+  // ---- two people in one company at the same time ----
+  // Every save used to send a whole list as this browser knew it, so the second of two saves dropped what the
+  // first had added. While a company is open, a save now runs as one transaction: read what is stored now, put
+  // the changes made elsewhere since this browser last saw it into the list being saved, then write.
+  // - B.raw holds, per field, the stored form this browser's books are based on; comparing it with what is stored
+  //   now tells what others changed. Nothing changed (the usual case) costs one small read.
+  // - Lists are compared record by record. A record changed on both sides keeps the version being saved, and the
+  //   other version is kept in "teamClash" and reported to R.team.onRemote. A record deleted on one side and changed on the other is kept.
+  // - A live listener brings other people's changes into the open books.
+  // - "tw" on the document: a revision number (so an older snapshot is never taken for a newer one) and who saved.
+  // Other documents, and companies that are not open, are written as before.
+  const T = R.team = { cur: null, on: true, dev: Math.random().toString(36).slice(2, 10), who: () => ({}), target: () => null, onRemote(){} };
+  const isTime = v => !!v && typeof v.toMillis === 'function' && typeof v.isEqual === 'function';
+  const isMap = v => !!v && typeof v === 'object' && !isArr(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+  // A copy made of plain values only. Throws on anything else (a FieldValue, a Blob): such a save goes the old way.
+  function copy(v){
+    if(v === null || typeof v !== 'object') return typeof v === 'function' ? undefined : v;
+    if(isArr(v)) return v.map(x => { const c = copy(x); return c === undefined ? null : c; });
+    if(isTime(v)) return v; // a stored time never changes
+    if(!isMap(v)) throw new Error('rbz: not a plain value');
+    const o = {}; for(const k of Object.keys(v)){ const c = copy(v[k]); if(c !== undefined) o[k] = c; } return o;
+  }
+  function eq(a, b){
+    if(a === b) return true;
+    if(a === undefined || b === undefined || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a !== a && b !== b;
+    if(isTime(a) || isTime(b)) return isTime(a) && isTime(b) && a.isEqual(b);
+    if(isArr(a) !== isArr(b)) return false;
+    if(isArr(a)){ if(a.length !== b.length) return false; for(let i = 0; i < a.length; i++) if(!eq(a[i], b[i])) return false; return true; }
+    for(const k of Object.keys(a)) if(!eq(a[k], b[k])) return false;
+    for(const k of Object.keys(b)) if(b[k] !== undefined && a[k] === undefined) return false;
+    return true;
+  }
+  const KEYS = ['ledgerId','voucherId','entryIdx','itemId','employeeId','month','code','fy','key','k'];
+  const sorted = v => isArr(v) ? v.map(sorted) : isMap(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v;
+  function keyList(list){
+    const n = new Map();
+    return list.map(x => {
+      let k;
+      if(isMap(x)){ if(x.id != null) k = 'i:' + x.id; else { const c = KEYS.filter(f => x[f] != null); k = c.length ? 'c:' + c.map(f => f + '=' + x[f]).join('|') : 'j:' + JSON.stringify(sorted(x)); } }
+      else k = 'j:' + JSON.stringify(sorted(x));
+      const m = (n.get(k) || 0) + 1; n.set(k, m); return m > 1 ? k + '#' + m : k;
+    });
+  }
+  const byKey = list => { const ks = keyList(list), m = new Map(); ks.forEach((k, i) => m.set(k, list[i])); return { ks, m }; };
+  // Puts what changed from "was" to "now" into the list "mine", in place. ws: the list as it stood in this browser
+  // when it matched "was" (it can differ where opening a company tidies old records). Returns what was done.
+  function intoList(mine, was, now, ws, notes, f, part, lost){
+    const A = byKey(was), Z = byKey(now), S = ws ? byKey(ws).m : null, todo = [], res = { add: [], edit: [], del: [] };
+    for(const k of Z.ks) if(!A.m.has(k)) todo.push(k); else if(!eq(A.m.get(k), Z.m.get(k))) todo.push(k);
+    const gone = A.ks.filter(k => !Z.m.has(k));
+    if(!todo.length && !gone.length) return res;
+    const at = new Map(); keyList(mine).forEach((k, i) => at.set(k, i));
+    const mineIs = (k, x) => eq(x, A.m.get(k)) || (S && S.has(k) && eq(x, S.get(k)));
+    const adds = [], drop = new Set();
+    for(const k of todo){
+      const n = Z.m.get(k), had = A.m.has(k), i = at.get(k);
+      if(i === undefined){ adds.push(k); if(had && notes) notes.push({ f, kind: 'restored', theirs: n }); (had ? res.edit : res.add).push(n); continue; }
+      const x = mine[i];
+      if(eq(x, n)) continue;
+      if(lost || (had && mineIs(k, x))){
+        const c = copy(n);
+        if(isMap(x) && isMap(c)){ for(const q of Object.keys(x)) if(!(q in c)) delete x[q]; Object.assign(x, c); } else mine[i] = c;
+        res.edit.push(n);
+      } else if(notes) notes.push({ f, kind: 'both', mine: x, theirs: n });
+    }
+    for(const k of gone){
+      const i = at.get(k); if(i === undefined) continue;
+      if(mineIs(k, mine[i])){ drop.add(mine[i]); res.del.push(A.m.get(k)); } else if(notes) notes.push({ f, kind: 'kept', mine: mine[i] });
+    }
+    if(drop.size){ let w = 0; for(let i = 0; i < mine.length; i++) if(!drop.has(mine[i])) mine[w++] = mine[i]; mine.length = w; }
+    if(adds.length){
+      // a new record goes after the one it follows there, so lists kept newest-first stay newest-first
+      const place = new Map(); keyList(mine).forEach((k, i) => place.set(k, i));
+      const after = new Map(), head = [], tail = [], order = new Map(Z.ks.map((k, i) => [k, i]));
+      for(const k of adds){
+        let i = order.get(k) - 1; while(i >= 0 && !place.has(Z.ks[i])) i--;
+        if(i >= 0){ const p = place.get(Z.ks[i]); if(!after.has(p)) after.set(p, []); after.get(p).push(copy(Z.m.get(k))); }
+        else if(part || !Z.ks.some(q => place.has(q))) tail.push(copy(Z.m.get(k))); else head.push(copy(Z.m.get(k)));
+      }
+      const out = head; mine.forEach((x, i) => { out.push(x); if(after.has(i)) for(const y of after.get(i)) out.push(y); });
+      for(const y of tail) out.push(y);
+      mine.length = 0; for(const y of out) mine.push(y);
+    }
+    return res;
+  }
+  const own = (o, k) => isMap(o) && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+  // One value (not a big list). save = true: what to store, starting from "now"; save = false: this browser's value
+  // brought up to date. whole: a key missing from "mine" means it was removed (else the caller sent only some keys).
+  function blend(mine, ws, was, now, save, whole, notes, f, name){
+    if(isMap(mine) && isMap(now)){
+      const out = save ? {} : mine, W = isMap(ws) ? ws : {}, A = isMap(was) ? was : {};
+      for(const k of new Set([...Object.keys(now), ...Object.keys(mine), ...Object.keys(A)])){
+        if(k === '__proto__') continue;
+        const m = own(mine, k), n = own(now, k), a = own(A, k), w = own(W, k), theirs = !eq(a, n), ours = !eq(m, w) && (whole || m !== undefined);
+        let v;
+        if(isMap(m) && isMap(n)) v = save || theirs ? blend(m, w, a, n, save, whole, notes, f, k) : m;
+        else if(save) v = !ours ? n : !theirs ? m : both(m, w, a, n, notes, f, k);
+        else v = !theirs ? m : !ours ? copy(n) : both(m, w, a, n, notes, f, k);
+        if(v === undefined) delete out[k]; else out[k] = v;
+      }
+      return out;
+    }
+    const theirs = !eq(was, now), ours = !eq(mine, ws === undefined ? was : ws);
+    return save ? (!ours ? now : !theirs ? mine : both(mine, ws, was, now, notes, f, name)) : (!theirs ? mine : !ours ? copy(now) : both(mine, ws, was, now, notes, f, name));
+  }
+  function both(m, w, a, n, notes, f, name){
+    if(m === undefined) return copy(n);          // removed here, changed there: keep it
+    if(n === undefined || eq(m, n)) return m;
+    if(name === 'no' && a === undefined && typeof n === 'string') return n; // a number already given to an entry stays
+    if(isArr(m) && isArr(n)){ const l = m.slice(); intoList(l, isArr(a) ? a : [], n, isArr(w) ? w : null, notes, f); return l; }
+    if(typeof m === 'number' && typeof n === 'number' && /next|seq|last|count|no$/i.test(name || '')) return Math.max(m, n); // a running number never goes back
+    return m;
+  }
+  // ---- the stored form of one field ----
+  const form = (raw, f) => ({ p: raw[f], z: raw['z_' + f], s: raw['zs_' + f] && raw['zs_' + f].s });
+  const bytesSame = (a, b) => { const x = a.toUint8Array(), y = b.toUint8Array(); if(x.length !== y.length) return false; for(let i = 0; i < x.length; i++) if(x[i] !== y[i]) return false; return true; };
+  const sameForm = (a, b) => (!!a.z === !!b.z) && (!!a.s === !!b.s) && (!a.z || bytesSame(a.z, b.z)) && (!a.s || (a.s.length === b.s.length && a.s.every((x, i) => x === b.s[i]))) && eq(a.p, b.p);
+  const fieldsOf = raw => { const s = new Set(); for(const k of Object.keys(raw)) if(k !== 'zgc' && k !== 'tw') s.add(k.startsWith('zs_') ? k.slice(3) : k.startsWith('z_') ? k.slice(2) : k); return s; };
+  async function pieceText(B, id){
+    if(B.txt.has(id)) return B.txt.get(id);
+    const d = await origDocGet.call(pieceRef(coOf(B.path), id)), b = d.exists ? d.data().b : null;
+    if(!b || typeof b.toUint8Array !== 'function') throw Object.assign(new Error('rbz: missing piece ' + id), { rbzMissing: true });
+    const t = dec.decode(gunzip(b.toUint8Array())); B.txt.set(id, t); if(B.txt.size > 40) B.txt.delete(B.txt.keys().next().value); return t;
+  }
+  async function unform(B, x, f, skip){
+    let packed;
+    if(x.s) packed = [].concat(...(await Promise.all(x.s.filter(id => !skip || !skip.has(id)).map(id => pieceText(B, id)))).map(t => JSON.parse(t)));
+    else if(x.z) packed = JSON.parse(dec.decode(gunzip(x.z.toUint8Array())));
+    return packed === undefined ? x.p : isArr(x.p) && isArr(packed) ? mergeLists(packed, x.p, B.path, f) : packed;
+  }
+  // { was, now } of one field. Pieces both versions share hold the same records, so they are left out of both.
+  async function change(B, was, now, f){
+    let a = null, b = null, part = false;
+    if(was.s && now.s && was.p === undefined && now.p === undefined){ a = new Set(now.s); b = new Set(was.s); part = was.s.some(x => a.has(x)); }
+    try{ const [w, n] = await Promise.all([unform(B, was, f, a), unform(B, now, f, b)]); return { was: w, now: n, part }; }
+    catch(e){
+      if(!e || !e.rbzMissing) throw e;
+      // The version this browser started from is gone (a tab left open for a month): keep everything found on either side.
+      return { was: [], now: await unform(B, now, f), part: true, lost: true };
+    }
+  }
+  const listy = c => (isArr(c.was) || c.was === undefined) && (isArr(c.now) || c.now === undefined) && (isArr(c.was) || isArr(c.now));
+  const jobList = (job, f) => job.val[f] || (job.val[f] = JSON.parse(job.pl[f].text));
+  // Other people's changes, into the open books and into saves still waiting for their turn.
+  function spread(B, changes, notes){
+    const sum = {};
+    for(const f of Object.keys(changes)){
+      const c = changes[f], ws = B.ws[f];
+      const go = (hold, tell) => {
+        const v = hold[f];
+        if(listy(c) && (isArr(v) || v === undefined)){ if(!isArr(v)) hold[f] = []; const r = intoList(hold[f], c.was || [], c.now || [], ws, tell, f, c.part, c.lost); if(tell) sum[f] = r; }
+        else { const r = blend(v, ws, c.was, c.now, false, true, tell, f, f); if(r === undefined) delete hold[f]; else hold[f] = r; if(tell) sum[f] = true; }
+      };
+      if(B === T.cur) for(const h of T.target(B, f) || []) if(h) go(h.o, h.tell ? notes : null);
+      for(const job of B.jobs) if(f in job.data){ if(job.pl[f] && job.pl[f].text !== undefined) jobList(job, f); go(job.val, null); job.redo.add(f); }
+      if(ws !== undefined){ const h = { [f]: ws }; const w0 = B.ws[f]; B.ws[f] = undefined; go(h, null); B.ws[f] = h[f] === undefined ? w0 : h[f]; }
+    }
+    return sum;
+  }
+  T.rawOf = snap => rawData(snap);
+  T.begin = function(path, raw, hold){
+    T.end();
+    const B = T.cur = { path, raw: {}, ws: {}, r: Number(raw.tw && raw.tw.r) || 0, jobs: [], txt: new Map(), latest: null, stop: null };
+    for(const f of fieldsOf(raw)) B.raw[f] = form(raw, f);
+    T.rebase(B, hold);
+    const ref = db.doc(path);
+    try{
+      B.stop = origDocSnap.call(ref, { includeMetadataChanges: true }, snap => {
+        if(B !== T.cur){ T.stop(B); return; }
+        const md = snap.metadata || {};
+        if(!snap.exists || md.hasPendingWrites || md.fromCache) return;
+        const had = B.latest; B.latest = snap; if(had) return;
+        run(path, async () => { const s = B.latest; B.latest = null; if(s && B === T.cur) try{ await catchUp(B, s); }catch(e){ console.warn('Live update skipped', e); } return { p: Promise.resolve() }; });
+      }, e => { console.warn('Live updates stopped', e); });
+    }catch(e){ console.warn('Live updates are not available', e); }
+    return B;
+  };
+  // How each field looks in this browser right after opening, where that can differ from what is stored.
+  T.rebase = function(B, hold){ for(const f of Object.keys(hold || {})){ const v = hold[f]; if(v == null || (isArr(v) && v.length > 500)) continue; try{ B.ws[f] = copy(v); }catch(e){} } };
+  T.stop = B => { if(B && B.stop){ const s = B.stop; B.stop = null; try{ s(); }catch(e){} } };
+  T.end = () => { const B = T.cur; T.cur = null; T.stop(B); };
+  async function catchUp(B, snap){
+    const raw = rawData(snap), r = Number(raw.tw && raw.tw.r) || 0;
+    if(r < B.r) return; // older than what this browser already saved
+    const ch = {}, forms = {};
+    for(const f of new Set([...fieldsOf(raw), ...Object.keys(B.raw)])){
+      const now = form(raw, f), was = B.raw[f] || {};
+      if(!sameForm(was, now)){ ch[f] = await change(B, was, now, f); forms[f] = now; }
+    }
+    if(B !== T.cur) return;
+    noteRaw(B.path, raw); B.r = r;
+    if(!Object.keys(ch).length) return;
+    const notes = [], sum = spread(B, ch, notes);
+    Object.assign(B.raw, forms);
+    T.onRemote(sum, raw.tw || {}, notes);
+  }
+  const canTeam = (path, data) => { const B = T.cur; if(!T.on || !B || B.path !== path || !isMap(data)) return false; for(const k of Object.keys(data)) if(/[.~*\/\[\]]/.test(k) || isMeta(k)) return false; return true; };
+  // Returns null when this save has to go the old way.
+  T.save = function(ref, data, whole){
+    const path = ref.path, B = T.cur; if(!canTeam(path, data)) return null;
+    const job = { data: {}, val: {}, n: {}, pl: plan(path, data), redo: new Set(), whole };
+    try{ for(const k of Object.keys(data)){ if(k === 'tw' || data[k] === undefined) continue; job.data[k] = true; if(isArr(data[k])) job.n[k] = data[k].length; if(!job.pl[k] || job.pl[k].text === undefined) job.val[k] = copy(data[k]); } }
+    catch(e){ return null; }
+    B.jobs.push(job);
+    return watch(path, run(path, async () => { B.jobs.splice(B.jobs.indexOf(job), 1); await commit(B, ref, job); return { p: Promise.resolve() }; }));
+  };
+  const code = e => String((e && e.code) || '').replace(/^firestore\//, '');
+  const nap = ms => new Promise(r => setTimeout(r, ms));
+  async function commit(B, ref, job){
+    for(let n = 0;; n++){
+      try{ return await attempt(B, ref, job); }
+      catch(e){
+        const c = code(e), off = c === 'unavailable' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if(!off && !(n < 7 && /^(aborted|failed-precondition|deadline-exceeded|cancelled|internal|unknown|resource-exhausted)$/.test(c)) && !(e && e.rbzMissing && n < 2)) throw e;
+        await nap(off ? 3000 : 200 + Math.random() * 400 * (n + 1)); // no connection: keep trying, as an ordinary write does
+      }
+    }
+  }
+  async function attempt(B, ref, job){
+    const path = B.path, done = await db.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      if(!snap.exists) throw Object.assign(new Error('This company no longer exists'), { code: 'not-found' });
+      const raw = rawData(snap), ch = {}, notes = [], write = {}, pl = {}, mine = {};
+      noteRaw(path, raw);
+      for(const f of Object.keys(job.data)){
+        const now = form(raw, f), was = B.raw[f] || {}, same = sameForm(was, now), text = job.pl[f] && job.pl[f].text !== undefined;
+        if(!same) ch[f] = await change(B, was, now, f);
+        const c = ch[f] || null, big = text && !job.redo.has(f);
+        if(big && same){ write[f] = new Array(job.n[f]); pl[f] = job.pl[f]; continue; }  // untouched elsewhere: exactly as captured
+        const v = mine[f] = text ? jobList(job, f) : job.val[f];
+        if(isArr(v) && !KEEP.has(f) && (same || listy(c))){ const l = copy(v); if(c) intoList(l, c.was || [], c.now || [], B.ws[f], notes, f, c.part, c.lost); write[f] = l; }
+        else { const at = same ? was.p : c.now, w = same ? was.p : c.was, x = blend(v, B.ws[f] === undefined ? w : B.ws[f], w, at, true, job.whole || T.isWhole(f), notes, f, f); write[f] = x === undefined ? null : x; }
+      }
+      const clash = notes.filter(x => x.kind === 'both' && isMap(x.theirs));
+      if(clash.length){
+        const now = form(raw, 'teamClash'), old = (now.p || now.z || now.s) ? await unform(B, now, 'teamClash') : [], by = raw.tw || {}, me = T.who();
+        write.teamClash = clash.slice(0, 10).map((x, i) => ({ id: 'tc_' + Date.now().toString(36) + i + T.dev.slice(0, 4), at: new Date().toISOString(), f: x.f, rid: x.theirs.id || '', theirs: copy(x.theirs), theirsBy: by.n || '', by: me.n || '' })).concat(isArr(old) ? old : []).slice(0, 40);
+      }
+      Object.assign(pl, plan(path, Object.fromEntries(Object.keys(write).filter(f => !pl[f]).map(f => [f, write[f]]))));
+      const { out, after } = await pack(ref, path, write, true, pl, true);
+      if(out.zgc){ for(const id of Object.keys(out.zgc)) out['zgc.' + id] = out.zgc[id]; delete out.zgc; }
+      const r = Math.max(B.r, Number(raw.tw && raw.tw.r) || 0) + 1;
+      out.tw = Object.assign({ r, at: new Date().toISOString(), d: T.dev }, T.who());
+      tx.update(ref, out);
+      return { out, after, ch, notes, r, by: raw.tw || {}, write, mine };
+    });
+    done.after(); B.r = done.r;
+    // bring the open books, and saves still waiting, up to what others had changed
+    const notes = [], has = Object.keys(done.ch).length;
+    const wsNow = {};
+    for(const f of Object.keys(job.data)) if(B.ws[f] !== undefined){ const v = f in done.mine ? done.mine[f] : jobList(job, f); wsNow[f] = isArr(v) && v.length > 500 ? undefined : copy(v); }
+    const keepWs = Object.assign({}, B.ws);
+    const sum = has ? spread(B, done.ch, notes) : null;
+    for(const f of Object.keys(wsNow)){
+      const c = done.ch[f]; let v = wsNow[f];
+      if(v !== undefined && c){ if(isArr(v) && listy(c)) intoList(v, c.was || [], c.now || [], keepWs[f], null, f, c.part); else v = blend(v, keepWs[f], c.was, c.now, false, true, null, f, f); }
+      if(v === undefined) delete B.ws[f]; else B.ws[f] = v;
+    }
+    for(const f of Object.keys(done.write)){ // the stored form now; a removed form is a delete marker, not a value
+      const z = done.out['z_' + f], q = done.out['zs_' + f];
+      B.raw[f] = q && isArr(q.s) ? { s: q.s } : z && typeof z.toUint8Array === 'function' ? { z } : { p: done.out[f] };
+    }
+    if(done.write.teamClash) for(const h of T.target(B, 'teamClash') || []) if(h) h.o.teamClash = copy(done.write.teamClash);
+    const seen = new Set(done.notes.map(x => x.f + (x.theirs || x.mine || {}).id));
+    const all = done.notes.concat(notes.filter(x => !seen.has(x.f + (x.theirs || x.mine || {}).id)));
+    if(has && B === T.cur) T.onRemote(sum, done.by, all);
+    return true;
+  }
+  T.isWhole = () => false;
+  T._ = { intoList, blend, eq, copy, keyList };
   R.afterWrite = function(){}; R.onTooBig = function(){};
   R.gzip = gzip; R.gzipStored = gzipStored; R.gunzip = gunzip; R.crc32 = crc32; R.cut = cut;
   return R;
@@ -14459,6 +14734,7 @@ function referralShareLink(){
 // user-facing ships; this is the one place in the app whose whole job is "tell people what's new,"
 // so the many AI/growth features built across past rounds don't stay permanently undiscovered.
 const WHATS_NEW_ITEMS = [
+  { date:'2026-12-23', icon:'👥', tag:'Teams', title:'Two people, one company, no lost entries', desc:'Everyone can enter at the same time. Teammates\' entries appear on their own, and if two people change the same entry both versions are kept for you to compare.' },
   { date:'2026-11-02', icon:'🔔', tag:'Mobile', title:'Local notifications', desc:'Opt in from the Dashboard\'s Notifications button to get nudged about new pending approvals, invoices gone overdue, or stock at reorder level — while the app is open on this device.' },
   { date:'2026-11-02', icon:'📸', tag:'Mobile', title:'Share a receipt straight from WhatsApp', desc:'Install the app, then share a receipt photo from WhatsApp\'s own share sheet — "The Reckoning Books" now appears as a destination and lands it directly in Scan Receipt/Bill.' },
   { date:'2026-11-02', icon:'🤖', tag:'Automation', title:'Opt-in auto-posting for recurring vouchers', desc:'Mark a recurring template "Auto" and set a ceiling, and it posts itself when due and under that amount — fully logged to Automation Activity with one-click Undo. Off by default.' },
@@ -17876,10 +18152,11 @@ async function refreshCurrentSession(btnId){
 // `saved` (optional): the company record when the caller already has it (restore), so it isn't read again.
 // Throws when the books can't be read, before anything in memory is touched. It must never fall back to blank
 // books: the next save would write them over the real ones.
+let teamRead = null; // the last books read, with their stored form (see teamStart)
 async function readCompanyBooks(cid){
   const doc = await db.collection('companies').doc(cid).get();
   if(!doc.exists) throw Object.assign(new Error('Company not found: ' + cid), { companyMissing:true });
-  if(!isSharedDemoId(cid)) return doc.data();
+  if(!isSharedDemoId(cid)){ const data = doc.data(); teamRead = { cid, data, raw: RBZ.team.rawOf(doc) }; return data; }
   rbDemoWording(companies.find(c => c.id===cid), true);
   return rbDemoWording(doc.data(), true);
 }
@@ -18261,7 +18538,7 @@ async function approvePendingVoucher(pvId){
     toast(`Can't post — vouchers dated on or before ${currentCompany.lockDate} are locked.`);
     return;
   }
-  const v = { id: uid('v'), date: pv.date, type: pv.type, narration: pv.narration, entries: pv.entries, createdAt: new Date().toISOString(), approvedBy: currentUser.id, approvedByName: currentUser.name||currentUser.username, submittedBy: pv.submittedBy, submittedByName: pv.submittedByName };
+  const v = { id: 'v_' + pv.id, date: pv.date, type: pv.type, narration: pv.narration, entries: pv.entries, createdAt: new Date().toISOString(), approvedBy: currentUser.id, approvedByName: currentUser.name||currentUser.username, submittedBy: pv.submittedBy, submittedByName: pv.submittedByName };
   if(pv.items) v.items = pv.items;
   if(pv.currency){ v.currency = pv.currency; v.fxRate = pv.fxRate; v.foreignAmount = pv.foreignAmount; }
   if(pv.costCenterId) v.costCenterId = pv.costCenterId;
@@ -19989,7 +20266,7 @@ const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCh
 const BOOK_FIELDS = new Set([...BOOK_LISTS, ...BOOK_MAPS, ...BOOK_VAULT]);
 // Who owns the company, who may open it, its passwords and its status are never written to a backup file or changed by a restore.
 const BACKUP_NEVER = new Set(['id','name','ownerId','groupId','createdAt','teamMembers','teamMemberIds','memberPermissions','payrollOverrideHash',
-  'payrollOverridePassword','frozen','frozenAt','sharedDemo','demoVersion','__proto__','constructor','prototype']);
+  'payrollOverridePassword','tw','teamClash','frozen','frozenAt','sharedDemo','demoVersion','__proto__','constructor','prototype']);
 const isBackupSetting = k => !BACKUP_NEVER.has(k) && !BOOK_FIELDS.has(k) && k!=='zgc' && !/^zs?_/.test(k) && !/[.~*\/\[\]]/.test(k);
 function buildCompanyBackup(){
   const out = { _backupFormat: 'reckoning-books-v1', _backupVersion: 2, _exportedAt: new Date().toISOString(), companyName: currentCompany.name };
@@ -20282,15 +20559,18 @@ async function restoreCompanyBackup(raw){
     const have = new Set(archives.map(a => a.fy));
     write.archivedFYs = write.archivedFYs.filter(a => a && have.has(a.fy||a));
   }
+  RBZ.team.on = false; // a restore replaces the books; it must not be merged into them
+  write.tw = { ...RBZ.team.who(), r: Math.max(RBZ.team.cur ? RBZ.team.cur.r : 0, Number((currentCompany.tw||{}).r)||0) + 1000, at: new Date().toISOString(), d: RBZ.team.dev };
   markSyncSaving();
   try{
     for(const a of archives) await ref.collection('archives').doc(a.fy).set(a);
     await ref.update(write); // update(), not a merge: a merge would leave old entries behind inside the settings-style fields
     markSyncSaved();
   }catch(e){
-    console.error('Restore failed:', e); markSyncError();
+    console.error('Restore failed:', e); markSyncError(); RBZ.team.on = true;
     return { ok:false, error:'The backup could not be saved, so your current books have not been changed. Check your connection and try again.' };
   }
+  RBZ.team.end(); RBZ.team.on = true;
   // Reopen the books from exactly what was saved.
   const now = { ...currentCompany };
   for(const k of BOOK_FIELDS) now[k] = k in write ? write[k] : state[k];
@@ -20298,7 +20578,8 @@ async function restoreCompanyBackup(raw){
   currentCompany = now;
   const ix = companies.findIndex(c => c.id===cid); if(ix > -1) companies[ix] = now;
   attachmentsCache = {}; activeFY = null; U95REV++;
-  await loadState(JSON.parse(JSON.stringify(now)));
+  let fresh = null; try{ fresh = await readCompanyBooks(cid); }catch(e){ console.warn('Read after restore failed', e); }
+  await loadState(fresh || JSON.parse(JSON.stringify(now)));
   // Attachments are separate records, saved a few at a time.
   const files = (Array.isArray(data.attachments) ? data.attachments : []).filter(a => a && typeof a.id==='string' && a.id && !a.id.includes('/'));
   let failed = 0, next = 0;
@@ -20807,7 +21088,8 @@ function runAutoPostDueTemplates(){
       }
       if(voucherNeedsApproval(type, entries)) break; // the company's own maker-checker rule takes priority over auto-post
       const dueDate = t.nextDueDate;
-      const v = { id: uid('v'), date: dueDate, type, narration: t.narration || t.name, entries, ...extra, createdAt: now, fromRecurring: t.id, autoPosted: true };
+      // the id comes from the template and the date: when two people open the company together, it is still one entry
+      const v = { id: `v_${t.id}_${dueDate}`, date: dueDate, type, narration: t.narration || t.name, entries, ...extra, createdAt: now, fromRecurring: t.id, autoPosted: true };
       state.vouchers.push(v);
       logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
       const prevNextDue = t.nextDueDate, prevLastGen = t.lastGeneratedDate;
@@ -63909,7 +64191,7 @@ async function sha256Hex(str){
   return Array.from(new Uint8Array(d)).map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 function auditEntryHash(e){
-  return sha256Hex(canonicalJSON({ id:e.id, at:e.at, action:e.action, voucherId:e.voucherId, by:e.by, byName:e.byName, before:e.before, after:e.after, prev:e.prev, via:e.via||undefined }));
+  return sha256Hex(canonicalJSON({ id:e.id, at:e.at, action:e.action, voucherId:e.voucherId, by:e.by, byName:e.byName, before:e.before, after:e.after, prev:e.prev, also:e.also||undefined, via:e.via||undefined }));
 }
 let auditSealQueue = Promise.resolve();
 function sealAuditEntryAndSave(entry){
@@ -63920,6 +64202,11 @@ function sealAuditEntryAndSave(entry){
       if(idx >= 0){
         const older = log[idx + 1];
         entry.prev = older ? (older.hash || 'LEGACY') : 'GENESIS';
+        // Two people saving at the same moment each follow the same earlier entry. The next entry names every
+        // entry nothing follows yet, so none of them can be removed unnoticed.
+        const used = new Set([entry.prev]); log.forEach(e => { if(e !== entry){ used.add(e.prev); (e.also||[]).forEach(h => used.add(h)); } });
+        const also = log.slice(idx + 1).filter(e => e.hash && !used.has(e.hash)).map(e => e.hash).slice(0, 20);
+        if(also.length) entry.also = also; else delete entry.also;
         entry.hash = await auditEntryHash(entry);
       }
     }catch(e){ console.warn('audit seal failed', e); }
@@ -63931,6 +64218,7 @@ async function verifyAuditChain(){
   const log = (state.voucherAuditLog || []).slice().reverse(); // oldest first
   const issues = [];
   let sealed = 0, legacy = 0, head = null;
+  const known = new Set(log.map(e => e.hash).filter(Boolean)), first = log[0] || {};
   for(let i = 0; i < log.length; i++){
     const e = log[i];
     if(!e.hash){
@@ -63944,8 +64232,10 @@ async function verifyAuditChain(){
     if(calc !== e.hash) issues.push({ id:e.id, at:e.at, reason:'This entry\'s contents no longer match its seal — it was changed after it was recorded.' });
     if(i > 0){
       const p = log[i-1];
-      if(p.hash){ if(e.prev !== p.hash) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' }); }
-      else if(e.prev !== 'LEGACY') issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
+      const joined = known.has(e.prev) || e.prev === first.prev; // two people at once can follow the same earlier entry
+      if((e.also||[]).some(h => !known.has(h)) && log.length < 1000) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
+      else if(p.hash){ if(e.prev !== p.hash && !joined) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' }); }
+      else if(e.prev !== 'LEGACY' && !joined) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
     }
   }
   return { total: log.length, sealed, legacy, issues, head, checkedAt: new Date().toISOString(), companyId: currentCompany ? currentCompany.id : null };
@@ -72656,7 +72946,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h112 · 23 Dec 2026';
+const RB_BUILD = 'h113 · 23 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -101853,7 +102143,7 @@ async function vxSeriesSwitchOn(){
 function vxNumberSweep(){
   if(!vxSeriesOn()) return 0;
   const since = vxSeries().since || '';
-  const todo = state.vouchers.filter(v => VX_SERIES_DEFAULT[v.type] && !(vxMeta(v.id) && vxMeta(v.id).no) && (v.createdAt || '') >= since)
+  const todo = state.vouchers.filter(v => VX_SERIES_DEFAULT[v.type] && !(vxMeta(v.id) && vxMeta(v.id).no) && (v.createdAt || '') >= since && !teamJustIn(v.id))
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   todo.forEach(v => vxAssignNo(v));
   if(todo.length) vxSaveSoon();
@@ -105917,6 +106207,186 @@ const X110_TR = [
 })();
 // the labels of the phone cards sit in an attribute, so they are translated here
 rbTranslate = (o => function(root){ const r = o.apply(this, arguments); try{ if((rbLang==='ar' || rbLang==='ru') && root && root.querySelectorAll) root.querySelectorAll('td[data-l]').forEach(el => { const tr = rbTrOne(el.getAttribute('data-l')); if(tr) el.setAttribute('data-l', tr); }); }catch(e){} return r; })(rbTranslate);
+
+/* =====================================================================================================
+   Two or more people in one company (h113, Dec 2026)
+   Saving is made safe in RBZ.team (storage layer): every save of the open company is merged with what
+   others saved meanwhile. This part starts it when a company opens, shows other people's entries without
+   a refresh, and tells the user when two people changed the same record.
+   ===================================================================================================== */
+let teamFresh = new Map();   // entries that just came from someone else: id -> time
+let teamOpenEdit = null;     // the entry open in the form was changed by someone else: { id, theirs, by }
+let teamNews = null, teamNewsTimer = null, teamDrawTimer = null;
+function teamJustIn(id){ const t = teamFresh.get(id); return !!t && Date.now() - t < 60000; }
+function teamStart(saved){
+  const T = RBZ.team, rd = teamRead; teamRead = null;
+  T.end(); teamFresh = new Map(); teamOpenEdit = null; teamNews = null;
+  if(!currentCompany || !rd || rd.cid!==currentCompany.id || (saved && saved!==rd.data) || isSharedDemoId(rd.cid) || (typeof isDemoUser!=='undefined' && isDemoUser)) return;
+  // The company record in memory is from the list of companies, which may have been read a while ago.
+  Object.keys(rd.data).forEach(k => { if(!BOOK_FIELDS.has(k) && k!=='id' && !RBZ.team._.eq(currentCompany[k], rd.data[k])) currentCompany[k] = rd.data[k]; });
+  const hold = {};
+  BOOK_FIELDS.forEach(k => { hold[k] = state[k]; });
+  Object.keys(currentCompany).forEach(k => { if(!BOOK_FIELDS.has(k)) hold[k] = currentCompany[k]; });
+  T.begin('companies/' + rd.cid, rd.raw, hold);
+}
+loadState = (o => async function(saved){ const r = await o.apply(this, arguments); try{ teamStart(saved); }catch(e){ console.error('Team saving could not start', e); } return r; })(loadState);
+RBZ.team.who = () => ({ u: currentUser ? currentUser.id : '', n: currentUser ? String(currentUser.name || currentUser.username || '') : '' });
+// Where a field of the open company lives in memory. tell: the copy the user works on.
+RBZ.team.target = (B, f) => {
+  if(!currentCompany || B.path!=='companies/' + currentCompany.id){ RBZ.team.end(); return []; }
+  if(BOOK_FIELDS.has(f)) return [{ o:state, tell:true }, readOnlySnapshot ? { o:readOnlySnapshot } : null];
+  const c = companies.find(x => x.id===currentCompany.id);
+  return [{ o:currentCompany, tell:true }, c && c!==currentCompany ? { o:c } : null];
+};
+function teamName(by){ return by && by.u && currentUser && by.u===currentUser.id ? 'You (on another device)' : (by && by.n) || 'A teammate'; }
+const TEAM_WORDS = { vouchers:['entry','entries'], ledgers:['ledger','ledgers'], items:['item','items'], employees:['employee','employees'], quotations:['quotation','quotations'],
+  salesOrders:['sales order','sales orders'], purchaseOrders:['purchase order','purchase orders'], deliveryChallans:['delivery challan','delivery challans'],
+  pendingVouchers:['entry waiting for approval','entries waiting for approval'], fixedAssets:['asset','assets'], stockAdjustments:['stock adjustment','stock adjustments'] };
+RBZ.team.onRemote = (sum, by, notes) => {
+  if(!currentCompany) return;
+  rbDataVersion++; if(rbMemo) rbMemo.clear(); U95REV++;
+  const who = teamName(by), sv = sum.vouchers;
+  if(sv && sv.add) sv.add.forEach(v => teamFresh.set(v.id, Date.now()));
+  let any = false;
+  Object.keys(sum).forEach(f => { const r = sum[f]; if(r===true || r.add.length || r.edit.length || r.del.length) any = true; if(r===true || !TEAM_WORDS[f]) return;
+    [['add','added'],['edit','changed'],['del','deleted']].forEach(([k, w]) => { if(!r[k].length) return; teamNews = teamNews || {}; const key = who + '|' + w + '|' + f; teamNews[key] = (teamNews[key] || 0) + r[k].length; }); });
+  if(teamNews && !teamNewsTimer) teamNewsTimer = setTimeout(teamSayNews, 900);
+  if(sv && sv.edit && vform && vform.id){
+    const t = sv.edit.concat(sv.del).find(v => v && v.id===vform.id);
+    if(t){ const gone = sv.del.includes(t); if(!gone) teamOpenEdit = { id:t.id, theirs:JSON.parse(JSON.stringify(t)), by:who };
+      toast(gone ? `${who} just deleted the entry you have open.` : `${who} just changed the entry you have open. If you save, yours is used and theirs is kept so you can compare.`, { type:'error', duration:15000 }); }
+  }
+  teamNotes(notes, who);
+  teamNumbers();
+  if(any) teamRedraw();
+};
+function teamSayNews(){
+  teamNewsTimer = null; const n = teamNews; teamNews = null; if(!n || !currentCompany) return;
+  const by = {};
+  Object.keys(n).forEach(k => { const [who, w, f] = k.split('|'); (by[who] = by[who] || []).push(`${w} ${n[k]} ${TEAM_WORDS[f][n[k]===1 ? 0 : 1]}`); });
+  Object.keys(by).forEach(who => toast(`👥 ${who} ${by[who].slice(0, 3).join(', ')}${by[who].length > 3 ? ' and more' : ''}`, { duration:4200 }));
+}
+// Two people changed the same record.
+function teamNotes(notes, who){
+  const both = notes.filter(x => x.kind==='both' && x.theirs && typeof x.theirs==='object'), entry = x => x.f==='vouchers' ? 'entry' : ((TEAM_WORDS[x.f] || ['record'])[0]);
+  if(both.length) toast(`⚠️ You and ${who} both changed ${both.length===1 ? 'the same ' + entry(both[0]) : both.length + ' of the same records'}. Yours was saved and theirs is kept.`, { type:'error', duration:20000, action:{ label:'See both', run:teamClashOpen } });
+  const back = notes.filter(x => x.kind==='restored' && TEAM_WORDS[x.f]); if(back.length) toast(`${who} had just changed the ${entry(back[0])} you deleted, so it was kept. Delete it again if you still want to.`, { type:'error', duration:12000 });
+  const kept = notes.filter(x => x.kind==='kept' && TEAM_WORDS[x.f]); if(kept.length) toast(`${who} deleted the ${entry(kept[0])} you changed. Your version was kept.`, { type:'error', duration:12000 });
+}
+// Fixed numbering: two people saving together can both take the next number. The later entry is offered a new one.
+function teamNumbers(){
+  if(!vxSeriesOn() || isReadOnlyMode()) return;
+  const meta = vxStore().meta, by = new Map();
+  state.vouchers.forEach(v => { const no = meta[v.id] && meta[v.id].no; if(no){ if(!by.has(no)) by.set(no, []); by.get(no).push(v); } });
+  for(const [no, vs] of by){
+    if(vs.length < 2 || !vs.some(v => teamJustIn(v.id))) continue;
+    const last = vs.slice().sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '') || String(a.id).localeCompare(String(b.id))).pop();
+    if(teamJustIn(last.id)) continue; // the other person is asked
+    toast(`⚠️ Number ${no} was used by two people at the same moment.`, { type:'error', duration:20000, action:{ label:'Give mine the next number', run:async () => {
+      const m = vxMeta(last.id); if(!m || m.no!==no) return; m.no = ''; m.no = vxNextNo(last.type, last.date); await vxSave(); toast(`Your entry is now ${m.no}`, { type:'success' }); teamRedraw(); } } });
+    return;
+  }
+}
+// Redraw when it can't disturb anyone: not while typing, in a window, or in the entry and billing screens.
+function teamBusy(){
+  const a = document.activeElement;
+  return !!modal || !!document.querySelector('.modal-overlay') || view==='voucher' || view==='pos' || !!(a && a!==document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
+}
+function teamRedraw(){
+  clearTimeout(teamDrawTimer);
+  teamDrawTimer = setTimeout(function go(){
+    if(screen!=='app' || !currentCompany) return;
+    if(teamBusy()){ if(view!=='voucher' && view!=='pos') teamDrawTimer = setTimeout(go, 1500); return; }
+    render();
+  }, 250);
+}
+// A person who saves over an entry someone else changed while it was open in the form.
+saveVouchers = (o => async function(){
+  const t = teamOpenEdit;
+  if(t && !isReadOnlyMode()){
+    const v = state.vouchers.find(x => x.id===t.id);
+    if(v && !RBZ.team._.eq(v, t.theirs)){
+      teamOpenEdit = null;
+      const r = o.apply(this, arguments);
+      teamClashSave([{ id:uid('tc'), at:new Date().toISOString(), f:'vouchers', rid:t.id, theirs:t.theirs, theirsBy:t.by, by:RBZ.team.who().n }].concat(teamClashes()).slice(0, 40));
+      toast(`⚠️ Your version was saved. ${t.by}'s version of this entry is kept.`, { type:'error', duration:20000, action:{ label:'See both', run:teamClashOpen } });
+      return r;
+    }
+  }
+  return o.apply(this, arguments);
+})(saveVouchers);
+function teamClashes(){ return currentCompany && Array.isArray(currentCompany.teamClash) ? currentCompany.teamClash : []; }
+async function teamClashSave(list){ currentCompany.teamClash = JSON.parse(JSON.stringify(list)); return uaeSaveCompanyFields({ teamClash:currentCompany.teamClash }); }
+function teamLines(f, x){
+  if(!x) return '<p class="muted">Deleted</p>';
+  if(f==='vouchers') return `<p><b>${escapeHtml(x.type || '')}</b> · ${escapeHtml(formatDateDDMMYYYY(x.date))} · ₹${fmt(voucherAmount(x))}</p>${x.narration ? `<p class="muted">${escapeHtml(x.narration)}</p>` : ''}<ul>${(x.entries || []).map(e => `<li>${escapeHtml((ledgerOf(e.ledgerId) || {}).name || 'Unknown ledger')} — ${Number(e.dr) ? 'Dr ₹' + fmt(e.dr) : 'Cr ₹' + fmt(e.cr)}</li>`).join('')}</ul>`;
+  return `<ul>${Object.keys(x).filter(k => k!=='id' && x[k]!=='' && x[k]!=null && typeof x[k]!=='object').slice(0, 14).map(k => `<li>${escapeHtml(k.replace(/([A-Z])/g, ' $1').toLowerCase())}: ${escapeHtml(String(x[k]))}</li>`).join('')}</ul>`;
+}
+function teamCanUse(c){ return !isReadOnlyMode() && BOOK_LISTS.includes(c.f) && Array.isArray(state[c.f]) && !!c.rid; }
+function teamClashOpen(){
+  document.getElementById('teamClashBg')?.remove();
+  const list = teamClashes(), box = document.createElement('div');
+  box.id = 'teamClashBg'; box.className = 'modal-overlay'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-labelledby', 'teamClashTitle');
+  box.innerHTML = rbDisplayCurrency(`<div class="modal-card tm-card"><div class="panel-head"><h2 id="teamClashTitle">Changed by two people</h2><button type="button" class="btn small secondary" data-tm="close">Close</button></div>
+    <div class="panel-body"><p class="muted">When two people change the same record at the same time, the later save is used in the books and the other version is kept here.</p>
+    ${list.length ? list.map(c => { const cur = (Array.isArray(state[c.f]) ? state[c.f] : []).find(x => x && x.id===c.rid), w = (TEAM_WORDS[c.f] || ['record'])[0], who = c.theirsBy || 'A teammate';
+      return `<section class="tm-row" data-tm-id="${escapeAttr(c.id)}"><h3>${escapeHtml(w.charAt(0).toUpperCase() + w.slice(1))} <span class="muted">${escapeHtml(fmtTimestamp(c.at))}</span></h3>
+        <div class="tm-two"><div><h4>In the books now${c.by ? ' — ' + escapeHtml(c.by) : ''}</h4>${teamLines(c.f, cur)}</div><div><h4>Kept — ${escapeHtml(who)}</h4>${teamLines(c.f, c.theirs)}</div></div>
+        <div class="tm-acts"><button type="button" class="btn small" data-tm="keep">Keep the one in the books</button>${teamCanUse(c) ? `<button type="button" class="btn small secondary" data-tm="use">Use ${escapeHtml(who)}'s version</button>` : ''}</div></section>`; }).join('') : '<p>Nothing to compare. All changes are in the books.</p>'}</div></div>`);
+  document.body.appendChild(box);
+  const shut = () => { box.remove(); teamRedraw(); };
+  box.addEventListener('keydown', e => { if(e.key==='Escape'){ e.stopPropagation(); shut(); } });
+  box.addEventListener('click', async e => {
+    if(e.target===box) return shut();
+    const b = e.target.closest('[data-tm]'); if(!b) return;
+    if(b.dataset.tm==='close') return shut();
+    if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+    const id = b.closest('[data-tm-id]').dataset.tmId, c = teamClashes().find(x => x.id===id); if(!c) return teamClashOpen();
+    if(b.dataset.tm==='use' && !(await teamUse(c))) return;
+    await teamClashSave(teamClashes().filter(x => x.id!==id));
+    if(document.getElementById('teamClashBg')) teamClashOpen();
+  });
+  (box.querySelector('[data-tm="keep"]') || box.querySelector('[data-tm="close"]')).focus();
+}
+async function teamUse(c){
+  if(!teamCanUse(c)) return false;
+  const list = state[c.f], i = list.findIndex(x => x && x.id===c.rid), next = JSON.parse(JSON.stringify(c.theirs)), was = i > -1 ? list[i] : null;
+  if(c.f==='vouchers'){
+    const lock = currentCompany.lockDate, shut = [was, next].some(v => v && lock && v.date <= lock) ? `the books are locked up to ${formatDateDDMMYYYY(lock)}` : (was && vxFiledLock(was)) || '';
+    if(shut){ toast(`This entry can't be changed — ${shut}`, { type:'error' }); return false; }
+    const before = voucherAuditSnapshot(was);
+    if(i > -1) list[i] = next; else list.push(next);
+    logVoucherAudit(was ? 'update' : 'create', next.id, before, voucherAuditSnapshot(next));
+    await saveVouchers();
+  } else { if(i > -1) list[i] = next; else list.push(next); await uaeSaveField(c.f); }
+  toast('Their version is now in the books', { type:'success' });
+  return true;
+}
+render = (o => function(){
+  const r = o.apply(this, arguments);
+  try{
+    const n = view==='daybook' ? teamClashes().length : 0, old = document.getElementById('teamClashBar');
+    if(!n){ if(old) old.remove(); }
+    else if(!old){
+      const at = document.querySelector('#app .module-search'), host = at && (at.closest('.panel') || at.parentNode);
+      if(host){ const d = document.createElement('div'); d.id = 'teamClashBar'; d.className = 'tm-bar'; d.innerHTML = `<span>👥 ${n} record${n===1 ? ' was' : 's were'} changed by two people at the same time.</span><button type="button" class="btn small secondary">See both versions</button>`; d.querySelector('button').onclick = teamClashOpen; host.parentNode.insertBefore(d, host); }
+    }
+  }catch(e){}
+  return r;
+})(render);
+// Closing the tab while a save is still on its way would lose it.
+window.addEventListener('beforeunload', e => { if(syncPendingCount > 0 && currentCompany && syncStatus==='saving'){ e.preventDefault(); e.returnValue = ''; } });
+document.head.insertAdjacentHTML('beforeend', `<style>
+  .tm-card{width:min(720px,94vw);max-height:88vh;overflow:auto}
+  .tm-row{border-top:1px solid var(--border);padding:14px 0}
+  .tm-row h3{margin:0 0 8px;font-size:14px}
+  .tm-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .tm-two>div{background:var(--surface-strong);border-radius:10px;padding:10px 12px;font-size:13px;min-width:0;overflow-wrap:anywhere}
+  .tm-two h4{margin:0 0 6px;font-size:12.5px}.tm-two p{margin:0 0 4px}.tm-two ul{margin:4px 0 0;padding-left:18px}
+  .tm-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .tm-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 14px;border:1px solid var(--gold);border-radius:10px;background:var(--surface);font-size:13px}
+  @media(max-width:640px){.tm-two{grid-template-columns:1fr}}
+</style>`);
 
 </script>
 </body>

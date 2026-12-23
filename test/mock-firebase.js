@@ -59,11 +59,28 @@
     }
     return out;
   }
+  function doSet(r, v, o){ const p = r._p, id = r.id; window.__fsWrites.push({ op:'set', path:p+'/'+id, v:deep(v), merge:!!(o&&o.merge) }); coll(p)[id] = (o && o.merge) ? merge(coll(p)[id], v) : merge({}, v); fire(p); }
+  function doUpdate(r, args){ const p = r._p, id = r.id, v = upd(args); if(!coll(p)[id]) throw Object.assign(new Error('not-found'), { code:'not-found' }); window.__fsWrites.push({ op:'update', path:p+'/'+id, v:deep(v) }); coll(p)[id] = applyUpdate(coll(p)[id], args); fire(p); }
+  function doDelete(r){ delete coll(r._p)[r.id]; fire(r._p); }
+  // Like the real SDK: nothing is written if a document that was read has changed meanwhile -- it runs again.
+  async function transaction(fn){
+    for(let n = 0; n < 5; n++){
+      const seen = [], ops = [];
+      const res = await fn({ get: async r => { await lag(); const s = snapDoc(r._p, r.id); seen.push(s); return s; }, set: (r, v, o) => { ops.push(() => doSet(r, v, o)); }, update: (r, ...a) => { ops.push(() => doUpdate(r, a)); }, delete: r => { ops.push(() => doDelete(r)); } });
+      await lag();
+      if(window.__fsOffline) throw Object.assign(new Error('offline'), { code:'unavailable' });
+      if(seen.some(s => coll(s.ref._p)[s.id]!==s._d)) continue;
+      ops.forEach(o => o()); return res;
+    }
+    throw Object.assign(new Error('contention'), { code:'failed-precondition' });
+  }
+  // Another person's browser changes a document (tests of two people in one company).
+  window.__fsOther = (path, fn) => { const i = path.lastIndexOf('/'), p = path.slice(0, i), id = path.slice(i + 1); const d = deep(coll(p)[id]); coll(p)[id] = fn(d) || d; fire(p); };
   class DocumentReference {
     constructor(p, id){ this.id = id; this._p = p; this.path = p + '/' + id; }
     async get(){ await lag(); return snapDoc(this._p, this.id); }
-    async set(v, o){ const p = this._p, id = this.id; await lag(); window.__fsWrites.push({ op:'set', path:p+'/'+id, v:deep(v), merge:!!(o&&o.merge) }); coll(p)[id] = (o && o.merge) ? merge(coll(p)[id], v) : merge({}, v); fire(p); }
-    async update(...args){ const p = this._p, id = this.id, v = upd(args); await lag(); if(!coll(p)[id]) throw Object.assign(new Error('not-found'), { code:'not-found' }); window.__fsWrites.push({ op:'update', path:p+'/'+id, v:deep(v) }); coll(p)[id] = applyUpdate(coll(p)[id], args); fire(p); }
+    async set(v, o){ await lag(); doSet(this, v, o); }
+    async update(...args){ await lag(); doUpdate(this, args); }
     async delete(){ delete coll(this._p)[this.id]; fire(this._p); }
     collection(sub){ return new CollectionReference(this.path + '/' + sub); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b, p = this._p, id = this.id; setTimeout(() => cb(snapDoc(p, id)), window.__fsLag || 0); return sub(p, () => cb(snapDoc(p, id))); }
@@ -97,7 +114,7 @@
   const fs = {
     collection: p => collRef(p), doc: path => { const i = path.lastIndexOf('/'); return docRef(path.slice(0, i), path.slice(i + 1)); },
     batch: () => { const ops = []; return { set: (r, v, o) => ops.push(() => r.set(v, o)), update: (r, ...a) => ops.push(() => r.update(...a)), delete: r => ops.push(() => r.delete()), commit: async () => { for(const o of ops) await o(); } }; },
-    runTransaction: async fn => { const ops = []; const tx = { get: r => r.get(), set: (r, v, o) => ops.push(() => r.set(v, o)), update: (r, ...a) => ops.push(() => r.update(...a)), delete: r => ops.push(() => r.delete()) }; const res = await fn(tx); for(const o of ops) await o(); return res; },
+    runTransaction: transaction,
     enablePersistence: async () => {}, settings: () => {}, enableNetwork: async () => {}, disableNetwork: async () => {},
   };
   const authListeners = [];
