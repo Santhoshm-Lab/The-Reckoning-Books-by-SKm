@@ -80,7 +80,7 @@ const shot = (page, n) => page.screenshot({ path: `${OUT}/${n}.png` });
   await page.evaluate(() => goToTab('ledgers')); await wait(page);
   ok(!!await page.$('[data-rbimp-open]'), 'Ledgers has “Import from Tally / Excel”');
   await page.click('[data-rbimp-open]'); await wait(page);
-  ok(/Bring in your ledgers, customers, suppliers and opening balances in one step/.test(await page.textContent('.rbi-card')), 'import window opens with Tally and Excel steps');
+  ok(/Bring in your ledgers, customers, suppliers, opening balances and old vouchers/.test(await page.textContent('.rbi-card')), 'import window opens with Tally and Excel steps');
   await shot(page, 'after_1_import_pick');
   // template
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-rbimp="template"]')]);
