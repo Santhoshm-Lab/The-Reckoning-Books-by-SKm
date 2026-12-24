@@ -7,8 +7,10 @@ const phone = { viewport:{ width:412, height:860 }, secure:true };
 async function web(){
   const { browser, page, errors } = await open(FILE, phone); await page.waitForSelector('#landingNavBurger', { timeout:30000 }); let r = await at(page); ok(r.s==='landing' && r.front, 'a browser opens on the front page', r);
   const m = () => page.evaluate(() => { const c = getComputedStyle(document.getElementById('landingMobileMenu')); return [c.visibility, c.boxShadow]; });
-  r = await m(); ok(r[0]==='hidden' && r[1]==='none', 'the closed menu is hidden and casts no shadow', r); await page.click('#landingNavBurger'); await page.waitForTimeout(450); r = await m(); ok(r[0]==='visible' && r[1]!=='none', 'the menu opens', r);
-  await page.click('#landingMobileMenuClose'); await page.waitForTimeout(450); r = await m(); ok(r[0]==='hidden' && r[1]==='none', 'and closes again', r);
+  // the menu slides for 0.28 s; a busy machine draws that later, so wait for the end of it instead of a fixed time
+  const settled = v => page.waitForFunction(v => getComputedStyle(document.getElementById('landingMobileMenu')).visibility === v, v, { timeout:10000 }).catch(() => {});
+  r = await m(); ok(r[0]==='hidden' && r[1]==='none', 'the closed menu is hidden and casts no shadow', r); await page.click('#landingNavBurger'); await settled('visible'); r = await m(); ok(r[0]==='visible' && r[1]!=='none', 'the menu opens', r);
+  await page.click('#landingMobileMenuClose'); await settled('hidden'); r = await m(); ok(r[0]==='hidden' && r[1]==='none', 'and closes again', r);
   ok(!errors.filter(e => !/ERR_|Failed to load|favicon/.test(e)).length, 'no page errors (browser)', errors); await browser.close();
 }
 async function app(name, initScript){
