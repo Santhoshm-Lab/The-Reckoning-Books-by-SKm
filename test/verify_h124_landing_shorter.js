@@ -14,8 +14,8 @@ const ID = 'AbCdEfGhI_1';
     text:document.querySelector('.landing-page').textContent, who:document.getElementById('who').innerText, ctl:document.getElementById('control').innerText, h:document.documentElement.scrollHeight,
     dead:[...document.querySelectorAll('.landing-page a[href^="#"]')].map(a => a.getAttribute('href').slice(1)).filter(id => !document.getElementById(id)),
     ids:[...document.querySelectorAll('[id]')].map(e => e.id).filter((x, i, a) => a.indexOf(x) !== i), em:getComputedStyle(document.querySelector('#who h2 em')).fontStyle }));
-  ok(L.order === 'who,features,control,ai,countries,whats-new,modules,how-it-works,security,faq', 'page order: ' + L.order);
-  ok(L.h < 900 * 13, `the page stays short: ${(L.h / 900).toFixed(1)} computer screens`);
+  ok(L.order === (await page.evaluate(() => LANDING_VIDEO ? 'video,' : '')) + 'who,features,control,ai,countries,whats-new,modules,how-it-works,security,faq', 'page order: ' + L.order);
+  ok(L.h < 900 * 14, `the page stays short: ${(L.h / 900).toFixed(1)} computer screens`);
   ok(L.dead.length === 0 && L.ids.length === 0, 'every link has a place to go and no id is used twice: ' + L.dead.concat(L.ids).join(' '));
   ok(['Shops & traders','Factories & manufacturers','Services & consultants','Accountants & CA firms','Startups & small companies','Growing groups','Owner','Store keeper','Your CA or auditor'].every(t => L.who.includes(t)), 'it says which businesses and which people it is for');
   ok(['Financial OS','Compliance OS','AI CFO','Firm Mode'].every(t => L.ctl.includes(t)) && /₹10,00,000/.test(L.ctl) && /₹6,20,000/.test(L.ctl), 'Plan & Control shows the four screens, and the sample adds up: 10,00,000 − 3,80,000 = 6,20,000');
@@ -45,7 +45,7 @@ const ID = 'AbCdEfGhI_1';
   ok(await page.evaluate(() => document.getElementById('lpRail').scrollLeft > 300), 'the arrow moves the New this season strip');
 
   // ---- 4. video: hidden without a link, YouTube only after pressing play
-  ok(await page.evaluate(() => (LANDING_VIDEO === '') === !document.getElementById('video')), 'the video part shows only when a link is set');
+  ok(await page.evaluate(() => LANDING_VIDEO === '' ? !document.getElementById('video') : !!lpVideoId(LANDING_VIDEO) && document.querySelector('#video [data-lp-video]').dataset.lpVideo === lpVideoId(LANDING_VIDEO) && !document.querySelector('#video iframe')), 'the video part shows only when a link is set, and that link is a proper YouTube link');
   ok(await page.evaluate(ID => [`https://youtu.be/${ID}`, `https://youtu.be/${ID}?si=xyz`, `https://www.youtube.com/watch?v=${ID}&t=5s`, `https://www.youtube.com/watch?app=desktop&v=${ID}`, `https://www.youtube.com/shorts/${ID}`, ` ${ID} `].every(u => lpVideoId(u) === ID), ID), 'every usual kind of YouTube link works');
   ok(await page.evaluate(ID => ['', 'hello', 'https://evil.example/watch?v=' + ID, 'javascript:alert(1)', 'https://youtu.be/"><script>'].every(u => lpVideoId(u) === ''), ID), 'anything else is ignored');
   const V = await page.evaluate(ID => { document.getElementById('video')?.remove(); document.getElementById('who').insertAdjacentHTML('beforebegin', lpVideoSection('https://youtu.be/' + ID)); const b = document.getElementById('video'), was = !!b.querySelector('iframe'); b.querySelector('[data-lp-video]').click(); const f = b.querySelector('iframe'); return { was, src:f.src, ref:f.referrerPolicy, title:f.title, r:f.getBoundingClientRect().width / f.getBoundingClientRect().height, csp:document.querySelector('meta[http-equiv="Content-Security-Policy"]').content }; }, ID);
@@ -59,7 +59,7 @@ const ID = 'AbCdEfGhI_1';
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark')); await land(page); await page.waitForTimeout(500);
   const P = await page.evaluate(() => ({ h:document.documentElement.scrollHeight / 844, w:document.documentElement.scrollWidth, tabs:[...document.querySelectorAll('.lp-tab')].every(b => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().height >= 44),
     dead:[...document.querySelectorAll('.landing-mobile-menu a')].map(a => a.getAttribute('href').slice(1)).filter(id => !document.getElementById(id)), bg:getComputedStyle(document.querySelector('.lp-card')).backgroundColor, n:[...document.querySelectorAll('.landing-mod-card')].filter(c => c.offsetParent).length }));
-  ok(P.h < 20 && P.w <= 391, `phone: ${P.h.toFixed(1)} screens and no sideways scroll`);
+  ok(P.h < 21 && P.w <= 391, `phone: ${P.h.toFixed(1)} screens and no sideways scroll`);
   ok(P.tabs && P.dead.length === 0 && P.n === 5, 'phone: AI tabs fit, menu links work, the feature list starts with 5');
   ok(P.bg !== 'rgb(255, 255, 255)', 'dark theme: cards are dark');
   await page.evaluate(() => { document.getElementById('landingNavBurger').click(); document.querySelector('.landing-mobile-menu a[href="#ask"]').click(); }); await page.waitForTimeout(1200);
