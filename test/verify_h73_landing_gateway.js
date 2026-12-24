@@ -22,16 +22,16 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   ok(L.sect && L.tabs === 11, 'new “Your country’s rules, built in” section with 5 country tabs');
   ok(L.news === 12, '“New this season” section with 12 cards');
   ok(L.nav && /Countries’ Tax Rules/.test(L.stat), 'nav links to Countries; stats show 5 countries’ tax rules');
-  ok(!/Built for Indian compliance|Does it handle GST\?/.test(await page.content()) && /Which countries and taxes does it handle\?/.test(L.page) && /Can I look around before signing up\?/.test(L.page) && /GST \/ VAT worked out for your country/.test(L.page), 'FAQ and comparison no longer India-only');
+  ok(!/Built for Indian compliance|Does it handle GST\?/.test(await page.content()) && /Which countries and taxes does it handle\?/.test(L.page) && /Can I look around before signing up\?/.test(L.page) && /GST, VAT or sales tax worked out on every voucher/.test(L.page), 'FAQ and comparison no longer India-only');
   ok(/₹1,18,000/.test(L.page) && /IRN e-invoice ready/.test(L.page), 'India sample invoice: ₹1,00,000 + CGST 9% + SGST 9% = ₹1,18,000');
   await page.screenshot({ path: OUT + '/t_land_hero.png' });
   // switch to UAE from the hero
   await page.evaluate(() => document.querySelector('#lxSwitchHero [data-lx-country="ae"]').click()); await page.waitForTimeout(250);
-  const U = await page.evaluate(() => ({ trust:document.getElementById('lxTrust').textContent, panel:document.getElementById('lxPanelWrap').textContent, both:[...document.querySelectorAll('.lx-sw.is-on')].map(b => b.dataset.lxCountry).join(), lab:document.querySelector('label[for="roiRateInput"]').textContent, roi:document.getElementById('roiYearlyValueOut').textContent, ls:localStorage.getItem('rb_landing_country') }));
+  const U = await page.evaluate(() => ({ trust:document.getElementById('lxTrust').textContent, panel:document.getElementById('lxPanelWrap').textContent, both:[...document.querySelectorAll('.lx-sw.is-on')].map(b => b.dataset.lxCountry).join(), ctl:document.getElementById('control').textContent, ls:localStorage.getItem('rb_landing_country') }));
   ok(/VAT 5% & VAT 201/.test(U.trust) && /Corporate tax 9%/.test(U.trust), 'UAE picked: ticks switch to VAT 201 and corporate tax');
   ok(/AED 10,500\.00/.test(U.panel) && /PINT AE/.test(U.panel) && /WPS salary file/.test(U.panel), 'UAE panel: AED 10,000 + VAT 5% = AED 10,500.00, PINT AE, WPS');
   ok(U.both === 'ae,ae' && U.ls === 'ae', 'both switches agree and the choice is remembered');
-  ok(/AED/.test(U.lab) && /^AED /.test(U.roi) && !/₹/.test(U.roi), 'time-saved calculator counts in AED: ' + U.roi);
+  ok(/AED/.test(U.ctl) && /VAT return/.test(U.ctl) && !/₹|GST/.test(U.ctl), 'Plan & Control samples follow the country: AED and VAT');
   // keyboard: arrow right moves to Kenya
   await page.focus('#lxSwitchSection .lx-sw.is-on'); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(200);
   ok(await page.evaluate(() => landingCountry === 'ke' && /KSh 116,000\.00/.test(document.getElementById('lxPanelWrap').textContent)), 'arrow keys move between countries (Kenya: KSh 116,000.00 with VAT 16%)');

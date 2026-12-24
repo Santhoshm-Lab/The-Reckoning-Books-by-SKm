@@ -13,7 +13,7 @@ function seed(){
     users: { ad:{id:'ad',name:'Santhosh Kumar',username:'admin',email:'admin@reckoningbooks.local',role:'admin',plan:'lifetime'},
       a:{id:'a',name:'Meena Iyer',username:'meena',...sub('monthly', ymd(20))}, b:{id:'b',name:'Arun Prakash',username:'arun',...sub('monthly', ymd(3))},
       c:{id:'c',name:'Fathima Rahman',username:'fathima',...sub('yearly', ymd(200))}, d:{id:'d',name:'Kiran Rao',username:'kiran',...sub('monthly', ymd(-1))},
-      e:{id:'e',name:'Old Pro',username:'old',role:'user',plan:'free',subscription:{ source:'razorpay', status:'expired', plan:'monthly', expiredAt: day(-10) }},
+      e:{id:'e',name:'Old Pro',username:'old',role:'user',plan:'free',subscription:{ source:'razorpay', status:'expired', plan:'monthly', expiredAt: new Date(Date.now() - 10*86400000).toISOString() }}, // the app counts “last 30 days” from the real clock, not from TODAY
       f:{id:'f',name:'Gift Lifetime',username:'gift',role:'support',plan:'lifetime'},
       u1:{id:'u1',name:'Ravi Kumar',username:'ravi',role:'user',plan:'free'} },
     usernames:{ admin:{email:'admin@reckoningbooks.local'} },
