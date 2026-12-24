@@ -31,6 +31,7 @@ async function rbAdmin(file, native){
   if(native){ await page.evaluate(() => localStorage.setItem('__native14','1')); await page.reload({ waitUntil:'domcontentloaded' }); await page.waitForFunction(() => typeof screen!=='undefined' && screen!=='loading'); }
   await page.evaluate(() => { const a = firebase.auth(); a.signInWithEmailAndPassword = async (email) => { const u = { uid:'ad', email, refreshToken:'RT-secret-123', metadata:{ lastSignInTime: new Date().toUTCString() } }; a.currentUser = u; return { user:u }; }; });
   await page.fill('#authUsername','admin'); await page.fill('#authPassword','x'); await page.click('#authSubmitBtn'); await page.waitForTimeout(1200);
+  await page.waitForSelector('#rbaLock', { timeout:15000 }).catch(() => {}); // the MPIN offer can come a moment later on a busy computer
   await page.evaluate(() => { if(document.getElementById('rbaLock')) RBL_ACT.skip(); }); await page.waitForTimeout(1200);
   return h;
 }

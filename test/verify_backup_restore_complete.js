@@ -51,11 +51,11 @@ const seed = page => page.evaluate(async () => {
       delete __fsStore['companies/c1/archives']['2021-22']; delete __fsStore['companies/c1/attachments'].at1;
       await enter('c1');
       const res = await restoreCompanyBackup(cp(file)); o.ok = res.ok; o.att = res.attachments;
-      const same = d => [...lists, ...maps, 'docVaultSalt', 'docVaultIter', 'docVaultCheck', 'invoiceSettings', 'gstFiling', 'spendPolicy', 'archivedFYs', 'lockDate'].filter(k => k !== 'voucherAuditLog' && J(d[k]) !== J(want[k] === undefined ? file[k] : want[k]));
+      const same = d => [...lists, ...maps, 'docVaultSalt', 'docVaultIter', 'docVaultCheck', 'invoiceSettings', 'gstFiling', 'spendPolicy', 'archivedFYs', 'lockDate'].filter(k => k !== 'voucherAuditLog' && k !== 'vSeals' && J(d[k]) !== J(want[k] === undefined ? file[k] : want[k]));
       o.savedDiff = same(await raw('c1'));
       o.access = J([want.ownerId, want.teamMemberIds, want.teamMembers, want.memberPermissions, want.payrollOverrideHash]) === J((d => [d.ownerId, d.teamMemberIds, d.teamMembers, d.memberPermissions, d.payrollOverrideHash])(await raw('c1')));
       await enter('c1'); // reopen
-      const again = buildCompanyBackup(); o.reopenDiff = lists.concat(maps).filter(k => k !== 'voucherAuditLog' && J(again[k]) !== J(file[k]));
+      const again = buildCompanyBackup(); o.reopenDiff = lists.concat(maps).filter(k => k !== 'voucherAuditLog' && k !== 'vSeals' && J(again[k]) !== J(file[k]));
       o.arch = (await loadArchivedFY('2021-22') || {}).voucherCount; await loadAttachmentsForVoucher(src.vouchers[0].id); o.attBack = (attachmentsCache[src.vouchers[0].id] || []).map(a => a.dataUrl);
       o.log = state.voucherAuditLog.map(e => e.action); const vc = await verifyAuditChain(); o.chain = vc.issues.length; o.sealed = vc.sealed;
       const rowE = state.voucherAuditLog[0]; o.logText = auditTrailChange(rowE); reportAuditTrail();
@@ -93,11 +93,11 @@ const seed = page => page.evaluate(async () => {
         const other = src.country === 'India' ? 'Kenya' : 'India';
         await db.collection('companies').doc('n_' + id).set({ id:'n_' + id, name:'New', ownerId:'u1', groupId:null, country:other }); await enter('n_' + id);
         const res = await restoreCompanyBackup(file); await enter('n_' + id); view = 'reports'; render(); view = 'dashboard'; render();
-        const a = buildCompanyBackup(), skip = { voucherAuditLog:1, _exportedAt:1, companyName:1 };
+        const a = buildCompanyBackup(), skip = { voucherAuditLog:1, vSeals:1 /* made again: see seals */, _exportedAt:1, companyName:1 };
         const s = x => { const y = { ...x.companySettings }; delete y.financialHealthStreak; return y; };
-        return { ok:res.ok, diff:Object.keys(file).filter(k => !skip[k] && !['companySettings','archives','attachments'].includes(k) && J(a[k]) !== J(file[k])), set:J(s(a)) === J(s(file)), country:currentCompany.country, want:src.country || 'India', name:currentCompany.name, n:state.vouchers.length };
+        return { ok:res.ok, diff:Object.keys(file).filter(k => !skip[k] && !['companySettings','archives','attachments'].includes(k) && J(a[k]) !== J(file[k])), set:J(s(a)) === J(s(file)), country:currentCompany.country, want:src.country || 'India', name:currentCompany.name, n:state.vouchers.length, seals:state.vSeals.length === state.vouchers.length + 1 && (m => state.vouchers.every(v => m.get(v.id) === vsealOf(v)))(new Map(state.vSeals.map(x => [x.id, x.h]))) };
       }, id);
-      ok(r.ok && !r.diff.length && r.set && r.country === r.want && r.name === 'New' && r.n > 0, country + ': everything moves to another company: ' + JSON.stringify(r));
+      ok(r.ok && !r.diff.length && r.set && r.country === r.want && r.name === 'New' && r.n > 0 && r.seals, country + ': everything moves to another company: ' + JSON.stringify(r));
     }
     ok(!errors.length, 'countries: no page errors: ' + errors.slice(0, 2));
     await browser.close();

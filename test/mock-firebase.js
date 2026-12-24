@@ -19,7 +19,7 @@
     const out = { ...(a||{}) };
     for(const [k, v] of Object.entries(b||{})){
       if(v && typeof v==='object' && v._fv){ const r = applyFV(out[k], v); if(r===undefined) delete out[k]; else out[k] = r; }
-      else if(v && typeof v==='object' && !Array.isArray(v) && out[k] && typeof out[k]==='object' && !Array.isArray(out[k])) out[k] = merge(out[k], v);
+      else if(v && typeof v==='object' && !Array.isArray(v) && Object.getPrototypeOf(v)===Object.prototype) out[k] = merge(out[k] && typeof out[k]==='object' && !Array.isArray(out[k]) ? out[k] : {}, v);
       else out[k] = clone(v);
     }
     return out;

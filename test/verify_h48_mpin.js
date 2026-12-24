@@ -102,7 +102,7 @@ async function reopen(page){ await page.evaluate(()=>localStorage.setItem('__mu'
   ok(await page.evaluate(()=>screen==='login' && !currentUser) && /5 wrong MPIN attempts/.test(await page.textContent('#app')), '5 wrong MPINs: signed out — the password is needed');
   ok(await page.evaluate(()=>!localStorage.getItem('rb_admin_mpin') && Object.values(__fsStore.auditLog||{}).some(a=>a.action==='mpin_locked_out')), 'MPIN removed from the phone + Audit Log entry');
   await page.evaluate(()=>{ const a = firebase.auth(); a.signInWithEmailAndPassword = async (email)=>{ const u = { uid:'ad', email, async reauthenticateWithCredential(){} }; a.currentUser = u; return { user:u }; }; });
-  await page.fill('#authUsername','admin'); await page.fill('#authPassword','Admin#Pass1'); await page.click('#authSubmitBtn'); await wait(page, 1500);
+  await page.fill('#authUsername','admin'); await page.fill('#authPassword','Admin#Pass1'); await page.click('#authSubmitBtn'); await page.waitForSelector('#rbaLock', { timeout:15000 }).catch(() => {}); await wait(page, 300);
   ok(/Set up quick sign-in/.test(await txt(page, '#rbaLock')), 'after the password, a new MPIN can be chosen');
   await pin(page, '481516'); await pin(page, '481516');
   await page.evaluate(()=>rbaLockNow()); await wait(page, 300);
