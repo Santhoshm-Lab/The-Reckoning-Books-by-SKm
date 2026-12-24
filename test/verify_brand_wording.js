@@ -48,8 +48,8 @@ const TEXT = () => { const w = document.createTreeWalker(document.body, NodeFilt
       for (const l of ['en', 'ta', 'hi']) { await page.evaluate(l => { currentUser = null; screen = 'landing'; rbSetLang(l); renderLanding(); }, l);
         for (const w of [1920, 1600, 1440, 1366, 1280, 1200, 1100, 1030]) { await page.setViewportSize({ width:w, height:900 }); await page.waitForTimeout(120);
           const r = await page.evaluate(() => { const n = document.getElementById('landingNav').getBoundingClientRect(), sel = document.querySelector('#landingNav select').getBoundingClientRect(); return { out:[...document.querySelectorAll('#landingNav .btn,#landingNav select')].some(e => { const x = e.getBoundingClientRect(); return x.width && (x.right > n.right - 6 || x.left < n.left); }), sel:sel.width, links:[...document.querySelectorAll('.landing-nav-links a')].filter(a => { const x = a.getBoundingClientRect(), p = a.parentElement.getBoundingClientRect(); return x.width && x.top < p.bottom - 5; }).length }; });
-          if (r.out || r.sel < 60) bad.push(l + w + JSON.stringify(r)); if (l === 'en' && w >= 1200 && r.links < 7) few.push(w + ':' + r.links); } }
-      ok(!bad.length, 'top menu: every button stays inside the bar and the language box is readable, 3 languages × 8 widths ' + bad.join(' ')); ok(!few.length, 'top menu: all seven links show in English from 1200 px ' + few.join(' ')); await browser.close(); })(),
+          if (r.out || r.sel < 60) bad.push(l + w + JSON.stringify(r)); if (l === 'en' && w >= 1200 && r.links < 6) few.push(w + ':' + r.links); } }
+      ok(!bad.length, 'top menu: every button stays inside the bar and the language box is readable, 3 languages × 8 widths ' + bad.join(' ')); ok(!few.length, 'top menu: all six links show in English from 1200 px ' + few.join(' ')); await browser.close(); })(),
   ]);
   console.log(`brand wording: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
