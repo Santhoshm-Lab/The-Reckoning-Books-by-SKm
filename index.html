@@ -48749,9 +48749,12 @@ function parseImportFile(file){
   });
 }
 function importPad(n){ return String(n).padStart(2,'0'); }
+// The day of a date cell. The Excel reader gives midnight on this device's clock, less a few seconds in some time zones
+// (23:59:50 on the day before, in India), so a minute is added and the day is read on this clock, never in UTC (h129).
+function importDay(d){ return isNaN(d) ? '' : rbLocalYMD(new Date(d.getTime() + 60000)); }
 function parseImportDate(v){
   if(v==null || v==='') return '';
-  if(v instanceof Date && !isNaN(v)) return v.toISOString().slice(0,10);
+  if(v instanceof Date) return importDay(v);
   if(typeof v === 'number'){
     const epoch = new Date(Date.UTC(1899,11,30));
     const d = new Date(epoch.getTime() + v*24*60*60*1000);
@@ -48773,8 +48776,7 @@ function parseImportDate(v){
     const mon = months[m[2].slice(0,3).toLowerCase()];
     if(mon) return `${m[3]}-${importPad(mon)}-${importPad(m[1])}`;
   }
-  const d = new Date(s);
-  return isNaN(d) ? '' : d.toISOString().slice(0,10);
+  return importDay(new Date(s));
 }
 function parseImportAmount(v){
   if(v==null || v==='') return 0;
@@ -72418,7 +72420,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h128 · 25 Dec 2026';
+const RB_BUILD = 'h129 · 25 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -101024,7 +101026,7 @@ function vxCsvParse(text){
   return rows.filter(r => r.some(c => String(c).trim()!==''));
 }
 function vxImpLoadRows(rows, fileName){
-  rows = (rows || []).map(r => (r || []).map(c => c instanceof Date ? rbLocalYMD(c) : (c==null ? '' : c)));
+  rows = (rows || []).map(r => (r || []).map(c => c instanceof Date ? importDay(c) : (c==null ? '' : c)));
   let hi = 0, best = -1;
   rows.slice(0, 10).forEach((r, i) => { const n = r.filter(c => VX_IMP_FIELDS.some(f => f[2].test(String(c).trim().toLowerCase()))).length; if(n > best){ best = n; hi = i; } });
   const head = (rows[hi] || []).map(c => String(c).trim());
@@ -108641,8 +108643,7 @@ function arpCols(H){ const c = {}; ARP_COLS.forEach(([k, re]) => { const i = H.f
 // lines: { k:'bill'|'pay', date, no, desc, amt }, and the last balance on the statement
 // dates as statements write them: 01.12.2026, 1/12/26, 1 Dec 2026, Dec 1, 2026; the month comes first in the USA
 function arpDate(v){
-  if(v instanceof Date) return isNaN(v) ? '' : new Date(v.getTime() + 432e5).toISOString().slice(0, 10); /* noon, so that the time zone cannot move the day */
-  if(typeof v==='number') return parseImportDate(v);
+  if(v instanceof Date || typeof v==='number') return parseImportDate(v);
   const s = String(v==null ? '' : v).trim(), m = /^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})(?!\d)/.exec(s), out = (y, mo, d) => mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${y < 100 ? 2000 + y : y}-${importPad(mo)}-${importPad(d)}` : '';
   if(m){ let a = +m[1], b = +m[2]; if(b > 12 || (rbIsUs() && a <= 12)) [a, b] = [b, a]; return out(+m[3], b, a); }
   const w = /^(\d{1,2})[\s.-]*([A-Za-z]{3,9})[\s.,-]*(\d{4}|\d{2})\b/.exec(s), u = /^([A-Za-z]{3,9})[\s.]*(\d{1,2})[\s,]+(\d{4})\b/.exec(s), mon = x => 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(x.slice(0, 3).toLowerCase()) / 3 + 1;
