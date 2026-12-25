@@ -48762,22 +48762,17 @@ function parseImportDate(v){
   }
   const s = String(v).trim();
   if(!s) return '';
-  let m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
-  if(m) return `${m[1]}-${importPad(m[2])}-${importPad(m[3])}`;
-  m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})/);
-  if(m){
-    let day=+m[1], month=+m[2];
-    if(day<=12 && month>12){ const t=day; day=month; month=t; } // swap if it looks like MM-DD-YYYY
-    return `${m[3]}-${importPad(month)}-${importPad(day)}`;
-  }
-  m = s.match(/^(\d{1,2})[\s-]([A-Za-z]{3,9})[\s-](\d{4})/);
-  if(m){
-    const months = {jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
-    const mon = months[m[2].slice(0,3).toLowerCase()];
-    if(mon) return `${m[3]}-${importPad(mon)}-${importPad(m[1])}`;
-  }
-  return importDay(new Date(s));
+  // Typed dates (h130): 01/12/2026, 01.12.2026, 01-12-26, 1 Dec 2026, Dec 1, 2026, 2026-12-01. The day comes first, except in a
+  // US company, where the month does; a number above 12 can only be the day. Anything else made of numbers is not guessed.
+  const day = (y, mo, d) => { const o = `${String(y).length===2 ? '20' + y : y}-${importPad(mo)}-${importPad(d)}`, x = new Date(o + 'T00:00:00'); return !isNaN(x) && rbLocalYMD(x)===o ? o : ''; };
+  const mon = w => 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ').indexOf(w.slice(0,3).toLowerCase()) + 1;
+  let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?!\d)/); if(m) return day(m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})(?!\d)/); if(m) return importUsOrder(+m[1], +m[2]) ? day(m[3], +m[1], +m[2]) : day(m[3], +m[2], +m[1]);
+  m = s.match(/^(\d{1,2})[\s.\/-]*([A-Za-z]{3,9})[\s.,\/-]*(\d{4}|\d{2})(?!\d)/); if(m && mon(m[2])) return day(m[3], mon(m[2]), +m[1]);
+  m = s.match(/^([A-Za-z]{3,9})[\s.]*(\d{1,2})[\s,]+(\d{4})(?!\d)/); if(m && mon(m[1])) return day(m[3], mon(m[1]), +m[2]);
+  return /[A-Za-z]{3}/.test(s) ? importDay(new Date(s)) : '';
 }
+function importUsOrder(a, b){ return a <= 12 && (b > 12 || rbIsUs()); }
 function parseImportAmount(v){
   if(v==null || v==='') return 0;
   if(typeof v === 'number') return v;
@@ -72420,7 +72415,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h129 · 25 Dec 2026';
+const RB_BUILD = 'h130 · 25 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -101040,7 +101035,7 @@ function vxParseDate(x){
   if(typeof x==='number' && x > 20000 && x < 80000){ const d = new Date(Math.round((x - 25569) * 86400000)); return d.toISOString().slice(0, 10); }
   const s = String(x).trim();
   let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/); if(m) return vxOkDate(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
-  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/); if(m){ const y = m[3].length===2 ? '20' + m[3] : m[3]; return vxOkDate(`${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`); }
+  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/); if(m){ const y = m[3].length===2 ? '20' + m[3] : m[3], us = importUsOrder(+m[1], +m[2]); return vxOkDate(`${y}-${m[us ? 1 : 2].padStart(2, '0')}-${m[us ? 2 : 1].padStart(2, '0')}`); }
   m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s,]*(\d{2,4})$/);
   if(m){ const mi = VX_MONTHS.findIndex(n => n.slice(0, 3).toLowerCase()===m[2].slice(0, 3).toLowerCase()); if(mi > -1){ const y = m[3].length===2 ? '20' + m[3] : m[3]; return vxOkDate(`${y}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`); } }
   return 'bad';
@@ -108641,21 +108636,12 @@ const arpBanks = () => state.ledgers.filter(l => bucketOf(l)==='bank' || l.group
 const ARP_COLS = [['date', /\bdate\b/], ['balance', /balance/], ['debit', /\bdebits?\b|^dr\.?$|(invoice|bill(ed)?|charge)s? ?(amount|amt|value)|^(billed|charges|invoiced)$/], ['credit', /\bcredits?\b|^cr\.?$|^payments?|^paid|^receipts?$|(payment|paid|receipt|received) ?(amount|amt)|^received/], ['type', /\btype\b|dr ?\/ ?cr/], ['amount', /amount|\bamt\b|value|^total$/], ['ref', /^(?!.*\bdate\b).*(invoice|\binv\b|\bbill\b|voucher|\bvch\b|\bref|doc|number|\bno\b)/], ['desc', /descr|particular|narration|detail|remark|memo/]];
 function arpCols(H){ const c = {}; ARP_COLS.forEach(([k, re]) => { const i = H.findIndex((h, n) => !Object.values(c).includes(n) && re.test(String(h).toLowerCase().trim())); if(i > -1) c[k] = i; }); return c; }
 // lines: { k:'bill'|'pay', date, no, desc, amt }, and the last balance on the statement
-// dates as statements write them: 01.12.2026, 1/12/26, 1 Dec 2026, Dec 1, 2026; the month comes first in the USA
-function arpDate(v){
-  if(v instanceof Date || typeof v==='number') return parseImportDate(v);
-  const s = String(v==null ? '' : v).trim(), m = /^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})(?!\d)/.exec(s), out = (y, mo, d) => mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${y < 100 ? 2000 + y : y}-${importPad(mo)}-${importPad(d)}` : '';
-  if(m){ let a = +m[1], b = +m[2]; if(b > 12 || (rbIsUs() && a <= 12)) [a, b] = [b, a]; return out(+m[3], b, a); }
-  const w = /^(\d{1,2})[\s.-]*([A-Za-z]{3,9})[\s.,-]*(\d{4}|\d{2})\b/.exec(s), u = /^([A-Za-z]{3,9})[\s.]*(\d{1,2})[\s,]+(\d{4})\b/.exec(s), mon = x => 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(x.slice(0, 3).toLowerCase()) / 3 + 1;
-  if(w && Number.isInteger(mon(w[2]))) return out(+w[3], mon(w[2]), +w[1]); if(u && Number.isInteger(mon(u[1]))) return out(+u[3], mon(u[1]), +u[2]);
-  return /^\d{4}[-\/]/.test(s) ? parseImportDate(s) : '';
-}
 function arpReadStatement(headers, rows){
   const c = arpCols(headers); if(c.date==null || (c.debit==null && c.credit==null && c.amount==null)) throw new Error('The first row must have the headings: Date, Bill No, and Debit and Credit (or Amount)');
   const num = v => parseImportAmount(String(v==null ? '' : v).replace(/\s*(dr|cr)\.?\s*$/i, '').replace(/^[^\d(\-]+/, '').replace(/^([(\-]?)([\d.\s\u00a0\u202f]+),(\d\d)(\)?)$/, (m, a, b, c, d) => a + b.replace(/\D/g, '') + '.' + c + d)), g = (r, k) => c[k]==null ? '' : r[c[k]], out = []; let close = null;
   rows.forEach(r => {
     const no = String(g(r, 'ref') || '').trim(), desc = String(g(r, 'desc') || '').trim(), txt = no + ' ' + desc, b = g(r, 'balance'); if(String(b==null ? '' : b).trim()!=='' && /\d/.test(b)) close = r2(Math.abs(num(b)) * (num(b) < 0 ? -1 : 1));
-    if(/opening|closing|brought forward|carried forward|\b[bc]\/[fd]\b|^\s*(grand |sub ?)?total/i.test(txt)) return; const date = arpDate(g(r, 'date')); if(!date) return;
+    if(/opening|closing|brought forward|carried forward|\b[bc]\/[fd]\b|^\s*(grand |sub ?)?total/i.test(txt)) return; const date = parseImportDate(g(r, 'date')); if(!date) return;
     let k = 'bill', a = num(g(r, 'debit')), y = num(g(r, 'credit'));
     if(!a && !y && c.amount!=null){ a = num(g(r, 'amount')); const t = String(g(r, 'type') || '').toLowerCase() + ' ' + String(g(r, 'amount') || '').toLowerCase(); if(/pay|receipt|credit|\bcr\b/.test(t)) { y = Math.abs(a); a = 0; } }
     if(y){ k = 'pay'; a = y; } if(a < 0){ k = k==='bill' ? 'pay' : 'bill'; a = -a; } if(a > 0.004) out.push({ k, date, no, desc, amt:r2(a) });

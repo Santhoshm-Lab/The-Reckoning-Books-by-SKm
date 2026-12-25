@@ -8,7 +8,7 @@ const zone = async ([tz, lost]) => {
   const { browser, page, errors } = await open(FILE, { ctx:{ timezoneId:tz }, secure:true, ...(LIB ? { realJs:[[/xlsx/, LIB]] } : {}) });
   const r = await page.evaluate(lost => {
     const cell = (y, m, d, h, i) => new Date(new Date(y, m - 1, d, h || 0, i || 0).getTime() - lost * 1000), D = [cell(2026, 12, 1), cell(2026, 3, 31), cell(2027, 1, 1), cell(2024, 2, 29), cell(2026, 12, 1, 14, 30), cell(2026, 12, 1, 23, 30)], out = {};
-    out.day = D.map(parseImportDate).join(); out.arp = D.map(arpDate).join();
+    out.day = D.map(parseImportDate).join(); out.arp = D.map(d => arpReadStatement(['Date', 'Bill No', 'Debit'], [[d, '7', 5]]).L[0].date).join();
     out.text = ['Dec 1, 2026', '1 Dec 2026', '01/12/2026', '2026-12-01', 46357, 46357.6, '', 'n/a', new Date(NaN)].map(parseImportDate).join();
     out.recon = reconStmtLines({ headers:['Date', 'Narration', 'Debit', 'Credit'], rows:[[D[0], 'NEFT', 500, ''], [D[2], 'UPI', '', 900]] }).map(x => x.date).join();
     importState = { headers:['Date', 'Narration', 'Amount'], rows:[[D[0], 'Rent', 500]], dateCol:'Date', descCol:'Narration', amountCol:'Amount', typeCol:'', debitCol:'', creditCol:'', colMode:'single' };
