@@ -3595,6 +3595,13 @@
   .recon-stmt{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0 16px 14px;padding:10px 12px;border:1px dashed var(--border-strong);border-radius:10px;font-size:12.5px;}
   .recon-stmt-result{flex-basis:100%;display:flex;flex-direction:column;gap:6px;align-items:flex-start;}
   .recon-stmt-list{font-size:11.5px;display:flex;flex-direction:column;gap:2px;}
+  .recon-stmt-ask{border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:4px;} .recon-stmt-ask .btn{margin:5px 6px 0 0;}
+  .imp-sum{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:0 18px 12px;font-size:12px;}
+  .imp-num{margin:0 18px 12px;padding:9px 12px;border:1px solid var(--border);border-radius:8px;font-size:12px;display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center;} .imp-num.is-ask{border-color:var(--debit);} .imp-num select{width:auto;margin-left:6px;}
+  .imp-sec{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;padding:4px 18px 8px;} .imp-sec h3{margin:0;font-size:13px;}
+  .imp-lines{margin-bottom:12px;} .imp-lines select{width:100%;min-width:200px;max-width:320px;} .imp-lines tr.imp-todo td:first-child{box-shadow:inset 3px 0 0 var(--debit);}
+  @media (max-width:640px){ .imp-num label{flex-basis:100%;} .imp-num select{display:block;width:100%;margin:4px 0 0;} .imp-lines, .imp-lines tbody{display:block;} .imp-lines tr{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--border);} .imp-lines tr:first-child{display:none;} .imp-lines td{border-bottom:0 !important;} .imp-lines td:nth-child(3){grid-column:1/3;padding-top:0;} .imp-lines select{max-width:none;min-width:0;} }
+  .imp-det{margin:0 0 10px;} .imp-det summary{padding:8px 18px;cursor:pointer;font-size:12.5px;font-weight:600;}
   .einv-upload{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;margin:0 0 12px;border:1px dashed var(--border-strong);border-radius:10px;font-size:12px;}
   [data-record-receipt]{white-space:nowrap;}
   /* ===== Nov 2026 polish: module tour, chat panel on phones, file pickers ===== */
@@ -48660,12 +48667,15 @@ function guessImportColumn(headers, key){
     const idx = lower.findIndex(h=>h===syn);
     if(idx>-1) return headers[idx];
   }
+  // "dr" and "cr" only count as whole words ("description" has the letters c-r in it), and a "Dr/Cr" column holds the type, not an amount (h131)
   for(const syn of syns){
-    const idx = lower.findIndex(h=>h.includes(syn));
+    const idx = lower.findIndex(h=> syn.length<3 ? new RegExp('\\b' + syn + '\\b').test(h) && !importIsTypeHead(h) : h.includes(syn) && !(key!=='type' && importIsTypeHead(h)));
     if(idx>-1) return headers[idx];
   }
-  return '';
+  return key==='type' ? headers.find(h=>importIsTypeHead(h)) || '' : '';
 }
+function importIsTypeHead(h){ h = String(h==null ? '' : h).toLowerCase().trim(); return /^(type|(txn|tran|trans|transaction|entry) ?type|d ?\/ ?c|c ?\/ ?d|direction)$/.test(h) || (/\b(dr|debit|withdrawal)\b/.test(h) && /\b(cr|credit|deposit)\b/.test(h)); }
+function importRefCol(headers, not){ return headers.findIndex((h, i)=> !(not||[]).includes(i) && !/date|balance/i.test(h) && /\b(ref|reference|utr|rrn|chq|cheque|check|instrument)\b|\b(transaction|txn|tran) ?(id|no|number)\b|receipt no/i.test(h)); }
 function importFindHeaderRowIndex(rows){
   // Real-world exports (and this app's own template) often carry a title/preamble above the
   // real header row — e.g. an account number or statement period. Scan the first ~20 rows and
@@ -48696,6 +48706,12 @@ function importCleanRows(rows){
   return {headers, rows: rows.slice(headerIdx+1)};
 }
 function importParseCSVText(text){
+  // Files saved where the comma is the decimal sign have ; (or a tab) between the columns: use the sign that gives the best heading row (h131)
+  const rows = sep => importCsvRows(text, sep), score = R => Math.max(0, ...R.slice(0, 20).map(r => { const c = r.map(x => String(x).trim().toLowerCase()).filter(Boolean); return c.length < 2 ? 0 : Object.values(IMPORT_COLUMN_SYNONYMS).filter(S => c.some(x => S.some(y => x===y || (y.length > 2 && x.includes(y))))).length; }));
+  let best = rows(','), n = score(best); [';', '\t'].forEach(sep => { if(!text.includes(sep)) return; const R = rows(sep), k = score(R); if(k > n){ best = R; n = k; } });
+  return best;
+}
+function importCsvRows(text, sep){
   // Hand-rolled CSV parser (handles quoted fields, escaped quotes, CRLF/LF) so date-like
   // strings such as "01/06/2026" are kept as plain text — SheetJS's CSV reader auto-detects
   // such values as dates using a US (MM/DD/YYYY) assumption, which silently corrupts the
@@ -48712,7 +48728,7 @@ function importParseCSVText(text){
       } else field += c;
     } else if(c === '"'){
       inQuotes = true;
-    } else if(c === ','){
+    } else if(c === sep){
       row.push(field); field = '';
     } else if(c === '\n'){
       row.push(field); rows.push(row); row = []; field = '';
@@ -48738,9 +48754,7 @@ function parseImportFile(file){
           rows = importParseCSVText(String(e.target.result));
         } else {
           if(typeof XLSX === 'undefined'){ reject(new Error('Spreadsheet reader unavailable')); return; }
-          const wb = safeXlsxRead(new Uint8Array(e.target.result), {type:'array', cellDates:true});
-          const sheet = wb.Sheets[wb.SheetNames[0]];
-          rows = XLSX.utils.sheet_to_json(sheet, {header:1, raw:true, defval:''});
+          rows = importSheetRows(new Uint8Array(e.target.result));
         }
         resolve(importCleanRows(rows));
       }catch(err){ reject(err); }
@@ -48748,18 +48762,23 @@ function parseImportFile(file){
     if(isCsv) reader.readAsText(file); else reader.readAsArrayBuffer(file);
   });
 }
+// The rows of an Excel file's first sheet. Excel keeps a date as a day number, so the day is worked out from that number and handed on as
+// text (2026-03-31): no clock, time zone or time of day can move it to the day before or after (h131).
+function importSheetRows(data){
+  const wb = safeXlsxRead(data, {type:'array', cellNF:true}), ws = wb.Sheets[wb.SheetNames[0]], add = ((wb.Workbook||{}).WBProps||{}).date1904===true ? 1462 : 0;
+  Object.keys(ws).forEach(k=>{ const c = ws[k]; if(k[0]!=='!' && c && c.t==='n' && c.v>=1 && c.z && XLSX.SSF.is_date(c.z)) ws[k] = { t:'s', v:importSerialDay(c.v + add) }; });
+  return XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:''});
+}
+function importSerialDay(n){ const d = new Date((Math.floor(n + 1e-8) - 25569) * 86400000); return isNaN(d) ? '' : d.toISOString().slice(0,10); }
 function importPad(n){ return String(n).padStart(2,'0'); }
-// The day of a date cell. The Excel reader gives midnight on this device's clock, less a few seconds in some time zones
-// (23:59:50 on the day before, in India), so a minute is added and the day is read on this clock, never in UTC (h129).
-function importDay(d){ return isNaN(d) ? '' : rbLocalYMD(new Date(d.getTime() + 60000)); }
+// The day of a date the Excel reader made itself. In some browsers it is a few seconds early (23:59:50 on the day before, in India),
+// because the clock there was not on whole minutes in 1899. Exactly those seconds are given back, so 23:59:20 stays on its own day (h131).
+function importLostMs(){ const b = new Date(1899,11,30); return Math.round(Date.UTC(1899,11,30) - b.getTime() + b.getTimezoneOffset()*60000); }
+function importDay(d){ return isNaN(d) ? '' : rbLocalYMD(new Date(d.getTime() + importLostMs() + 5)); }
 function parseImportDate(v){
   if(v==null || v==='') return '';
   if(v instanceof Date) return importDay(v);
-  if(typeof v === 'number'){
-    const epoch = new Date(Date.UTC(1899,11,30));
-    const d = new Date(epoch.getTime() + v*24*60*60*1000);
-    return isNaN(d) ? '' : d.toISOString().slice(0,10);
-  }
+  if(typeof v === 'number') return importSerialDay(v);
   const s = String(v).trim();
   if(!s) return '';
   // Typed dates (h130): 01/12/2026, 01.12.2026, 01-12-26, 1 Dec 2026, Dec 1, 2026, 2026-12-01. The day comes first, except in a
@@ -48770,19 +48789,152 @@ function parseImportDate(v){
   m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})(?!\d)/); if(m) return importUsOrder(+m[1], +m[2]) ? day(m[3], +m[1], +m[2]) : day(m[3], +m[2], +m[1]);
   m = s.match(/^(\d{1,2})[\s.\/-]*([A-Za-z]{3,9})[\s.,\/-]*(\d{4}|\d{2})(?!\d)/); if(m && mon(m[2])) return day(m[3], mon(m[2]), +m[1]);
   m = s.match(/^([A-Za-z]{3,9})[\s.]*(\d{1,2})[\s,]+(\d{4})(?!\d)/); if(m && mon(m[1])) return day(m[3], mon(m[1]), +m[2]);
-  return /[A-Za-z]{3}/.test(s) ? importDay(new Date(s)) : '';
+  const t = /[A-Za-z]{3}/.test(s) ? new Date(s) : NaN; return isNaN(t) ? '' : rbLocalYMD(t);
 }
 function importUsOrder(a, b){ return a <= 12 && (b > 12 || rbIsUs()); }
-function parseImportAmount(v){
+/* Amounts written as text (h131). 1,234.56 and 1.234,56 and 1 234,56 are the same amount in different countries. Most amounts settle it
+   themselves; one like "1,234" does not, so the other amounts in the same file decide (importNumStyle), and after that the company's country. */
+function importNumText(v){ // "(1.234,50) Cr" → { s:'1.234,50', neg:true, dc:'cr' }
+  let s = String(v==null ? '' : v).trim().replace(/[\u2212\u2013]/g,'-'); const e = /(dr|cr)\.?\s*\)?$/i.exec(s), dc = e ? e[1].toLowerCase() : '';
+  s = s.replace(/\s*\b(dr|cr)\.?\s*$/i,'').replace(/\/-\s*$/,'').replace(/(\d)\s*(dr|cr)\.?$/i,'$1').trim();
+  const neg = /^\(.*\)$/.test(s) || /^[^\d]*-/.test(s) || /\d\s*-$/.test(s), lead = (/^[^\d]*/.exec(s)[0].match(/\p{L}/gu)||[]).length;
+  if(lead > 4) return { s:'', neg:false, dc };
+  s = s.replace(/^[^\d]*\p{L}\.?(?=[\s\d.,+(-])/u,'').replace(/^[^\d.,]+/,'').replace(/[^\d]+$/,'').replace(/[\s\u00a0\u202f\u2009'’]/g,'');
+  return { s:/^[\d.,]+$/.test(s) && /\d/.test(s) ? s : '', neg, dc };
+}
+function importNumOwn(s){ // the decimal sign the digits themselves show: '.' or ',', '?' when it could be either, '' when there is no sign
+  const c = s.split(',').length - 1, d = s.split('.').length - 1; if(!c && !d) return '';
+  if(c && d) return s.lastIndexOf(',') > s.lastIndexOf('.') ? ',' : '.';
+  if(c > 1) return '.'; if(d > 1) return ',';
+  const [a, z] = s.split(c ? ',' : '.'); return z.length===3 && a.length>=1 && a.length<=3 && a!=='0' ? '?' : c ? ',' : '.';
+}
+function importHomeDec(){ return /russia/i.test(String(rbCountry(currentCompany)||'')) ? ',' : '.'; }
+// what the amounts in these columns show. pick: the style chosen on the preview.
+function importNumStyle(rows, cols, pick){
+  const n = { ',':0, '.':0, '?':0 }; rows.forEach(r=> cols.forEach(i=>{ if(i>-1 && r && r[i]!=null && typeof r[i]!=='number'){ const k = importNumOwn(importNumText(r[i]).s); if(k) n[k]++; } }));
+  const own = n[','] + n['.'] > 0; return { dec: pick || (own ? (n[',']===n['.'] ? importHomeDec() : n[','] > n['.'] ? ',' : '.') : importHomeDec()), own, mixed: !pick && n[',']>0 && n['.']>0, picked: !!pick, n };
+}
+// is this amount not certain? (both styles in one file, or a lone "1.234" that would be read as one and a bit)
+function importNumAsk(v, st){
+  if(v==null || typeof v==='number' || !st || st.picked) return false; const s = importNumText(v).s, k = importNumOwn(s); if(!k) return false;
+  return st.mixed ? k==='?' || k!==st.dec : k==='?' && !st.own && s.includes(st.dec);
+}
+function parseImportAmount(v, st){
   if(v==null || v==='') return 0;
   if(typeof v === 'number') return v;
-  let s = String(v).trim().replace(/[₹$,\s]/g,'');
-  if(!s) return 0;
-  const negParen = /^\((.*)\)$/.exec(s);
-  if(negParen) s = '-'+negParen[1];
-  const n = parseFloat(s);
-  return isNaN(n) ? 0 : n;
+  const t = importNumText(v); if(!t.s) return 0;
+  const own = importNumOwn(t.s), dec = own===',' || own==='.' ? own : st ? st.dec : importHomeDec();
+  const n = parseFloat(dec===',' ? t.s.replace(/\./g,'').replace(',','.') : t.s.replace(/,/g,''));
+  return isNaN(n) ? 0 : t.neg ? -n : n;
 }
+/* ---------- what a bank statement says ---------- one reader for Smart Import, Reconcile and the AI statement tools (h131) */
+const IMPORT_IN = new Set('c cr credit credited credits deposit deposits deposited dep receipt receipts received receive in inward incoming кредит приход поступление зачисление دائن إيداع ايداع وارد जमा'.split(' '));
+const IMPORT_OUT = new Set('d dr debit debited debits withdrawal withdrawals withdrawl withdraw withdrawn wd wdl wdr w paid payment payments pay out outward outgoing purchase spent charge charges fee fees дебет расход списание مدين سحب صادر निकासी नामे'.split(' '));
+function importDirection(x){ // the whole words of a type label → 'in', 'out', or '' when it does not say
+  const t = ' ' + String(x==null ? '' : x).toLowerCase().replace(/[^\p{L}\p{M}\d]+/gu,' ').trim() + ' ';
+  if(/ (reversal|reversed|reverse|refund|refunded|return|returned) /.test(t)) return '';
+  const w = t.replace(/ (credit|debit) card /g,' ').replace(/ paid in /g,' in ').replace(/ payments? (received|in) /g,' in ').trim().split(' '), i = w.some(y=>IMPORT_IN.has(y)), o = w.some(y=>IMPORT_OUT.has(y));
+  return i===o ? '' : i ? 'in' : 'out';
+}
+// rows + column numbers → lines { date, desc, amount, side:'in'|'out', ref, balance, ask:['dir','amt'], raw }. ask: what the file does not make clear.
+function bankStmtRead(rows, c, st){
+  const at = (r, i)=> i>-1 ? r[i] : '', text = (r, i)=> String(at(r, i)==null ? '' : at(r, i)).trim(), num = (r, i)=> i>-1 ? parseImportAmount(r[i], st) : 0;
+  const has = (i, neg)=> i>-1 && rows.some(r=> neg ? num(r, i)<0 : num(r, i)>0), signed = has(c.amount, true), mixD = has(c.debit, true) && has(c.debit), mixC = has(c.credit, true) && has(c.credit), out = [];
+  rows.forEach(r=>{
+    const date = c.date>-1 ? parseImportDate(r[c.date]) : ''; if(!date) return;
+    const deb = num(r, c.debit), cred = num(r, c.credit), ask = []; let amount = 0, side = 'in', col = -1;
+    if(deb || cred){ col = deb ? c.debit : c.credit; side = deb ? 'out' : 'in'; amount = deb || cred; if((deb && cred) || (amount<0 && (deb ? mixD : mixC))) ask.push('dir'); }
+    else if(c.amount>-1){
+      col = c.amount; amount = num(r, col);
+      const said = c.type>-1 ? importDirection(r[c.type]) : '', dc = typeof r[col]==='string' ? { dr:'out', cr:'in' }[importNumText(r[col]).dc] || '' : '', d = said || dc;
+      if(amount<0){ side = 'out'; if(d==='in') ask.push('dir'); } else { side = d || 'in'; if((!d && c.type>-1 && !signed) || (said && dc && said!==dc)) ask.push('dir'); }
+    }
+    amount = r2(Math.abs(amount)); if(!(amount>0)) return; if(importNumAsk(r[col], st)) ask.push('amt');
+    out.push({ date, desc:text(r, c.desc), amount, side, ref:text(r, c.ref), balance: c.balance>-1 && text(r, c.balance)!=='' ? num(r, c.balance) : null, ask, raw:r[col] });
+  });
+  return out;
+}
+/* ---------- which entry does a statement line belong to? ---------- (h131) */
+const BANK_NOISE = new Set('cash deposit deposits withdrawal withdrawals clearing clg clr inward outward instrument phonepe gpay googlepay bharatpe merchant settlement mobile banking online internet branch self cdm atw dep wdl received receipt being amount invoice bill bills advance entry imported transaction neft rtgs imps mpesa'.split(' '));
+const BANK_BIZ = new Set('traders trader trading enterprises enterprise stores store services service company corporation corp industries agency agencies associates solutions technologies group sons brothers bros international global suppliers supplier supplies vendors vendor customer debtor creditor llp llc inc plc fze ooo shri shree sri new the mrs'.split(' '));
+function bankWords(t){ return [...new Set(String(t||'').toLowerCase().replace(/@[a-z]+/g,' ').split(/[^\p{L}\p{M}]+/u).filter(w=> w.length>=3 && !AI_STOP.has(w) && !BANK_NOISE.has(w)))]; }
+const bankSameWord = (a, b)=> a===b || (Math.min(a.length, b.length)>=4 && (a.startsWith(b) || b.startsWith(a)));
+function bankNameFit(W, N){ // 2 = the whole name is there, 1 = the part that tells it apart, 0 = no
+  if(!W.length || !N.length) return 0; const key = N.filter(w=>!BANK_BIZ.has(w)), K = key.length ? key : N, in_ = k=>W.some(w=>bankSameWord(w, k)), hit = K.filter(in_).length;
+  return !hit || hit*2 < K.length ? 0 : N.every(in_) ? 2 : 1;
+}
+// the bank's own number for a transaction (UTR, cheque, receipt number), from the reference column and the narration
+function bankIds(desc, ref, date){
+  const day = date ? date.slice(8) + date.slice(5,7) + date.slice(0,4) : '', norm = x=>x.toUpperCase().replace(/^0+(?=.)/,'');
+  const a = String(ref||'').split(/[^A-Za-z0-9]+/).filter(x=>x.length>=4 && /\d/.test(x)), b = String(desc||'').split(/[^A-Za-z0-9]+/).filter(x=>x.length>=5 && (x.match(/\d/g)||[]).length>=4 && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(x) && x!==day);
+  return { ref:a.map(norm).join(' '), all:[...new Set(a.concat(b).map(norm))] };
+}
+// is this the same bank transaction as one taken in earlier? 'same' | 'maybe' | 'diff'
+function bankSameLine(l, p){
+  const A = bankIds(l.desc, l.ref, l.date), B = bankIds(p.n, p.r, p.d), n = importNormalizeNarration(l.desc).slice(0, 60), m = importNormalizeNarration(p.n).slice(0, 60);
+  if(A.ref && B.ref) return A.ref===B.ref ? 'same' : 'diff';
+  if(A.all.length && B.all.length){ const k = A.all.filter(x=>B.all.includes(x)).length; return !k ? 'diff' : k===A.all.length || k===B.all.length ? 'same' : 'maybe'; }
+  if(n && n===m) return l.balance!=null && p.b!=null && Math.abs(l.balance - p.b)>0.005 ? 'maybe' : 'same';
+  if(!n || !m) return 'maybe'; const a = bankWords(n), b = bankWords(m); return !a.length || !b.length || a.filter(x=>b.some(y=>bankSameWord(x, y))).length*2 >= Math.min(a.length, b.length) ? 'maybe' : 'diff';
+}
+// kept on the tick, so that the same line is recognised next time (short: ticks are saved with the company)
+function bankLineMark(l, made, more){ const m = { ...(more||{}) }; if(!made) m.n = String(l.desc||'').slice(0, 60); if(l.ref) m.r = String(l.ref).slice(0, 40); if(l.balance!=null) m.b = l.balance; return m; }
+/* Every line gets one answer:
+   repeat: this bank transaction was taken in before      match: this entry in the books is that transaction
+   check:  a person has to say (who, how much, or in/out)  new:  not in the books
+   An entry is only matched without asking when the reference or the name agrees, or when nothing speaks against the only one it can be. */
+function bankPlan(ledgerId, lines, win){
+  const L = ledgerOf(ledgerId), isBank = !!L && bucketOf(L)==='bank', clears = new Map(); state.bankClears.forEach(c=>{ if(c.ledgerId===ledgerId) clears.set(c.voucherId, c); });
+  const gap = (a, b)=> Math.round(Math.abs(new Date(a+'T00:00:00') - new Date(b+'T00:00:00'))/86400000), key = (side, amt)=> side + Math.round(amt*100), open = new Map(), past = new Map(), put = (m, k, x)=> m.has(k) ? m.get(k).push(x) : m.set(k, [x]), all = [], groups = new Set();
+  const words = new Map(), nameWords = l=>{ if(!words.has(l.id)) words.set(l.id, bankWords(String(l.name).replace(/\((creditor|debtor)\)/i,''))); return words.get(l.id); };
+  state.vouchers.forEach(v=>{
+    const mine = (v.entries||[]).filter(e=>e.ledgerId===ledgerId && (e.dr || e.cr)); if(!mine.length) return;
+    const c = clears.get(v.id), made = !!(v.importedFrom || /^(autopilot|recon)$/.test(v.aiSource||'')), others = (v.entries||[]).filter(e=>e.ledgerId!==ledgerId).map(e=>ledgerOf(e.ledgerId)).filter(Boolean);
+    mine.forEach(e=>{
+      const side = e.dr ? 'in' : 'out', amt = Number(e.dr || e.cr)||0, b = { voucherId:v.id, date:v.date, type:v.type, narration:v.narration||'', dr:e.dr||0, cr:e.cr||0, others, who:others.map(o=>o.id).sort().join() }; all.push(b);
+      if(isBank && !c){ put(open, key(side, amt), b); return; } if(!c && !v.importedFrom) return;
+      const m = (c && c.line) || v.importLine, g = m && m.g; if(g){ if(groups.has(g)) return; groups.add(g); }
+      const n = m && m.n!=null ? m.n : made ? (v.aiSource && b.narration.includes(' — ') ? b.narration.split(' — ').slice(1).join(' — ') : b.narration) : '', a = m && m.a!=null ? m.a : amt;
+      put(past, key(side, a), { b, sure: !!m || made, d: c && c.autoMatched ? c.clearedDate : v.date, exact: !!m || made || !!(c && c.autoMatched), n, r:m ? m.r||'' : '', b2:m && m.b!=null ? m.b : null });
+    });
+  });
+  const parties = state.ledgers.filter(l=>aiIsCustomer(l) || aiIsSupplier(l)), refs = x=>(String(x).match(/\d{5,}/g)||[]), R = lines.map(()=>null), usedB = new Set(), usedP = new Set();
+  const info = lines.map(l=>{ const W = bankWords(l.desc); let top = null; const rf = refs(l.desc + ' ' + (l.ref||'')); let pin = null; return { W, refs:rf, pinned:()=> pin===null ? (pin = rf.length>0 && all.some(b=>rf.some(x=>b.narration.includes(x)))) : pin, ask:l.ask||[], top:()=> top || (top = W.length ? parties.reduce((t, p)=>{ const f = bankNameFit(W, nameWords(p)); return f > t.f ? { f, p } : t; }, { f:0, p:null }) : { f:0, p:null }) }; });
+  const sides = (l, i)=> info[i].ask.includes('dir') ? ['in', 'out'] : [l.side];
+  // how a line and an entry fit: ref; name 0–2; clash 2 = the line names another customer or supplier, 1 = a name that is not on the entry
+  const fit = (i, b)=>{
+    const I = info[i], ref = I.refs.find(x=>b.narration.includes(x)) || ''; if(!I.W.length) return { ref, name:0, clash:0 };
+    const nar = bankWords(b.narration).filter(w=>!BANK_BIZ.has(w)); let name = Math.max(0, ...b.others.map(o=>bankNameFit(I.W, nameWords(o)))); if(!name && nar.some(w=>I.W.some(x=>bankSameWord(x, w)))) name = 1;
+    const t = I.top(), other = t.f > name || (t.f && !name); return { ref, name:other ? 0 : name, clash: other ? 2 : name ? 0 : b.others.some(o=>aiIsCustomer(o) || aiIsSupplier(o)) && I.W.some(w=>!BANK_BIZ.has(w)) ? 1 : 0, named:other ? t.p : null };
+  };
+  const order = lines.map((l, i)=>i).sort((x, y)=> (lines[y].done?1:0) - (lines[x].done?1:0));
+  const priors = (i, test)=> sides(lines[i], i).flatMap(sd=> past.get(key(sd, lines[i].amount)) || []).filter(p=>!usedP.has(p) && test(p));
+  // 1. taken in before
+  order.forEach(i=>{ const l = lines[i], p = priors(i, p=> p.sure && gap(p.d, l.date) <= (bankIds(l.desc, l.ref, l.date).all.length ? win : 0) && bankSameLine(l, { n:p.n, r:p.r, d:p.d, b:p.b2 })==='same').sort((x, y)=>gap(x.d, l.date) - gap(y.d, l.date))[0]; if(p){ usedP.add(p); R[i] = { k:'repeat', b:p.b, why:'This bank line was already taken in' }; } });
+  // 2. entries that could be it
+  const cands = i=>{ const l = lines[i]; let C = sides(l, i).flatMap(sd=> open.get(key(sd, l.amount)) || []).filter(b=>!usedB.has(b) && gap(b.date, l.date)<=win); const I = info[i];
+    if(C.length && I.pinned()) C = C.filter(b=>I.refs.some(x=>b.narration.includes(x))); // a cheque / UTR number written on an entry pins the line to that entry
+    return C.map(b=>({ b, g:gap(b.date, l.date), f:fit(i, b) })); };
+  // an entry someone ticked, or an older import that kept no details: it may be this very line
+  const maybe = i=>{ const l = lines[i]; return priors(i, p=> gap(p.d, l.date) <= (p.exact ? 0 : win)).map(p=>({ p, f:fit(i, p.b), same:p.sure ? bankSameLine(l, { n:p.n, r:p.r, d:p.d, b:p.b2 }) : 'maybe' })).filter(x=> x.same!=='diff' && !(x.f.clash===2) && (x.p.sure || x.f.ref || x.f.name || !x.f.clash)); };
+  const say = (l, x)=> x.f.ref ? `Reference ${x.f.ref} and amount match` : x.f.name ? (x.g ? `Same name and amount, ${x.g} day(s) apart` : 'Same name, date and amount') : x.g ? `Same amount, ${x.g} day(s) apart` : 'Same date and amount';
+  const conf = x=> x.f.ref ? 100 : x.f.name ? [98, 94][x.g] || 88 : [90, 85][x.g] || 80, take = (i, x)=>{ usedB.add(x.b); R[i] = { k:'match', b:x.b, why:say(lines[i], x), conf:conf(x) }; };
+  const round = pick=>{ const Q = []; lines.forEach((l, i)=>{ if(R[i] || info[i].ask.length) return; const C = cands(i).filter(pick); if(new Set(C.map(x=>x.b.who)).size===1 || C.some(x=>x.f.ref)) C.forEach(x=>Q.push({ i, x })); }); Q.sort((p, q)=> conf(q.x) - conf(p.x) || p.x.g - q.x.g); Q.forEach(({ i, x })=>{ if(!R[i] && !usedB.has(x.b) && !maybe(i).some(m=> x.f.ref ? m.f.ref : x.f.name ? m.f.name : true)) take(i, x); }); };
+  round(x=>x.f.ref); round(x=>x.f.name===2); round(x=>x.f.name);
+  const Q = []; lines.forEach((l, i)=>{ if(R[i] || info[i].ask.length) return; const C = cands(i); if(C.length && new Set(C.map(x=>x.b.who)).size===1 && C.every(x=>!x.f.clash)) C.forEach(x=>Q.push({ i, x })); });
+  Q.sort((p, q)=>p.x.g - q.x.g).forEach(({ i, x })=>{ if(!R[i] && !usedB.has(x.b) && !maybe(i).length) take(i, x); });
+  // 3. the rest: new, or a person decides
+  lines.forEach((l, i)=>{
+    if(R[i]) return; const C = cands(i).sort((x, y)=> y.f.name - x.f.name || x.f.clash - y.f.clash || x.g - y.g).slice(0, 6), M = maybe(i).slice(0, 3), ask = info[i].ask; let why = '', pick = '';
+    if(ask.includes('dir')) why = 'The file does not say clearly if this money came in or went out'; else if(ask.includes('amt')) why = `“${l.raw}” can be read in two ways`;
+    else if(M.length) why = `May be in your books already: ${M[0].p.b.type} of ${aiDateLabel(M[0].p.b.date)}, ticked before`;
+    else if(C.length && C.every(x=>x.f.clash===2)){ why = `The same amount is entered for ${bankWho(C[0].b)}, but this line names ${C[0].f.named.name}`; pick = 'new'; }
+    else if(C.length) why = C.length>1 ? `${C.length} entries have this amount` : `The same amount is entered for ${bankWho(C[0].b)}, but this line names someone else`;
+    R[i] = why ? { k:'check', why, pick, cands:C, past:M, dir:ask.includes('dir') } : { k:'new' };
+  });
+  return R;
+}
+function bankWho(b){ return (b.others||[]).map(o=>o.name).slice(0, 2).join(', ') || b.type; }
 function importNormalizeNarration(s){ return (s||'').trim().replace(/\s+/g,' ').toLowerCase(); }
 // A saved, user-authored Bank Rule (state.bankRules), checked BEFORE the fuzzy importGuessLedgerMatch()
 // fallback below. Unlike that heuristic -- which only matches against an existing ledger's own NAME --
@@ -48948,35 +49100,13 @@ function importGuessLedgerMatch(desc){
   return '';
 }
 function importRowsToTransactions(){
-  const headers = importState.headers;
-  const idx = h => headers.indexOf(h);
-  const dIdx = idx(importState.dateCol), descIdx = idx(importState.descCol);
-  const debIdx = idx(importState.debitCol), credIdx = idx(importState.creditCol);
-  const amtIdx = idx(importState.amountCol), typeIdx = idx(importState.typeCol);
-  const txns = [];
-  importState.rows.forEach(r=>{
-    const date = dIdx>-1 ? parseImportDate(r[dIdx]) : '';
-    const desc = descIdx>-1 ? String(r[descIdx]==null?'':r[descIdx]).trim() : '';
-    let amount = 0, drcr = '';
-    if(importState.colMode==='split'){
-      const deb = debIdx>-1 ? parseImportAmount(r[debIdx]) : 0;
-      const cred = credIdx>-1 ? parseImportAmount(r[credIdx]) : 0;
-      if(deb>0){ amount=deb; drcr='dr'; }
-      else if(cred>0){ amount=cred; drcr='cr'; }
-    } else {
-      const raw = amtIdx>-1 ? parseImportAmount(r[amtIdx]) : 0;
-      if(importState.typeCol && typeIdx>-1){
-        const t = String(r[typeIdx]==null?'':r[typeIdx]).trim().toLowerCase();
-        drcr = /^(d|dr|debit|withdrawal|w)/.test(t) ? 'dr' : /^(c|cr|credit|deposit)/.test(t) ? 'cr' : (raw<0?'dr':'cr');
-        amount = Math.abs(raw);
-      } else {
-        drcr = raw<0 ? 'dr' : 'cr';
-        amount = Math.abs(raw);
-      }
-    }
-    if(!date || !amount) return;
-    txns.push({date, desc, amount, drcr});
-  });
+  const headers = importState.headers, split = importState.colMode==='split', idx = h => h ? headers.indexOf(h) : -1;
+  const c = { date:idx(importState.dateCol), desc:idx(importState.descCol), debit:split ? idx(importState.debitCol) : -1, credit:split ? idx(importState.creditCol) : -1, amount:split ? -1 : idx(importState.amountCol), type:split ? -1 : idx(importState.typeCol), balance:headers.findIndex(h=>/balance/i.test(h)) };
+  c.ref = importRefCol(headers, Object.values(c)); const cols = [c.debit, c.credit, c.amount, c.balance], st = importNumStyle(importState.rows, cols, importState.numStyle);
+  const txns = bankStmtRead(importState.rows, c, st).map(t=>({ ...t, drcr: t.side==='out' ? 'dr' : 'cr' })), seen = new Set();
+  // shown on the preview: how amounts written as text were read, the least obvious ones first
+  importState.num = { ...st, ex: txns.filter(t=>typeof t.raw==='string' && /[.,]/.test(t.raw)).sort((a, b)=> (b.ask.includes('amt')?1:0) - (a.ask.includes('amt')?1:0) || String(b.raw).length - String(a.raw).length).filter(t=>{ const k = t.raw.replace(/\d/g,'0'); return !seen.has(k) && seen.add(k); }).slice(0, 3).map(t=>({ raw:t.raw.trim(), amount:t.amount })) };
+  importState.dirUnknown = c.type>-1 && txns.length>0 && txns.every(t=>t.ask.includes('dir'));
   return txns;
 }
 function importBuildGroups(txns){
@@ -49023,7 +49153,33 @@ function downloadImportTemplate(withSample){
   XLSX.writeFile(wb, withSample ? 'Import_Sample_Template.xlsx' : 'Import_Empty_Template.xlsx');
   toast(withSample ? 'Sample template downloaded' : 'Empty template downloaded');
 }
-async function commitImport(){
+/* ---------- the preview's answer for each line (h131) ---------- */
+function importPlan(){ const id = importState.primaryLedgerId; importState.plan = id && id!=='__new__' && ledgerOf(id) ? bankPlan(id, importState.transactions, 3) : importState.transactions.map(t=> (t.ask||[]).length ? { k:'check', why:t.ask.includes('dir') ? 'The file does not say clearly if this money came in or went out' : `“${t.raw}” can be read in two ways`, pick:'', cands:[], past:[], dir:t.ask.includes('dir') } : { k:'new' }); return importState.plan; }
+function importAct(i){ const p = importState.plan[i], c = (importState.pick||{})[i]; return c || (p.k==='new' ? 'new' : p.k==='repeat' ? 'skip' : p.k==='match' ? 'clear:' + p.b.voucherId : p.pick || ''); }
+function importTodo(){ return importState.plan.map((p, i)=>i).filter(i=>!importAct(i)); }
+function importPreviewHtml(){
+  if(!importState.plan) importPlan(); const P = importState.plan, T = importState.transactions, n = importState.num || {}, acts = P.map((p, i)=>importAct(i)), of = k=>P.map((p, i)=>i).filter(i=>P[i].k===k), todo = importTodo().length;
+  const entry = b=>`${b.type} ${aiDateLabel(b.date)} · ${bankWho(b)}`, opt = (v, t, c)=>`<option value="${escapeAttr(v)}" ${c===v?'selected':''}>${escapeHtml(t)}</option>`;
+  const row = i=>{ const p = P[i], t = T[i], L = p.k==='check' ? p.cands.map(x=>x.b) : p.k==='match' ? [p.b] : [];
+    return `<tr class="${acts[i]?'':'imp-todo'}"><td>${escapeHtml(aiDateLabel(t.date))}<div class="muted" style="font-size:11px;">${escapeHtml(t.desc.slice(0,70)||'(No description)')}</div></td><td class="num">${p.dir && !/^new:|^clear:/.test(acts[i]) ? '' : (acts[i]==='new:out' || (acts[i]!=='new:in' && t.side==='out')) ? '−' : '+'}₹${fmt(t.amount)}</td><td><div class="muted" style="font-size:11px;margin-bottom:3px;">${escapeHtml(p.why||'')}</div><select data-imp-pick="${i}" aria-label="What to do with this line">${acts[i]?'':opt('', 'Choose…', '')}${p.dir ? opt('new:in', 'Money in — add as a Receipt', acts[i]) + opt('new:out', 'Money out — add as a Payment', acts[i]) : opt('new', 'Add as a new voucher', acts[i])}${L.map(b=>opt('clear:' + b.voucherId, 'It is this entry: ' + entry(b), acts[i])).join('')}${opt('skip', 'Leave it out', acts[i])}</select></td></tr>`; };
+  const table = L=>`<table class="imp-lines"><tr><th>Bank line</th><th class="num">Amount</th><th>What to do</th></tr>${L.slice(0, 300).map(row).join('')}</table>${L.length>300 ? `<p class="muted" style="font-size:11.5px;padding:0 18px;">and ${L.length-300} more</p>` : ''}`;
+  const chk = of('check'), rep = of('repeat'), mat = of('match'), sum = d=>T.reduce((a, t, i)=>{ const s = acts[i]==='new:in' ? 'in' : acts[i]==='new:out' ? 'out' : t.side; return a + (s===d ? t.amount : 0); }, 0);
+  return `<div class="imp-sum"><span class="pill">✚ ${acts.filter(a=>a.startsWith('new')).length} new</span>${mat.length?`<span class="pill pos">🔗 ${mat.length} already entered — will be ticked Cleared</span>`:''}${rep.length?`<span class="pill">⏭ ${rep.length} imported before — left out</span>`:''}${chk.length?`<span class="pill ${todo?'neg':'pos'}">${todo?`⚠ ${todo} to check`:'✓ all checked'}</span>`:''}<span class="muted">Money in ₹${fmt(sum('in'))} · Money out ₹${fmt(sum('out'))}</span></div>
+    ${(n.ex||[]).length ? `<div class="imp-num ${n.mixed || T.some(t=>(t.ask||[]).includes('amt')) ? 'is-ask' : ''}"><div>${n.mixed ? '⚠ This file writes amounts in two styles. ' : 'How the amounts were read: '}${n.ex.map(x=>`<b>${escapeHtml(x.raw)}</b> = ₹${fmt(x.amount)}`).join(' · ')}</div><label>Number style in this file <select id="importNumStyle">${[['', 'Found by itself'], ['.', '1,234.56 — dot before the decimals'], [',', '1.234,56 — comma before the decimals']].map(([v, t])=>opt(v, t, importState.numStyle||'')).join('')}</select></label></div>` : ''}
+    ${chk.length ? `<div class="imp-sec"><h3>⚠ Please check these ${chk.length===1?'line':chk.length + ' lines'}</h3>${todo>1 ? `<div><button type="button" class="btn small secondary" data-imp-all="new">Add all as new</button> <button type="button" class="btn small secondary" data-imp-all="skip">Leave all out</button></div>` : ''}</div>${table(chk)}` : ''}
+    ${mat.length ? `<details class="imp-det"><summary>🔗 Already in your books (${mat.length}) — these entries will be ticked Cleared</summary>${table(mat)}</details>` : ''}
+    ${rep.length ? `<details class="imp-det"><summary>⏭ Imported before (${rep.length}) — left out, so nothing is entered twice</summary>${table(rep)}</details>` : ''}`;
+}
+function importRead(){ // rows → lines → groups → answers, again after a change of the number style
+  const keep = new Map((importState.groups||[]).map(g=>[g.key, g])); importState.transactions = importRowsToTransactions(); importState.groups = importBuildGroups(importState.transactions).map(g=> keep.has(g.key) ? { ...g, ledgerId:keep.get(g.key).ledgerId, matchedRuleId:keep.get(g.key).matchedRuleId, matchedRuleName:keep.get(g.key).matchedRuleName } : g); importState.pick = {}; importPlan();
+}
+let importSaving = false;
+async function commitImport(){ // one press = one import, also on a slow connection
+  if(importSaving || !importState) return; importSaving = true; try{ await importCommit(); } finally{ importSaving = false; }
+}
+async function importCommit(){
+  const plan = importPlan(), todo = importTodo(); // worked out again, in case the books changed while the preview was open
+  if(todo.length){ toast(`Choose what to do with the ${todo.length} line${todo.length===1?'':'s'} marked “Choose…”`); render(); document.querySelector('[data-imp-pick="' + todo[0] + '"]')?.scrollIntoView({ block:'center' }); return; }
   let primaryId = importState.primaryLedgerId;
   if(primaryId === '__new__'){
     const nm = (importState.newPrimaryLedgerName||'').trim();
@@ -49040,7 +49196,9 @@ async function commitImport(){
     if(!sus){ sus = {id:uid('l'), name:'Suspense Account (Import)', group:'ca', opening:0}; state.ledgers.push(sus); }
     return sus.id;
   };
+  const needs = new Set(importState.transactions.filter((t, i)=>importAct(i).startsWith('new')).map(t=>importNormalizeNarration(t.desc) || '(blank)'));
   for(const g of importState.groups){
+    if(!needs.has(g.key)) continue; // nothing new is posted under this narration
     let lid = g.ledgerId;
     if(!lid || lid === '__suspense__') lid = ensureSuspense();
     groupLedgerMap[g.key] = lid;
@@ -49051,84 +49209,50 @@ async function commitImport(){
       if(rule) rule.hitCount = (rule.hitCount||0) + g.count;
     }
   }
-  if(importState.groups.some(g=>g.matchedRuleId)) await saveBankRules();
+  if(importState.groups.some(g=>g.matchedRuleId && needs.has(g.key))) await saveBankRules();
 
-  // Reconciliation auto-match: when this statement is for a BANK ledger, a row on it usually isn't
-  // brand new to the books -- it's very often confirming a Payment/Receipt the user already entered
-  // by hand days earlier, just now cleared by the bank. Importing that row as a second voucher would
-  // silently double-post it. So for a bank ledger, look for an already-posted, not-yet-cleared
-  // voucher on this ledger with the same date (±3 days, since the bank's clearing date commonly lags
-  // the voucher date) and the same amount on the matching side, and if one is found, skip creating a
-  // duplicate and just tick it "Cleared" on the Reconcile screen instead -- exactly what a person
-  // reconciling by hand would do by ticking the checkbox themselves. Anything left unmatched is
-  // still created as a new voucher exactly as before, and -- since the statement itself confirms it
-  // -- is marked Cleared too, so a bank-statement import leaves the Reconcile screen already caught
-  // up instead of requiring every row to be ticked again by hand. Cash ledgers have no "cleared"
-  // concept (see isBankClear/toggleBankClear, both keyed for Reconcile's bank-ledger screen only),
-  // so this whole step is skipped for anything but a bank ledger and behaves exactly as it always has.
-  const primaryLedgerObj = ledgerOf(primaryId);
-  const isBankLedger = !!primaryLedgerObj && bucketOf(primaryLedgerObj)==='bank';
-  const claimedVoucherIds = new Set();
-  const MATCH_WINDOW_DAYS = 3;
-  const daysBetween = (a,b)=> Math.abs(new Date(a+'T00:00:00') - new Date(b+'T00:00:00')) / 86400000;
-  const findExistingMatch = (t)=>{
-    if(!isBankLedger) return null;
-    return state.vouchers.find(v=>{
-      if(claimedVoucherIds.has(v.id)) return false;
-      if(!v.date || daysBetween(v.date, t.date) > MATCH_WINDOW_DAYS) return false;
-      if(isBankClear(primaryId, v.id)) return false; // already reconciled -- don't re-match it
-      const entry = (v.entries||[]).find(e=>e.ledgerId===primaryId);
-      if(!entry) return false;
-      const side = (Number(entry.dr)||0)>0 ? 'dr' : 'cr';
-      // t.drcr==='dr' means the bank ledger is CREDITED below (money out, a Payment) -- so the
-      // matching existing voucher is the one whose bank-ledger entry is also on the credit side.
-      const expectedSide = t.drcr==='dr' ? 'cr' : 'dr';
-      if(side !== expectedSide) return false;
-      const amt = side==='dr' ? Number(entry.dr)||0 : Number(entry.cr)||0;
-      return Math.abs(amt - t.amount) < 0.005;
-    }) || null;
-  };
-
+  // What happens to each line was worked out for the preview (bankPlan) and shown there: a new voucher, a tick on an entry already in the
+  // books (a person reconciling by hand would do the same), or left out because the line was taken in before. Lines that were not certain
+  // carry the answer chosen on the preview. A new voucher is marked Cleared too, because the statement itself confirms it.
+  // Cash ledgers have no "cleared" concept, so nothing is matched or ticked there.
+  const isBankLedger = !!ledgerOf(primaryId) && bucketOf(ledgerOf(primaryId))==='bank';
   const now = new Date().toISOString();
-  let created = 0, matched = 0;
-  importState.transactions.forEach(t=>{
-    const key = importNormalizeNarration(t.desc) || '(blank)';
-    const counterId = groupLedgerMap[key];
-    if(!counterId) return;
-    const existing = findExistingMatch(t);
-    if(existing){
-      claimedVoucherIds.add(existing.id);
-      const gap = existing.date ? Math.round(daysBetween(existing.date, t.date)) : null;
-      const confidence = gap===0 ? 100 : gap===1 ? 92 : 80;
-      const reason = gap===0
-        ? `Same date and amount (₹${fmt(t.amount)}) as an existing voucher you already entered`
-        : `Same amount (₹${fmt(t.amount)}) as an existing voucher entered ${gap} day${gap===1?'':'s'} earlier, on ${existing.date}`;
-      toggleBankClear(primaryId, existing.id, t.date, {autoMatched:true, matchConfidence:confidence, matchReason:reason});
+  let created = 0, matched = 0, left = 0;
+  importState.transactions.forEach((t, i)=>{
+    const p = plan[i], act = importAct(i);
+    if(act==='skip'){ left++; return; }
+    if(act.startsWith('clear:')){
+      const id = act.slice(6), auto = p.k==='match' && p.b.voucherId===id;
+      if(!isBankLedger || isBankClear(primaryId, id) || !state.vouchers.some(v=>v.id===id)){ left++; return; }
+      toggleBankClear(primaryId, id, t.date, {autoMatched:true, matchConfidence:auto ? p.conf : 100, matchReason:auto ? p.why : 'You chose this entry for the bank line', line:bankLineMark(t)});
       logAutomation('🔗', `Matched an imported bank row (₹${fmt(t.amount)}, ${t.date}) to an existing voucher and marked it Cleared on Reconcile`, async ()=>{
-        toggleBankClear(primaryId, existing.id, t.date);
+        if(isBankClear(primaryId, id)) toggleBankClear(primaryId, id, t.date);
         await saveBankClears();
       });
       matched++;
       return;
     }
-    const entries = t.drcr==='dr'
+    const counterId = groupLedgerMap[importNormalizeNarration(t.desc) || '(blank)'], side = act==='new:in' ? 'in' : act==='new:out' ? 'out' : t.side;
+    if(!counterId){ left++; return; }
+    const entries = side==='out'
       ? [{ledgerId:counterId, dr:t.amount, cr:0}, {ledgerId:primaryId, dr:0, cr:t.amount}]
       : [{ledgerId:primaryId, dr:t.amount, cr:0}, {ledgerId:counterId, dr:0, cr:t.amount}];
-    const newVoucherId = uid('v');
+    const newVoucherId = uid('v'), type = side==='out' ? 'Payment' : 'Receipt', line = bankLineMark(t, true);
     state.vouchers.push({
       id: newVoucherId,
-      type: t.drcr==='dr' ? 'Payment' : 'Receipt',
+      type,
       date: t.date,
       narration: t.desc || '(Imported transaction)',
       entries,
       createdAt: now,
       importedFrom: importState.fileName || 'spreadsheet import',
+      ...(!isBankLedger && Object.keys(line).length ? { importLine:line } : {}),
     });
     if(isBankLedger){
-      toggleBankClear(primaryId, newVoucherId, t.date, {autoMatched:true, matchConfidence:100, matchReason:'Created directly from the imported bank statement row'});
-      logAutomation('📥', `Created a new ${t.drcr==='dr'?'Payment':'Receipt'} voucher (₹${fmt(t.amount)}, ${t.date}) from an imported bank row and marked it Cleared`, async ()=>{
+      toggleBankClear(primaryId, newVoucherId, t.date, {autoMatched:true, matchConfidence:100, matchReason:'Created directly from the imported bank statement row', line});
+      logAutomation('📥', `Created a new ${type} voucher (₹${fmt(t.amount)}, ${t.date}) from an imported bank row and marked it Cleared`, async ()=>{
         state.vouchers = state.vouchers.filter(v=>v.id!==newVoucherId);
-        toggleBankClear(primaryId, newVoucherId, t.date);
+        if(isBankClear(primaryId, newVoucherId)) toggleBankClear(primaryId, newVoucherId, t.date);
         await saveVouchers();
         await saveBankClears();
       });
@@ -49140,7 +49264,7 @@ async function commitImport(){
   await saveVouchers();
   if(isBankLedger) await saveBankClears();
   const matchNote = matched ? ` — ${matched} already in your books were matched to the statement and marked Cleared instead of duplicated` : '';
-  toast(`Imported ${created} voucher${created===1?'':'s'}${matchNote}`);
+  toast(`Imported ${created} voucher${created===1?'':'s'}${matchNote}${left ? ` — ${left} left out` : ''}`);
   modal = null;
   importState = null;
   view = isBankLedger ? 'reconcile' : 'daybook';
@@ -49159,12 +49283,15 @@ function importModal(){
           <div class="panel-head"><h2>Preview Import</h2><div style="display:flex;gap:8px;align-items:center;"><button class="btn secondary small" id="manageBankRulesBtn" type="button">🏦 Bank Rules ${state.bankRules.length?`<span class="pill" style="margin-left:4px;">${state.bankRules.length}</span>`:''}</button><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div></div>
           <div class="panel-body" style="max-height:75vh;overflow-y:auto;padding:0;">
             <div style="padding:14px 18px 0;">
-              <p class="muted" style="font-size:12px;margin:0 0 10px;">${importState.transactions.length} transaction(s) will be imported as vouchers against <strong style="color:var(--ink);">${escapeHtml(primaryLedger)}</strong>. Review the ledger assigned to each narration below — Bank Rule matches are pre-filled first, then a fuzzy name guess for the rest; unmatched rows default to a Suspense Account you can reclassify later.</p>
-              ${isBankImport ? `<p class="muted" style="font-size:12px;margin:0 0 10px;">🔗 This is a bank ledger, so each row will first be checked against vouchers you've already entered (same date ±3 days, same amount) — a match gets ticked "Cleared" on the Reconcile screen instead of being imported again as a duplicate.</p>` : ''}
+              <p class="muted" style="font-size:12px;margin:0 0 10px;">${importState.transactions.length} transaction(s) found for <strong style="color:var(--ink);">${escapeHtml(primaryLedger)}</strong>. Review the ledger assigned to each narration below — Bank Rule matches are pre-filled first, then a fuzzy name guess for the rest; unmatched rows default to a Suspense Account you can reclassify later.</p>
+              ${isBankImport ? `<p class="muted" style="font-size:12px;margin:0 0 10px;">🔗 Each row was checked against entries already in your books — by reference, name, amount and date (±3 days). A sure match is ticked "Cleared" on the Reconcile screen instead of being imported again; anything not certain is left for you to decide.</p>` : ''}
             </div>
+            ${importPreviewHtml()}
+            ${(L=>L.size ? `<div class="imp-sec"><h3>Which ledger do the new vouchers go to?</h3></div>
             <table>
-              <tr><th>Narration</th><th class="num">Count</th><th class="num">Debit (Dr.)</th><th class="num">Credit (Cr.)</th><th>Ledger</th></tr>
-              ${importState.groups.map((g,i)=>`
+              <tr><th>Narration</th><th class="num">Count</th>            </div>
+<th class="num">Debit (Dr.)</th><th class="num">Credit (Cr.)</th><th>Ledger</th></tr>
+              ${importState.groups.map((g,i)=> !L.has(g.key) ? '' : `
                 <tr>
                   <td>${escapeHtml(g.label)}</td>
                   <td class="num">${g.count}</td>
@@ -49179,10 +49306,10 @@ function importModal(){
                   </td>
                 </tr>
               `).join('')}
-            </table>
+            </table>` : '')(new Set(importState.transactions.filter((t,i)=>!/^(skip|clear)/.test(importAct(i))).map(t=>importNormalizeNarration(t.desc) || '(blank)')))}
             <div style="padding:14px 18px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--border);">
               <button class="btn secondary" id="importBackBtn" type="button">← Back</button>
-              <button class="btn" id="importCommitBtn" type="button">Import ${importState.transactions.length} Voucher${importState.transactions.length===1?'':'s'}</button>
+              <button class="btn" id="importCommitBtn" type="button">${(n=>{ const m = importState.plan.filter((p, i)=>importAct(i).startsWith('clear:')).length; return n || importTodo().length ? `Import ${n} Voucher${n===1?'':'s'}` : m ? `Tick ${m} as Cleared` : 'Done — nothing new'; })(importState.plan.filter((p, i)=>importAct(i).startsWith('new')).length)}</button>
             </div>
           </div>
         </div>
@@ -49345,6 +49472,7 @@ function migrateRowsToLedgerDrafts(){
   const amtIdx = headers.indexOf(migrateState.amountCol);
   const typeIdx = headers.indexOf(migrateState.typeCol);
   const existingNames = new Set(state.ledgers.map(l=>l.name.toLowerCase().trim()));
+  const st = importNumStyle(migrateState.rows, [drIdx, crIdx, amtIdx]);
   const seen = new Set();
   const out = [];
   for(const row of migrateState.rows){
@@ -49353,10 +49481,10 @@ function migrateRowsToLedgerDrafts(){
     if(/^(grand\s*)?total\b/i.test(name)) continue; // the one "row" a trial balance reliably has that isn't a ledger
     let dr = 0, cr = 0;
     if(migrateState.colMode==='split'){
-      dr = Math.abs(parseImportAmount(drIdx>-1 ? row[drIdx] : 0));
-      cr = Math.abs(parseImportAmount(crIdx>-1 ? row[crIdx] : 0));
+      dr = Math.abs(parseImportAmount(drIdx>-1 ? row[drIdx] : 0, st));
+      cr = Math.abs(parseImportAmount(crIdx>-1 ? row[crIdx] : 0, st));
     } else {
-      const amt = parseImportAmount(amtIdx>-1 ? row[amtIdx] : 0);
+      const amt = parseImportAmount(amtIdx>-1 ? row[amtIdx] : 0, st);
       const typeRaw = String(typeIdx>-1 ? (row[typeIdx]||'') : '').toLowerCase();
       if(typeRaw.includes('cr') || amt<0) cr = Math.abs(amt); else dr = Math.abs(amt);
     }
@@ -64143,54 +64271,30 @@ async function abOnCompanyOpen(){
    them (Smart Import can create them from the same file). */
 let reconStmtResult = null;
 function reconStmtDetectCols(headers){
-  const find = re => headers.findIndex(h=>re.test(String(h).toLowerCase()));
-  return { date: find(/date/), desc: find(/narration|description|particular|remark|details/), debit: find(/withdraw|debit|dr\b|paid out/), credit: find(/deposit|credit|cr\b|paid in/), amount: find(/^amount|txn amount|transaction amount/), balance: find(/balance/), ref: find(/ref|chq|cheque|utr/) };
+  const find = re => headers.findIndex(h=>re.test(String(h).toLowerCase()) && !importIsTypeHead(h)); // a "Dr/Cr" column says in or out; it is not an amount
+  return { date: find(/date/), desc: find(/narration|description|particular|remark|details/), debit: find(/withdraw|debit|dr\b|paid out/), credit: find(/deposit|credit|cr\b|paid in/), amount: find(/^(amount|amt)\b|(txn|tran|transaction) ?(amount|amt)/), balance: find(/balance/), type: headers.findIndex(h=>importIsTypeHead(h)), ref: importRefCol(headers, []) };
 }
 function reconStmtLines(parsed){
   const c = reconStmtDetectCols(parsed.headers), out = [];
   if(c.date<0 || (c.debit<0 && c.credit<0 && c.amount<0)) throw new Error('Could not find the date and amount columns in that file');
-  parsed.rows.forEach(r=>{
-    const date = parseImportDate(r[c.date]); if(!date) return;
-    let amount = 0, side = '';
-    const deb = c.debit>-1 ? parseImportAmount(r[c.debit]) : 0, cred = c.credit>-1 ? parseImportAmount(r[c.credit]) : 0;
-    if(deb>0){ amount = deb; side = 'out'; } else if(cred>0){ amount = cred; side = 'in'; }
-    else if(c.amount>-1){ const a = parseImportAmount(r[c.amount]); amount = Math.abs(a); side = a<0 ? 'out' : 'in'; }
-    if(!(amount>0)) return;
-    out.push({ date, amount:r2(amount), side, desc: String((c.desc>-1?r[c.desc]:'')||'').trim(), ref: String((c.ref>-1?r[c.ref]:'')||'').trim(), balance: c.balance>-1 ? parseImportAmount(r[c.balance]) : null });
-  });
-  return out;
+  return bankStmtRead(parsed.rows, c, importNumStyle(parsed.rows, [c.debit, c.credit, c.amount, c.balance]));
 }
+// matched: ticked now · repeat: ticked by an earlier upload or import · check: a person has to look · unmatched: not in the books
 function reconStmtMatch(ledgerId, lines){
-  const all = bankReconcileEntries(ledgerId, null), book = all.filter(r=>!r.cleared);
-  const used = new Set(), res = { matched:[], unmatched:[] };
-  const days = (a,b)=> Math.abs(new Date(a+'T00:00:00') - new Date(b+'T00:00:00'))/86400000;
-  const refs = s => (String(s).match(/\d{5,}/g)||[]);
-  lines.forEach(l=>{
-    let cands = book.filter(b=>!used.has(b.voucherId) && Math.abs((l.side==='in'?b.dr:b.cr) - l.amount)<0.005 && days(b.date,l.date)<=5);
-    // A cheque / UTR number on the statement that is written on a voucher pins the line to that voucher only
-    // (so cheque 000713 is never matched to cheque 000712 of the same amount, even once 000713 is ticked).
-    const lineRefs = refs(l.desc+' '+l.ref);
-    if(lineRefs.length && all.some(b=>lineRefs.some(x=>(b.narration||'').includes(x)))) cands = cands.filter(b=>lineRefs.some(x=>(b.narration||'').includes(x)));
-    let best = null, score = -1e9, why = '';
-    cands.forEach(b=>{
-      const shared = refs(l.desc+' '+l.ref).filter(x=>(b.narration||'').includes(x));
-      const sc = (shared.length?100:0) - days(b.date,l.date);
-      if(sc>score){ score = sc; best = b; why = shared.length ? `Reference ${shared[0]} and amount match` : (days(b.date,l.date)===0 ? 'Same date and amount' : `Same amount, ${Math.round(days(b.date,l.date))} day(s) apart`); }
-    });
-    if(best){ used.add(best.voucherId); res.matched.push({ l, b:best, why, conf: score>=100 ? 100 : score>=0 ? 95 : Math.max(80, 95+Math.round(score*3)) }); }
-    else res.unmatched.push(l);
-  });
+  const res = { matched:[], unmatched:[], repeat:[], check:[] };
+  bankPlan(ledgerId, lines, 5).forEach((p, i)=>{ const l = lines[i];
+    if(p.k==='match') res.matched.push({ l, b:p.b, why:p.why, conf:p.conf }); else if(p.k==='repeat') res.repeat.push(l); else if(p.k==='check') res.check.push({ l, why:p.why, cands:p.cands.map(x=>x.b) }); else res.unmatched.push(l); });
   return res;
 }
 async function reconStmtApply(ledgerId, lines){
   const res = reconStmtMatch(ledgerId, lines);
   // Same record a manual tick or Smart Import's auto-match writes; pushed together so there is one save, not one per line.
-  res.matched.forEach(m=>state.bankClears.push({ ledgerId, voucherId:m.b.voucherId, clearedDate:m.l.date, autoMatched:true, matchConfidence:m.conf, matchReason:`Bank statement upload — ${m.why}` }));
+  res.matched.forEach(m=>state.bankClears.push({ ledgerId, voucherId:m.b.voucherId, clearedDate:m.l.date, autoMatched:true, matchConfidence:m.conf, matchReason:`Bank statement upload — ${m.why}`, line:bankLineMark(m.l) }));
   if(res.matched.length) await saveBankClears();
   const withBal = lines.filter(l=>l.balance!=null && !isNaN(l.balance));
   const last = lines.slice().sort((a,b)=>a.date.localeCompare(b.date)).pop();
   if(last){ reconcileDraft.date = last.date; const lb = withBal.slice().sort((a,b)=>a.date.localeCompare(b.date)).pop(); if(lb) reconcileDraft.balance = String(lb.balance); }
-  reconStmtResult = { ledgerId, total:lines.length, matched:res.matched.length, unmatched:res.unmatched, at:new Date().toISOString() };
+  reconStmtResult = { ledgerId, total:lines.length, matched:res.matched.length, unmatched:res.unmatched, repeat:res.repeat.length, check:res.check, at:new Date().toISOString() };
   if(res.matched.length) logAutomation('🔗', `Bank statement upload: ticked ${res.matched.length} matching entr${res.matched.length===1?'y':'ies'} Cleared on Reconcile`, async ()=>{ const ids = new Set(res.matched.map(m=>m.b.voucherId)); state.bankClears = state.bankClears.filter(c=>!(c.ledgerId===ledgerId && ids.has(c.voucherId) && c.autoMatched)); await saveBankClears(); });
   return res;
 }
@@ -64200,7 +64304,9 @@ function reconStmtPanel(ledgerId){
     <div><strong>Match a bank statement</strong><div class="muted" style="font-size:11.5px;">Upload the statement (CSV or Excel) — matching entries are ticked Cleared automatically; nothing is posted.</div></div>
     <div style="display:flex;gap:8px;align-items:center;"><button class="btn small" id="reconStmtBtn" type="button">⬆ Upload statement</button><input type="file" id="reconStmtFile" accept=".csv,.txt,.xlsx,.xls" hidden></div>
     ${r ? `<div class="recon-stmt-result"><span class="pill pos">${r.matched} of ${r.total} statement lines matched and ticked</span>${r.unmatched.length?` <span class="pill neg">${r.unmatched.length} not in your books</span>`:''}
-      ${r.unmatched.length ? `<div class="recon-stmt-list">${r.unmatched.slice(0,8).map(l=>`<div>${escapeHtml(l.date)} · ${escapeHtml(l.desc||l.ref||'—')} · <b>${l.side==='in'?'+':'−'}₹${fmt(l.amount)}</b></div>`).join('')}${r.unmatched.length>8?`<div class="muted">and ${r.unmatched.length-8} more</div>`:''}<div class="muted" style="margin-top:4px;">Record these (bank charges, interest, receipts you haven't entered) — Smart Import can create them from the same file.</div></div>` : ''}</div>` : ''}
+      ${r.repeat ? `<div class="muted" style="font-size:11.5px;">${r.repeat} ${r.repeat===1?'line was':'lines were'} already ticked from an earlier upload or import.</div>` : ''}
+      ${(r.check||[]).length ? `<div class="recon-stmt-list" style="align-self:stretch;"><b>⚠ ${r.check.length} to check — nothing was ticked for ${r.check.length===1?'this line':'these lines'}</b>${r.check.slice(0, 20).map((c, i)=>`<div class="recon-stmt-ask">${escapeHtml(aiDateLabel(c.l.date))} · ${escapeHtml(c.l.desc||c.l.ref||'—')} · <b>${(c.l.ask||[]).includes('dir')?'':c.l.side==='in'?'+':'−'}₹${fmt(c.l.amount)}</b><div class="muted">${escapeHtml(c.why)}</div>${c.cands.filter(b=>!isBankClear(ledgerId, b.voucherId)).map(b=>`<button type="button" class="btn small secondary" data-recon-pick="${i}" data-recon-v="${escapeAttr(b.voucherId)}">Tick ${escapeHtml(b.type)} ${escapeHtml(aiDateLabel(b.date))} · ${escapeHtml(bankWho(b))}</button>`).join('')}<button type="button" class="btn small secondary" data-recon-pick="${i}" data-recon-v="">None of these</button></div>`).join('')}${r.check.length>20?`<div class="muted">and ${r.check.length-20} more</div>`:''}</div>` : ''}
+      ${r.unmatched.length ? `<div class="recon-stmt-list">${r.unmatched.slice(0,8).map(l=>`<div>${escapeHtml(aiDateLabel(l.date))} · ${escapeHtml(l.desc||l.ref||'—')} · <b>${l.side==='in'?'+':'−'}₹${fmt(l.amount)}</b></div>`).join('')}${r.unmatched.length>8?`<div class="muted">and ${r.unmatched.length-8} more</div>`:''}<div class="muted" style="margin-top:4px;">Record these (bank charges, interest, receipts you haven't entered) — Smart Import can create them from the same file.</div></div>` : ''}</div>` : ''}
   </div>`;
 }
 
@@ -69543,7 +69649,7 @@ function attachHandlers(){
       }
     });
     document.getElementById('importChangeFileBtn')?.addEventListener('click', ()=>{
-      importState.headers = []; importState.rows = []; importState.fileName = '';
+      importState.headers = []; importState.rows = []; importState.fileName = ''; importState.numStyle = '';
       render();
     });
     document.getElementById('importPrimaryLedger')?.addEventListener('change', e=>{
@@ -69565,10 +69671,9 @@ function attachHandlers(){
       if(!importState.dateCol){ toast('Select the date column'); return; }
       if(importState.colMode==='split' && (!importState.debitCol || !importState.creditCol)){ toast('Select both debit and credit columns'); return; }
       if(importState.colMode==='single' && !importState.amountCol){ toast('Select the amount column'); return; }
-      const txns = importRowsToTransactions();
-      if(!txns.length){ toast('No valid transactions found — check your column mapping'); return; }
-      importState.transactions = txns;
-      importState.groups = importBuildGroups(txns);
+      importState.groups = []; importRead();
+      if(!importState.transactions.length){ toast('No valid transactions found — check your column mapping'); return; }
+      if(importState.dirUnknown){ toast('The type column does not say if money came in or went out — choose another type column, or None'); return; }
       importState.step = 2;
       render();
     });
@@ -69578,6 +69683,9 @@ function attachHandlers(){
       render();
     });
 
+    document.querySelectorAll('[data-imp-pick]').forEach(el=> el.addEventListener('change', ()=>{ (importState.pick = importState.pick||{})[el.dataset.impPick] = el.value; render(); }));
+    document.querySelectorAll('[data-imp-all]').forEach(el=> el.addEventListener('click', ()=>{ importTodo().forEach(i=>{ if(el.dataset.impAll==='skip' || !importState.plan[i].dir) (importState.pick = importState.pick||{})[i] = el.dataset.impAll; }); render(); }));
+    document.getElementById('importNumStyle')?.addEventListener('change', e=>{ importState.numStyle = e.target.value; importRead(); render(); });
     document.querySelectorAll('[data-group-ledger]').forEach(sel=>{
       sel.addEventListener('change', e=>{
         const i = +e.target.dataset.groupLedger;
@@ -70210,10 +70318,16 @@ function attachHandlers(){
         const lines = reconStmtLines(await parseImportFile(file));
         if(!lines.length){ toast('No transactions found in that file'); return; }
         const res = await reconStmtApply(reconcileLedgerId, lines);
-        toast(`${res.matched.length} of ${lines.length} statement lines matched and ticked Cleared`, {type: res.matched.length?'success':'info'});
+        toast(`${res.matched.length} of ${lines.length} statement lines matched and ticked Cleared${res.check.length ? ` — ${res.check.length} to check` : ''}`, {type: res.matched.length?'success':'info'});
         render();
       }catch(err){ toast(err.message || 'Could not read that statement'); }
     });
+    document.querySelectorAll('[data-recon-pick]').forEach(el=> el.addEventListener('click', ()=>{
+      const r = reconStmtResult, c = r && r.check[+el.dataset.reconPick], id = el.dataset.reconV; if(!c) return;
+      r.check = r.check.filter(x=>x!==c); if(!id) r.unmatched = r.unmatched.concat(c.l);
+      else if(!isBankClear(r.ledgerId, id)){ toggleBankClear(r.ledgerId, id, c.l.date, {autoMatched:true, matchConfidence:100, matchReason:'You chose this entry for the bank line', line:bankLineMark(c.l)}); r.matched++; }
+      render();
+    }));
     document.getElementById('reconcileBalance')?.addEventListener('input', e=>{
       reconcileDraft.balance = e.target.value;
       render();
@@ -72415,7 +72529,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h130 · 25 Dec 2026';
+const RB_BUILD = 'h131 · 25 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -72856,19 +72970,8 @@ async function aiReadStatementFile(file){
   const col = k => { const h = guessImportColumn(headers, k); return h ? headers.indexOf(h) : -1; };
   const c = { date:col('date'), desc:col('desc'), debit:col('debit'), credit:col('credit'), amount:col('amount'), type:col('type') };
   if(c.date<0 || (c.debit<0 && c.credit<0 && c.amount<0)) throw new Error('Could not find the Date and Amount columns in this file');
-  const lines = [];
-  rows.forEach(r => {
-    const date = parseImportDate(r[c.date]); if(!date) return;
-    const desc = String(c.desc>=0 ? r[c.desc] : '').trim();
-    let out = c.debit>=0 ? Math.abs(parseImportAmount(r[c.debit])) : 0, inn = c.credit>=0 ? Math.abs(parseImportAmount(r[c.credit])) : 0;
-    if(!out && !inn && c.amount>=0){
-      const a = parseImportAmount(r[c.amount]); const t = c.type>=0 ? String(r[c.type]).toLowerCase() : '';
-      if(/dr|debit|withdraw/.test(t) || (!t && a<0)) out = Math.abs(a); else inn = Math.abs(a);
-    }
-    if(out>0.004) lines.push({ date, desc, amount:r2(out), dir:'out' });
-    else if(inn>0.004) lines.push({ date, desc, amount:r2(inn), dir:'in' });
-  });
-  return lines;
+  c.balance = headers.findIndex(h => /balance/i.test(h)); c.ref = importRefCol(headers, Object.values(c));
+  return bankStmtRead(rows, c, importNumStyle(rows, [c.debit, c.credit, c.amount, c.balance])).map(l => ({ ...l, dir:l.side }));
 }
 // pasted bank / UPI SMS messages, one or more per box
 function aiParseSms(text){
@@ -72895,7 +72998,7 @@ function aiBuildDrafts(lines, bankId){
     const c = aiClassify(ln.desc, ln.dir, bankId);
     // already in the books? same bank account, same amount, within 3 days
     const dup = state.vouchers.find(v => (v.entries||[]).some(e => e.ledgerId===bankId && Math.abs((ln.dir==='out' ? e.cr : e.dr) - ln.amount) < 0.01) && Math.abs(aiDays(v.date, ln.date))<=3);
-    return { id:'apd'+i+'_'+Math.random().toString(36).slice(2,6), ...ln, ...c, suggested:c.ledgerId || (c.newLedger ? 'new' : ''), dupOf: dup ? dup.id : '', sel: !dup && c.conf>=85, userSet:false };
+    return { id:'apd'+i+'_'+Math.random().toString(36).slice(2,6), ...ln, ...c, suggested:c.ledgerId || (c.newLedger ? 'new' : ''), dupOf: dup ? dup.id : '', sel: !dup && c.conf>=85 && !(ln.ask||[]).length, ...((ln.ask||[]).length ? { conf:Math.min(c.conf, 40), reason:'Check first: ' + (ln.ask.includes('dir') ? 'the file does not say if this came in or went out' : `“${ln.raw}” can be read in two ways`) } : {}), userSet:false };
   });
 }
 function aiApSetLedger(d, value){
@@ -72919,7 +73022,7 @@ async function aiApApprove(){
     const lines = d.dir==='out' ? [{ ledgerId:lid, dr:d.amount }, { ledgerId:bank.id, cr:d.amount }] : [{ ledgerId:bank.id, dr:d.amount }, { ledgerId:lid, cr:d.amount }];
     const v = await aiPostVoucher(type, d.date, (d.payee ? d.payee + ' — ' : '') + String(d.desc).slice(0, 160), lines, { aiSource:'autopilot' });
     if(!v) continue;
-    if(v.pending) pending.push(v.id); else { ids.push(v.id); state.bankClears.push({ ledgerId:bank.id, voucherId:v.id, clearedDate:d.date, autoMatched:true, matchConfidence:100, matchReason:'Created from the imported bank statement line (AI Autopilot)' }); }
+    if(v.pending) pending.push(v.id); else { ids.push(v.id); state.bankClears.push({ ledgerId:bank.id, voucherId:v.id, clearedDate:d.date, autoMatched:true, matchConfidence:100, matchReason:'Created from the imported bank statement line (AI Autopilot)', line:bankLineMark(d) }); }
     if(d.userSet || d.conf<96){ aiLearn(d.desc, d.payee, lid, d.userSet ? 5 : 2); learned++; }
     d.posted = true;
   }
@@ -74266,19 +74369,21 @@ function aiReconMatch(bankId, lines){
   const used = new Set(), matched = [], groups = [], near = [], fresh = [];
   const refs = s => (String(s||'').match(/\d{5,}/g) || []);
   const sideAmt = (b, side) => side==='in' ? b.dr : b.cr;
-  const sorted = lines.map((l, i) => ({ ...l, i })).filter(l => !l.done).sort((a,b) => a.date < b.date ? -1 : 1);
+  const plan = bankPlan(bankId, lines, 10), already = lines.map((l, i) => ({ ...l, i })).filter(l => !l.done && plan[l.i].k==='repeat'); // lines taken in before are never posted again (h131)
+  const sorted = lines.map((l, i) => ({ ...l, i })).filter(l => !l.done && plan[l.i].k!=='repeat').sort((a,b) => a.date < b.date ? -1 : 1);
+  const sure = new Set(plan.filter(p => p.k==='match').map(p => p.b.voucherId)); // entries that belong to another line
   // pass 1: same amount, ±10 days, scored on reference, payee words and date gap
   sorted.forEach(l => {
-    let best = null, bestSc = -1e9, why = '';
+    const p = plan[l.i]; let best = null, bestSc = -1e9, why = ''; if(p.k==='check' && p.pick==='new') return; // the line names another customer or supplier
     book.forEach(b => {
-      if(used.has(b.voucherId) || Math.abs(sideAmt(b, l.side) - l.amount) > 0.005) return;
+      if(used.has(b.voucherId) || (sure.has(b.voucherId) && !(p.k==='match' && p.b.voucherId===b.voucherId)) || (p.k==='match' && p.b.voucherId!==b.voucherId) || Math.abs(sideAmt(b, l.side) - l.amount) > 0.005) return;
       const dd = Math.abs(aiDays(b.date, l.date)); if(dd > 10) return;
       const ref = refs(l.desc + ' ' + l.ref).some(x => String(b.narration||'').includes(x));
       const sim = aiSim(l.desc, b.narration || '');
       const sc = (ref ? 60 : 0) + sim*25 - dd*2.5;
       if(sc > bestSc){ bestSc = sc; best = b; why = ref ? 'Same reference number and amount' : sim >= 0.5 ? `Same amount, matching words${dd ? `, ${dd} day${dd===1?'':'s'} apart` : ''}` : dd===0 ? 'Same date and amount' : `Same amount, ${dd} day${dd===1?'':'s'} apart`; }
     });
-    if(best){ used.add(best.voucherId); const conf = Math.max(60, Math.min(100, Math.round(92 + bestSc/3))); matched.push({ l, b:best, why, conf, sel: conf >= 80 }); l._done = true; }
+    if(best){ used.add(best.voucherId); const unsure = p.k==='check', conf = unsure ? 50 : Math.max(60, Math.min(100, Math.round(92 + bestSc/3))); matched.push({ l, b:best, why: unsure ? 'Check first: ' + p.why : why, conf, sel: conf >= 80 }); l._done = true; }
   });
   // pass 2: one bank line = 2–3 entries in your books (a deposit of several cheques, a combined transfer)
   sorted.filter(l => !l._done).forEach(l => {
@@ -74298,10 +74403,10 @@ function aiReconMatch(bankId, lines){
     if(best){ used.add(best.voucherId); const a = sideAmt(best, l.side); near.push({ l, b:best, diff:r2(Math.abs(a - l.amount)), conf:75, why:`Bank amount differs by ${aiMoney(Math.abs(a - l.amount))} — usually a bank charge`, sel:true, postDiff:true }); l._done = true; }
   });
   // what's left on the statement is new to your books
-  sorted.filter(l => !l._done).forEach(l => { const c = aiClassify(l.desc, l.side, bankId); fresh.push({ l, ...c, suggested:c.ledgerId, sel: c.conf >= 95 }); });
+  sorted.filter(l => !l._done).forEach(l => { const c = aiClassify(l.desc, l.side, bankId); const p = plan[l.i], q = p.k==='check'; fresh.push({ l, ...c, suggested:c.ledgerId, sel: !q && c.conf >= 95, ...(q ? { conf:Math.min(c.conf, 60), reason:'Check first: ' + p.why } : {}) }); });
   const end = lines.reduce((m, l) => l.date > m ? l.date : m, '');
   const transit = book.filter(b => !used.has(b.voucherId) && (!end || b.date <= end)).map(b => ({ ...b, age: aiDays(b.date, end || aiToday()) }));
-  return { matched, groups, near, fresh, transit, end };
+  return { matched, groups, near, fresh, transit, end, already };
 }
 function aiReconBrs(bankId, res, stmtBal){
   if(!res || !res.end) return null;
@@ -74319,12 +74424,13 @@ async function aiReconApply(opts){
   const clears = [], posted = [], done = [];
   const brs0 = aiReconBrs(bankId, res, rc.stmtBal);
   const mark = l => { const x = rc.lines[l.i]; if(x && !x.done){ x.done = true; done.push(l.i); } };
-  const clear = (voucherId, date, conf, why) => { if(!state.bankClears.some(c => c.ledgerId===bankId && c.voucherId===voucherId)){ state.bankClears.push({ ledgerId:bankId, voucherId, clearedDate:date, autoMatched:true, matchConfidence:conf, matchReason:'AI reconciliation — ' + why }); clears.push(voucherId); } };
-  res.matched.filter(m => auto ? m.conf >= 95 : m.sel).forEach(m => { clear(m.b.voucherId, m.l.date, m.conf, m.why); mark(m.l); });
-  res.groups.filter(g => !auto && g.sel).forEach(g => { g.bs.forEach(b => clear(b.voucherId, g.l.date, g.conf, g.why)); mark(g.l); });
+  const clear = (voucherId, date, conf, why, line) => { if(!state.bankClears.some(c => c.ledgerId===bankId && c.voucherId===voucherId)){ state.bankClears.push({ ledgerId:bankId, voucherId, clearedDate:date, autoMatched:true, matchConfidence:conf, matchReason:'AI reconciliation — ' + why, ...(line ? { line } : {}) }); clears.push(voucherId); } };
+  (res.already||[]).forEach(mark);
+  res.matched.filter(m => auto ? m.conf >= 95 : m.sel).forEach(m => { clear(m.b.voucherId, m.l.date, m.conf, m.why, bankLineMark(m.l)); mark(m.l); });
+  res.groups.filter(g => !auto && g.sel).forEach(g => { const line = bankLineMark(g.l, false, { a:g.l.amount, g:uid('g') }); g.bs.forEach(b => clear(b.voucherId, g.l.date, g.conf, g.why, line)); mark(g.l); });
   let made = 0;
   for(const n of res.near.filter(n => !auto && n.sel)){
-    clear(n.b.voucherId, n.l.date, n.conf, n.why); mark(n.l);
+    clear(n.b.voucherId, n.l.date, n.conf, n.why, bankLineMark(n.l, false, { a:n.l.amount })); mark(n.l);
     if(n.postDiff && n.diff > 0){
       const adj = n.l.side==='in' ? n.l.amount - (n.b.dr||0) : (n.b.cr||0) - n.l.amount; // < 0: the bank took a charge; > 0: the bank gave a little extra
       const ch = aiEnsureLedger(adj < 0 ? { name:'Bank Charges', group:'iexp' } : { name:'Bank Adjustments (Income)', group:'dinc' }); if(ch.created) made++;
@@ -74338,7 +74444,7 @@ async function aiReconApply(opts){
     let lid = f.ledgerId; if(!lid && f.newLedger){ const r = aiEnsureLedger(f.newLedger); lid = r.id; if(r.created) made++; }
     const lines = f.l.side==='out' ? [{ ledgerId:lid, dr:f.l.amount }, { ledgerId:bankId, cr:f.l.amount }] : [{ ledgerId:bankId, dr:f.l.amount }, { ledgerId:lid, cr:f.l.amount }];
     const v = await aiPostVoucher(aiKindFor(lid, f.l.side), f.l.date, (f.payee ? f.payee + ' — ' : '') + String(f.l.desc).slice(0,150), lines, { aiSource:'recon' });
-    if(v && !v.pending){ posted.push(v.id); clear(v.id, f.l.date, 100, 'created from the statement line'); mark(f.l); aiLearn(f.l.desc, f.payee, lid, f.userSet ? 5 : 1); }
+    if(v && !v.pending){ posted.push(v.id); clear(v.id, f.l.date, 100, 'created from the statement line', bankLineMark(f.l)); mark(f.l); aiLearn(f.l.desc, f.payee, lid, f.userSet ? 5 : 1); }
   }
   if(made) await saveLedgers();
   if(posted.length) await saveVouchers();
@@ -74363,6 +74469,7 @@ function aiReconView(){
     </div>
     ${r ? `
     <div class="ai-kpis"><div><span>Matched</span><b>${r.matched.length + r.groups.length}</b></div><div><span>Small differences</span><b>${r.near.length}</b></div><div><span>New to your books</span><b>${r.fresh.length}</b></div><div><span>In books, not in bank</span><b>${r.transit.length}</b></div></div>
+    ${(r.already||[]).length ? `<p class="muted ai-small">⏭ ${r.already.length} line${r.already.length===1?' was':'s were'} taken in before and ${r.already.length===1?'is':'are'} left out, so nothing is entered twice.</p>` : ''}
     ${(() => { const st = rc.lines.reduce((m, l) => !m || l.date < m ? l.date : m, ''), old = r.transit.filter(b => st && b.date < st); return old.length >= 20 ? `<p class="ai-callout"><b>${old.length} entries before ${aiDateLabel(st)} have never been ticked.</b> If your bank already agreed up to the start of this statement, mark them as cleared so the reconciliation shows only this period.<br><button type="button" class="btn small" id="aiRcOld" ${ro?'disabled':''}>Mark ${old.length} older entries as cleared</button></p>` : ''; })()}
     ${brs ? `<div class="ai-brs"><h3 class="ai-h3">Bank reconciliation statement · ${aiDateLabel(r.end)}</h3><table class="ai-brs-t">
       <tr><td>Balance as per your books</td><td class="num">${aiMoney(brs.books)}</td></tr>
@@ -101040,7 +101147,7 @@ function vxParseDate(x){
   if(m){ const mi = VX_MONTHS.findIndex(n => n.slice(0, 3).toLowerCase()===m[2].slice(0, 3).toLowerCase()); if(mi > -1){ const y = m[3].length===2 ? '20' + m[3] : m[3]; return vxOkDate(`${y}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`); } }
   return 'bad';
 }
-function vxParseAmt(x){ if(typeof x==='number') return x; const s = String(x || '').replace(/[₹,\s]|Rs\.?|INR/gi, ''); if(!s) return 0; const neg = /^\(.*\)$/.test(s); const n = Number(s.replace(/[()]/g, '')); return isNaN(n) ? NaN : (neg ? -n : n); }
+function vxParseAmt(x, st){ if(typeof x==='number') return x; if(!String(x || '').trim()) return 0; return importNumText(x).s ? parseImportAmount(x, st) : NaN; } // NaN = can't be read, and the row says so
 function vxParseType(x){
   const s = String(x || '').trim().toLowerCase(); if(!s) return '';
   const table = [['credit note', /^(credit\s*note|cn|sales\s*return)$/], ['debit note', /^(debit\s*note|dn|purchase\s*return)$/], ['payment', /^(payment|pmt|pay|paid)$/], ['receipt', /^(receipt|rcpt|rec|received)$/], ['contra', /^(contra|transfer)$/], ['sales', /^(sales?|sale\s*invoice|invoice)$/], ['purchase', /^(purchases?|purchase\s*bill|bill)$/], ['journal', /^(journal|jv|jnl|adjustment)$/]];
@@ -101063,16 +101170,17 @@ function vxImpBuild(){
   const im = vxOv.imp; if(!im) return [];
   const g = (r, k) => im.map[k]!=null ? r[im.map[k]] : '';
   const pairs = im.map.drLedger!=null && im.map.crLedger!=null && im.map.amount!=null;
+  const st = importNumStyle(im.rows, ['dr', 'cr', 'amount'].map(k => im.map[k]==null ? -1 : im.map[k])), vxAmt = x => vxParseAmt(x, st);
   const vouchers = [];
   if(pairs){
-    im.rows.forEach((r, i) => vouchers.push({ rows:[i], date: g(r, 'date'), type: g(r, 'type'), narration: g(r, 'narration'), lines: [{ name: g(r, 'drLedger'), dr: vxParseAmt(g(r, 'amount')), cr: 0 }, { name: g(r, 'crLedger'), dr: 0, cr: vxParseAmt(g(r, 'amount')) }] }));
+    im.rows.forEach((r, i) => vouchers.push({ rows:[i], date: g(r, 'date'), type: g(r, 'type'), narration: g(r, 'narration'), lines: [{ name: g(r, 'drLedger'), dr: vxAmt(g(r, 'amount')), cr: 0 }, { name: g(r, 'crLedger'), dr: 0, cr: vxAmt(g(r, 'amount')) }] }));
   } else {
     let cur = null, key = null;
     const balanced = c => c.lines.length >= 2 && Math.abs(c.lines.reduce((s, l) => s + (l.dr || 0) - (l.cr || 0), 0)) < 0.005;
     im.rows.forEach((r, i) => {
       const no = im.map.no!=null ? String(g(r, 'no')).trim() : '';
-      let dr = vxParseAmt(g(r, 'dr')), cr = vxParseAmt(g(r, 'cr'));
-      if(im.map.dr==null && im.map.cr==null && im.map.amount!=null){ const a = vxParseAmt(g(r, 'amount')); dr = a > 0 ? a : 0; cr = a < 0 ? -a : 0; }
+      let dr = vxAmt(g(r, 'dr')), cr = vxAmt(g(r, 'cr'));
+      if(im.map.dr==null && im.map.cr==null && im.map.amount!=null){ const a = vxAmt(g(r, 'amount')); dr = a > 0 ? a : 0; cr = a < 0 ? -a : 0; }
       const name = String(g(r, 'ledger')).trim();
       const startNew = !cur || (im.map.no!=null ? (no!=='' && no!==key) : balanced(cur));
       if(startNew){ cur = { rows:[], no, date:'', type:'', narration:'', lines:[] }; vouchers.push(cur); }
@@ -101195,9 +101303,7 @@ async function vxImpReadFile(file){
   try{
     if(/\.(xlsx|xls)$/i.test(file.name)){
       if(typeof XLSX==='undefined'){ toast('The spreadsheet tool has not loaded yet — check the connection, or save the sheet as CSV.'); return; }
-      const wb = XLSX.read(await file.arrayBuffer(), { type:'array', cellDates:true });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      vxImpLoadRows(XLSX.utils.sheet_to_json(ws, { header:1, raw:true, defval:'' }), file.name);
+      vxImpLoadRows(importSheetRows(new Uint8Array(await file.arrayBuffer())), file.name);
     } else vxImpLoadRows(vxCsvParse(await file.text()), file.name);
     vxPaint();
   }catch(e){ toast('Could not read that file — try saving it as CSV'); }
@@ -108638,7 +108744,7 @@ function arpCols(H){ const c = {}; ARP_COLS.forEach(([k, re]) => { const i = H.f
 // lines: { k:'bill'|'pay', date, no, desc, amt }, and the last balance on the statement
 function arpReadStatement(headers, rows){
   const c = arpCols(headers); if(c.date==null || (c.debit==null && c.credit==null && c.amount==null)) throw new Error('The first row must have the headings: Date, Bill No, and Debit and Credit (or Amount)');
-  const num = v => parseImportAmount(String(v==null ? '' : v).replace(/\s*(dr|cr)\.?\s*$/i, '').replace(/^[^\d(\-]+/, '').replace(/^([(\-]?)([\d.\s\u00a0\u202f]+),(\d\d)(\)?)$/, (m, a, b, c, d) => a + b.replace(/\D/g, '') + '.' + c + d)), g = (r, k) => c[k]==null ? '' : r[c[k]], out = []; let close = null;
+  const st = importNumStyle(rows, ['debit', 'credit', 'amount', 'balance'].map(k => c[k]==null ? -1 : c[k])), num = v => parseImportAmount(v, st), g = (r, k) => c[k]==null ? '' : r[c[k]], out = []; let close = null;
   rows.forEach(r => {
     const no = String(g(r, 'ref') || '').trim(), desc = String(g(r, 'desc') || '').trim(), txt = no + ' ' + desc, b = g(r, 'balance'); if(String(b==null ? '' : b).trim()!=='' && /\d/.test(b)) close = r2(Math.abs(num(b)) * (num(b) < 0 ? -1 : 1));
     if(/opening|closing|brought forward|carried forward|\b[bc]\/[fd]\b|^\s*(grand |sub ?)?total/i.test(txt)) return; const date = parseImportDate(g(r, 'date')); if(!date) return;
