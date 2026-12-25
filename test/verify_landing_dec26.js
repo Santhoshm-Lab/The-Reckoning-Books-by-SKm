@@ -14,8 +14,8 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
     nav:[...document.querySelectorAll('.landing-nav-links a')].map(a => a.getAttribute('href')),
     mob:[...document.querySelectorAll('.landing-mobile-menu a')].map(a => a.getAttribute('href')),
     ann:document.querySelector('.fx-announce').textContent, annHref:document.querySelector('.fx-announce').getAttribute('href'),
-    say:!!document.getElementById('rkSay'), float3:document.querySelector('.fx-float-3').textContent,
-    news:[...document.querySelectorAll('#whats-new .lx-new-card h3')].map(h => h.textContent),
+    globe:!!document.querySelector('#lnGlobe .ln-cv'), bill:document.getElementById('lnBill').textContent,
+    news:LX_NEW.map(n => n.t), old:!!document.getElementById('whats-new'),
     tabs:document.querySelectorAll('[data-mod-tab]').length, voiceTab:!!document.querySelector('[data-mod-tab="voice"]'), askTab:!!document.querySelector('[data-mod-tab="ask"]'),
     faq:[...document.querySelectorAll('.landing-faq-q')].map(q => q.textContent.trim()),
     page:document.querySelector('.landing-page').textContent,
@@ -25,10 +25,10 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   ok(await page.evaluate(() => ['voice','ask','analyst'].every(id => !!document.getElementById(id))), 'new sections #voice, #ask and #analyst render');
   ok(await page.evaluate(() => { const ids = [...document.querySelectorAll('#voice, #countries, #ask, #analyst, #ai-agents, #modules')].map(e => e.id); return ids.join() === 'voice,ask,analyst,ai-agents,countries,modules'; }), 'page order: the four AI parts → countries → modules');
   ok(['#who','#features','#ai','#countries','#modules'].every(h => L.nav.includes(h)), 'desktop nav links to who it is for, features, AI, countries and modules: ' + L.nav.join(' '));
-  ok(['#voice','#ask','#analyst','#countries','#whats-new'].every(h => L.mob.includes(h)), 'phone menu links to the new sections');
+  ok(['#voice','#ask','#analyst','#countries','#modules'].every(h => L.mob.includes(h)), 'phone menu links to the new sections');
   ok(/Meet Reko/.test(L.ann) && /Now in 11 countries/.test(L.ann) && L.annHref === '#voice', 'hero announcement: Meet Reko + Now in 11 countries, links to #voice');
-  ok(L.say && /Reko reads it back/.test(L.float3), 'hero has the “Try saying” line and the Reko float card');
-  ok(L.news.length === 12 && L.news[0] === 'Financial OS' && ['Compliance OS','AI CFO','Firm Mode'].every(t => L.news.includes(t)) && L.news.some(t => /Reko/.test(t)) && L.news.some(t => /Tally/.test(t)) && L.news.some(t => /by date/.test(t)), 'What’s New has 12 cards led by Financial OS: ' + L.news.join(' | '));
+  ok(L.globe && /₹1,18,000/.test(L.bill) && !L.old, 'hero has the globe and the small bill; “New this season” is no longer on this page (h133)');
+  ok(L.news.length === 12 && L.news[0] === 'Financial OS' && ['Compliance OS','AI CFO','Firm Mode'].every(t => L.news.includes(t)) && L.news.some(t => /Reko/.test(t)) && L.news.some(t => /Tally/.test(t)) && L.news.some(t => /by date/.test(t)), 'the list of what is new (shown on the login page) has 12 entries, led by Financial OS: ' + L.news.join(' | '));
   ok(L.voiceTab && L.askTab && L.tabs === 13, 'module explorer has Voice Assistant and Ask Your Books & Analyst tabs (13 in all)');
   ok(L.faq.some(q => /really talk to it/.test(q)) && L.faq.some(q => /save a wrong entry/.test(q)) && L.faq.some(q => /AI company/.test(q)), 'FAQ answers the three voice/AI questions');
   ok(!/admin panel|Full Administrator/i.test(L.page), 'no admin-panel wording on the public page');
@@ -95,7 +95,7 @@ const land = (page, k = 'in') => page.evaluate(k => { try{ localStorage.setItem(
   ok(await page.evaluate(() => /Sales Tax Ready/.test(document.getElementById('fhCard').textContent) && /\$/.test(document.getElementById('akAnswer').textContent)), 'USA: dollars and “Sales Tax Ready”');
   // leaving the landing page stops the timers
   await page.evaluate(() => { screen = 'login'; document.getElementById('app').innerHTML = '<div></div>'; }); await page.waitForTimeout(3500);
-  ok(await page.evaluate(() => rkTimers.length === 0 && rkSayTimer === null), 'leaving the landing page stops the demo timers');
+  ok(await page.evaluate(() => rkTimers.length === 0), 'leaving the landing page stops the demo timers');
   ok(clean(errors).length === 0, 'desktop: no errors ' + clean(errors).slice(0, 2).join(' | '));
   await browser.close();
 
