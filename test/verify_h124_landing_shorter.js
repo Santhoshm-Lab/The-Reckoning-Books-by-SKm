@@ -39,7 +39,7 @@ const ID = 'AbCdEfGhI_1';
   // ---- 3. feature list and the sideways strip
   const cards = () => page.evaluate(() => [...document.querySelectorAll('.landing-mod-card')].filter(c => c.offsetParent).length);
   ok(await cards() === 8, 'the feature list starts with 8 on a computer');
-  await page.click('#landingModMore'); ok(await cards() === 16 && await page.evaluate(() => !document.getElementById('landingModMore').offsetParent), '“Show all” opens the rest and goes away');
+  await page.click('#landingModMore'); ok(await cards() === 17 && await page.evaluate(() => !document.getElementById('landingModMore').offsetParent), '“Show all” opens the rest and goes away');
   await page.fill('#landingModSearch', 'tally'); ok(await cards() >= 2 && await page.evaluate(() => [...document.querySelectorAll('.landing-mod-card')].some(c => c.offsetParent && /Move from Tally/.test(c.textContent))), 'searching “tally” finds Move from Tally');
   await page.evaluate(() => { document.getElementById('lpRail').style.scrollBehavior = 'auto'; document.querySelector('[data-lp-rail="1"]').click(); }); await page.waitForTimeout(900);
   ok(await page.evaluate(() => document.getElementById('lpRail').scrollLeft > 300), 'the arrow moves the New this season strip');
