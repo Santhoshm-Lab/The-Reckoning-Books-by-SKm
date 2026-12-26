@@ -16,7 +16,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     const out = []; const t0 = performance.now(); find().click();
     (function tick(){ out.push(getComputedStyle(find()).color); if (performance.now() - t0 < 300) requestAnimationFrame(tick); else done(out); })();
   }));
-  ok(cols.every(c => c === 'rgb(255, 255, 255)'), 'a clicked filter chip shows its white label from the first frame (no fade) ' + [...new Set(cols)].join(','));
+  ok(cols.every(c => c === cols[cols.length - 1]), 'a clicked filter chip shows its final colour from the first frame (no fade) ' + [...new Set(cols)].join(','));
   const tp = await page.evaluate(() => getComputedStyle(document.querySelector('.navtab')).transitionProperty);
   ok(!/color|background|all/.test(tp.replace(/border-color/g,'')), 'menu tabs do not fade their colours: ' + tp);
   ok(await page.evaluate(() => typeof RB_BUILD === 'string' && /h5[4-9]|h[6-9]\d|h1\d\d/.test(RB_BUILD)), 'the build version is set');

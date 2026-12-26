@@ -1,5 +1,5 @@
 // h34 — Pro-only features: ROC, Spend Control, non-core Reports groups, Dashboard AI tools. Free users keep the core.
-const { open } = require('./harness'); const fs = require('fs');
+const { open, press } = require('./harness'); const fs = require('fs');
 const AFTER = (process.env.RB_FILE || '/home/claude/rb/index.html'), BEFORE = '/home/claude/rb/index.h33.html', OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out34';
 fs.mkdirSync(OUT, { recursive: true });
 const HAS_OLD = require('./harness').hasBefore(BEFORE, AFTER);
@@ -74,28 +74,28 @@ const CORE = ['trialBalance','incomeStatement','balanceSheet','cashFlow','cashFl
   ok(['Analysis & Insights','AI & Predictive Insights','Management Reports','Multi-Company','Compliance & Data Quality'].every(g => land.chips.includes(g)), 'the five Pro groups carry a ★ Pro chip');
   await page.screenshot({ path: `${OUT}/after_1_reports_free_user.png` });
   for (const id of CORE) { await openRpt(page, id); ok(!/part of Pro/.test(await page.textContent('#mainContent')), `free report opens: ${id}`); }
-  await page.click('[data-sub-open]').catch(() => {}); await closePro(page);
+  await press(page, '[data-sub-open]').catch(() => {}); await closePro(page);
   for (const id of ['insightsStudio','eclProvision','budgetVsActual','auditTrail','securityCentre','agentsHub']) {
     await openRpt(page, id); ok(/part of Pro/.test(await page.textContent('#mainContent')) && /is a Paid-plan feature/.test(await page.textContent('#mainContent')), `Pro report locked: ${id}`);
   }
   await openRpt(page, 'insightsStudio'); await wait(page);
   await page.screenshot({ path: `${OUT}/after_2_locked_report.png` });
-  await page.click('#mainContent [data-sub-open]'); await wait(page);
+  await press(page, '#mainContent [data-sub-open]'); await wait(page);
   ok(await proOpen(page), 'Upgrade button on a locked report opens the Pro window');
   await closePro(page);
-  await page.click('#reportsBackBtn'); await wait(page);
+  await press(page, '#reportsBackBtn'); await wait(page);
   ok(await page.evaluate(() => reportsSelected === null), '"← All reports" goes back');
   await page.evaluate(() => { document.querySelector('[data-open-report="consolidated"]').click(); }); await wait(page, 400);
   ok(await proOpen(page) && await page.evaluate(() => screen === 'app' && modal !== 'consolidation'), 'Consolidated Financials card → Pro window, stays in the company');
   await closePro(page);
-  await page.click('#exportPptxBtn'); await wait(page);
+  await press(page, '#exportPptxBtn'); await wait(page);
   ok(await proOpen(page), 'Presentation (PowerPoint) → Pro window');
   await closePro(page);
   // dashboard AI tools
   await go(page, 'dashboard'); await wait(page, 400);
   for (const [id, mdl] of [['openMigrateBtn','migrate'],['openAutomationFeedBtn','automationFeed'],['openCloseChecklistBtn','closeChecklist'],['openMonthlyNarrativeBtn','monthlyNarrative'],['openDashboardPersonalizeBtn','dashboardPersonalize']]) {
     ok(/★ Pro/.test(await page.textContent('#' + id)), `${id} shows ★ Pro`);
-    await page.click('#' + id); await wait(page);
+    await press(page, '#' + id); await wait(page);
     ok(await proOpen(page) && await page.evaluate(() => modal === null), `${id} → Pro window, tool does not open`);
     await closePro(page);
   }
@@ -115,13 +115,13 @@ const CORE = ['trialBalance','incomeStatement','balanceSheet','cashFlow','cashFl
   ok(!/part of Pro/.test(await page.textContent('#mainContent')), 'Feature Override grants one group (AI & Predictive Insights)…');
   await openRpt(page, 'insightsStudio');
   ok(/part of Pro/.test(await page.textContent('#mainContent')), '…while other groups stay locked');
-  await go(page, 'dashboard'); await page.click('#openMigrateBtn'); await wait(page);
+  await go(page, 'dashboard'); await press(page, '#openMigrateBtn'); await wait(page);
   ok(await page.evaluate(() => modal === 'migrate') && !await proOpen(page), 'Dashboard AI override opens Migration Assistant');
   await page.evaluate(() => { modal = null; render(); });
   // gateway multi-company quick actions
   await enter(page, 'u1', 'c1');
   await page.evaluate(async () => { await switchToCompanyGateway(); }); await wait(page, 500);
-  if (await page.$('#openConsolidationBtn')) { await page.click('#openConsolidationBtn'); await wait(page); ok(await proOpen(page) && await page.evaluate(() => modal !== 'consolidation'), 'Gateway Consolidation → Pro window'); await closePro(page); }
+  if (await page.$('#openConsolidationBtn')) { await press(page, '#openConsolidationBtn'); await wait(page); ok(await proOpen(page) && await page.evaluate(() => modal !== 'consolidation'), 'Gateway Consolidation → Pro window'); await closePro(page); }
   else ok(await page.evaluate(() => isFeatureGated('rptMulti')), 'Multi-Company gated (Gateway button not shown here)');
 
   // ---------- Pro subscriber (Support) and Administrator ----------
@@ -130,7 +130,7 @@ const CORE = ['trialBalance','incomeStatement','balanceSheet','cashFlow','cashFl
     ok(await page.evaluate(() => !isTabGated('roc') && !isTabGated('spend') && PRO_FLAGS.every(f => !isFeatureGated(f.key))), `${who}: nothing locked`);
     await openRpt(page, 'insightsStudio');
     ok(!/part of Pro/.test(await page.textContent('#mainContent')), `${who}: Pro reports open`);
-    await go(page, 'dashboard'); await page.click('#openCloseChecklistBtn'); await wait(page);
+    await go(page, 'dashboard'); await press(page, '#openCloseChecklistBtn'); await wait(page);
     ok(await page.evaluate(() => modal === 'closeChecklist') && !await proOpen(page) && !/★ Pro/.test(await page.textContent('#openCloseChecklistBtn')), `${who}: Month-End Close opens, no Pro tags`);
     await page.evaluate(() => { modal = null; render(); });
   }
@@ -142,7 +142,7 @@ const CORE = ['trialBalance','incomeStatement','balanceSheet','cashFlow','cashFl
   ok(!!await page.$('#flagInventory') && !!await page.$('#flagPOS'), 'existing switches still there');
   await page.evaluate(() => document.getElementById('proFlag_rptAnalysis').scrollIntoView({ block:'center' })); await wait(page);
   await page.screenshot({ path: `${OUT}/after_4_admin_settings.png` });
-  await page.uncheck('#proFlag_rptAnalysis'); await page.click('#saveFeatureFlagsBtn'); await wait(page, 600);
+  await page.uncheck('#proFlag_rptAnalysis'); await press(page, '#saveFeatureFlagsBtn'); await wait(page, 600);
   const ff = await page.evaluate(() => __fsStore.settings.featureFlags);
   ok(ff.rptAnalysisRequiresPaid === false && ff.rptAiRequiresPaid === true && ff.inventoryRequiresPaid === true && ff.posRequiresPaid === true, 'saving keeps every other switch; Analysis & Insights now free');
   const fa = await page.evaluate(() => Object.values(OVERRIDABLE_FEATURE_LABELS));

@@ -1,5 +1,5 @@
 // h114 — reminders when the app is closed: the calendar file, the window, and the background check of the service worker.
-const { open } = require('./harness'); const fs = require('fs'), path = require('path'), vm = require('vm');
+const { open, press } = require('./harness'); const fs = require('fs'), path = require('path'), vm = require('vm');
 const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out114'; fs.mkdirSync(OUT, { recursive:true });
 const FILE = process.env.RB_FILE || process.argv[2] || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m, x) => { if (c) pass++; else { fail++; console.log('  FAIL', m, x === undefined ? '' : JSON.stringify(x).slice(0, 600)); } };
@@ -39,12 +39,12 @@ async function app(){
   // 4. marking one done takes it out
   r = await page.evaluate(async () => { const S = cosS(), k = remDues().find(o => /GSTR-3B .*Dec/.test(o.t)).k; S.done[k] = '2026-12-23'; await cosSave(); return remDues().some(o => /GSTR-3B .*Dec/.test(o.t) && o.d==='2027-01-20'); }); ok(!r, 'a filing marked done is not in the file');
   // 5. the window, from Compliance OS and from the Calendar
-  await page.evaluate(() => { view = 'cos'; cosUi.tab = 'cc'; render(); }); await page.click('.rem-strip [data-rem-open]'); await page.waitForSelector('.rem-card'); await page.screenshot({ path:OUT + '/window.png' });
+  await page.evaluate(() => { view = 'cos'; cosUi.tab = 'cc'; render(); }); await press(page, '.rem-strip [data-rem-open]'); await page.waitForSelector('.rem-card'); await page.screenshot({ path:OUT + '/window.png' });
   const n1 = await page.evaluate(() => +/Add (\d+)/.exec(document.querySelector('[data-rem-get]').textContent)[1]); await page.uncheck('[data-rem-cat="GST"]'); const n2 = await page.evaluate(() => +/Add (\d+)/.exec(document.querySelector('[data-rem-get]').textContent)[1]);
   await page.check('[data-rem-day="7"]'); await page.fill('[data-rem-time]', '18:30'); await page.evaluate(() => document.querySelector('[data-rem-time]').dispatchEvent(new Event('change', { bubbles:true })));
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-rem-get]')]); const file = events(fs.readFileSync(await dl.path(), 'utf8'));
+  const [dl] = await Promise.all([page.waitForEvent('download'), press(page, '[data-rem-get]')]); const file = events(fs.readFileSync(await dl.path(), 'utf8'));
   ok(n2 < n1 && n2 > 0 && !file.some(e => /GSTR/.test(e.sum)) && file.every(e => /T183000$/.test(e.start)) && file.some(e => /^Due in 7 days/.test(e.sum)) && /\.ics$/.test(dl.suggestedFilename()), 'choices for area, days and time are followed in the file', [n1, n2, file.slice(0, 2)]);
-  await page.click('#modalClose'); await page.evaluate(() => { view = 'calendar'; render(); }); await page.click('.cal-toolbar-utility [data-rem-open]'); ok(await page.$('.rem-card') !== null, 'opens from the Calendar too');
+  await press(page, '#modalClose'); await page.evaluate(() => { view = 'calendar'; render(); }); await press(page, '.cal-toolbar-utility [data-rem-open]'); ok(await page.$('.rem-card') !== null, 'opens from the Calendar too');
   await page.evaluate(() => { modal = null; render(); });
   // 6. a company with nothing registered, and every other country
   r = await page.evaluate(async () => { await __in('co_none'); modal = 'notificationsSettings'; render(); const t = document.querySelector('.rem-card').innerText; modal = null; const o = {}; for(const id of ['c_ae', 'c_ke', 'c_gh', 'c_sa', 'c_ru', 'c_ng', 'c_us', 'c_uk']){ if(!companies.some(c => c.id===id)){ o[id] = 'missing'; continue; } await __in(id); const D = remDues(); o[id] = [D.length, D.length && D[D.length - 1].d, D.slice(0, 2).map(x => x.t)]; modal = 'notificationsSettings'; render(); if(/undefined|NaN|\[object/.test(document.querySelector('.rem-card').innerText)) o[id].push('BAD'); modal = null; } return { t, o }; });

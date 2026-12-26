@@ -18,13 +18,13 @@ async function books(o){
   ok(await page.evaluate(() => rbAmountWords(113800) === 'Rupees One Lakh Thirteen Thousand Eight Hundred Only'), 'amount in words (lakh): ' + await page.evaluate(() => rbAmountWords(113800)));
   ok(await page.evaluate(() => rbAmountWords(123456789.5) === 'Rupees Twelve Crore Thirty Four Lakh Fifty Six Thousand Seven Hundred Eighty Nine and Fifty Paise Only'), 'amount in words (crore + paise): ' + await page.evaluate(() => rbAmountWords(123456789.5)));
   // ---- dashboard AI strip
-  ok(await page.evaluate(() => { view='dashboard'; render(); const s = document.querySelector('.ai-strip'); const t = document.querySelector('.today-head') || document.querySelector('.dash-section'); return !!s && !!t && (s.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING); }), 'Dashboard opens with the AI strip on top (above Today)');
+  ok(await page.evaluate(() => { view='dashboard'; render(); const s = document.querySelector('.ai-strip'); const t = document.querySelector('.today .dn'); return !!s && !!t && (s.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING); }), 'Dashboard opens with the AI strip on top (above the figures)');
   ok(await page.evaluate(() => /Books health/.test(document.querySelector('.ai-strip').innerText) && document.querySelectorAll('.ai-strip-list li').length >= 1), 'strip shows the health score and what needs you');
   await page.screenshot({ path: OUT + '/t_dashboard.png' });
   await page.evaluate(() => document.querySelector('[data-ai-strip="tab:home"]').click()); await page.waitForTimeout(300);
   ok(await page.evaluate(() => view==='ai' && aiTab==='home' && !!document.querySelector('.ai-hero')), '“Open AI Accountant” goes to the command centre');
   // ---- command centre
-  const cc = await page.evaluate(() => { const h = aiHealth(); return { score:h.score, sum:h.parts.reduce((s,p)=>s+p.got,0), max:h.parts.reduce((s,p)=>s+p.max,0), inbox:document.querySelectorAll('.ai-inbox-list li').length, kpis:document.querySelectorAll('.ai-k').length, tabs:document.querySelectorAll('.ai-tabs2 [role="tab"]').length, tools:document.querySelectorAll('.ai-card').length, intro:!!document.querySelector('.ai-intro') }; });
+  const cc = await page.evaluate(() => { const h = aiHealth(); return { score:h.score, sum:h.parts.reduce((s,p)=>s+p.got,0), max:h.parts.reduce((s,p)=>s+p.max,0), inbox:document.querySelectorAll('.ai-inbox-list li').length, kpis:document.querySelectorAll('.ai-k').length, tabs:document.querySelectorAll('.ai-tabs2 [role="tab"],.ai-tabs2 ~ .rb-menu [role="tab"]').length, tools:document.querySelectorAll('.ai-card').length, intro:!!document.querySelector('.ai-intro') }; });
   ok(cc.score === cc.sum && cc.max === 100 && cc.score >= 0 && cc.score <= 100, 'books health is a 0–100 score built from six parts: ' + JSON.stringify(cc));
   ok(cc.kpis === 4 && cc.inbox >= 1 && cc.tabs >= 11 && cc.tools >= 8 && cc.intro, 'hero KPIs, AI inbox, 11+ tool tabs, 8+ tool cards and the first-run guide');
   const first = await page.evaluate(() => aiInbox()[0].key);

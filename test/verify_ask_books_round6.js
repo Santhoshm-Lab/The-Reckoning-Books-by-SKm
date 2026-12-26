@@ -121,7 +121,7 @@ const lastCard = page => page.evaluate(() => { const c = [...document.querySelec
 
   // ---------- ✨ Ask on the Dashboard tiles ----------
   const t = await page.evaluate(async () => {
-    goToTab('dashboard'); qaOpen = false; qaMessages = []; modal = null; render(); await new Promise(r => setTimeout(r, 300));
+    goToTab('dashboard'); qaOpen = false; qaMessages = []; modal = null; rbUi.dash = 'ins'; render(); await new Promise(r => setTimeout(r, 300));
     const bs = [...document.querySelectorAll('.stat [data-ab-askq]')]; const cash = bs.find(b => /cash position/.test(b.getAttribute('data-ab-askq')));
     if(cash) cash.click(); await new Promise(r => setTimeout(r, 1500));
     return { n: bs.length, open: qaOpen, q: (qaMessages.filter(m => m.role === 'user').pop() || {}).content || '', modal, card: ((qaMessages.filter(m => m.ans).pop() || {}).ans || {}).title || '' };
