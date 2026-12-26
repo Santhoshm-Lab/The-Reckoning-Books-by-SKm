@@ -101,7 +101,7 @@
     where(f, op, v){ return new Query(this._p, [...this._f, [f, op, v]], this._o, this._l); }
     orderBy(f, dir){ return new Query(this._p, this._f, [f, dir], this._l); }
     limit(n){ return new Query(this._p, this._f, this._o, n); }
-    async get(){ await lag(); return this._run(); }
+    async get(o){ await lag(); if(window.__offline && o && o.source==='server') throw Object.assign(new Error('Failed to get documents from server.'), { code:'unavailable' }); return this._run(); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b; setTimeout(() => cb(this._run()), window.__fsLag || 0); return sub(this._p, () => cb(this._run())); }
   }
   class CollectionReference extends Query {
