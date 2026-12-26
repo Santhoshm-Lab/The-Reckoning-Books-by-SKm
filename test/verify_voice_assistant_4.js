@@ -39,7 +39,7 @@ const FAKE = () => {
   const form = () => page.evaluate(() => vform && view === 'voucher' ? { type: vform.type, date: vform.date, amt: vform.entries.map(e => e.dr + e.cr).join(), led: vform.entries.map(e => e.ledgerId ? rbvLedgerName(e.ledgerId) : '').join(' | '), nar: vform.narration } : null);
   const home = () => page.evaluate(() => { view = 'dashboard'; vform = null; modal = null; render(); });
 
-  await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0);
+  await require('./harness').talk(page); await wait(() => window.__spoken.length > 0);
   ok(/^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
 
   // ---------- exact amounts in read-backs ----------
@@ -202,7 +202,7 @@ const FAKE = () => {
   await wait(() => !rbv.on);
 
   // ---------- guided lesson ----------
-  await page.click('#rbvFab'); await wait(() => rbv.on && window.__spoken.length > 0 && rbv.st === 'listening');
+  await require('./harness').talk(page); await wait(() => rbv.on && window.__spoken.length > 0 && rbv.st === 'listening');
   s = await talk('Teach me how to record a purchase');
   ok(/^Let’s learn recording a purchase bill, on the real screen/.test(s) && /Step 1 of 5\. This is the Purchase voucher/.test(s), 'A lesson starts: ' + s.slice(0, 100));
   ok(await page.evaluate(() => view === 'voucher' && vform.type === 'Purchase' && document.querySelector('.rbv-spot') && document.querySelector('.rbv-spot').matches('.vtype-tabs button[data-vtype="Purchase"]')), 'It opens the real screen and highlights the part it talks about');
@@ -216,7 +216,7 @@ const FAKE = () => {
   await talk('stop'); await wait(() => !rbv.on);
   await page.evaluate(() => { vform = null; view = 'voucher'; render(); });
   await page.focus('#vnarr');
-  await page.click('#rbvFab');
+  await require('./harness').talk(page);
   ok(await wait(() => /^Dictating into the narration box/.test((window.__spoken[window.__spoken.length - 1] || {}).text || '')), 'Tapping the mic while a box has the cursor starts dictation into it');
   await page.evaluate(() => window.__heard.push('paid office rent for november'));
   ok(await wait(() => document.getElementById('vnarr').value === 'Paid office rent for november' && vform.narration === 'Paid office rent for november'), 'What you say is typed into the box (and the form knows it)');
@@ -250,7 +250,7 @@ const FAKE = () => {
 
   // ---------- India: lakh and paise read back exactly ----------
   await page.evaluate(() => { rbvEnd(); }); await enter('in'); await page.waitForTimeout(300);
-  await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0 && rbv.st === 'listening');
+  await require('./harness').talk(page); await wait(() => window.__spoken.length > 0 && rbv.st === 'listening');
   await talk('Paid 152340.50 rent by bank'); s = await talk('save');
   ok(/^A payment of 1 lakh 52 thousand 340 rupees and 50 paise from HDFC Bank - Current A\/c to Office Rent/.test(s), 'India: lakh and paise, exactly: ' + s.slice(0, 100));
 

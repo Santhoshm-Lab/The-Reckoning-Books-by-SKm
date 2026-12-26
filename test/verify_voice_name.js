@@ -44,10 +44,10 @@ const FAKE = () => {
 
   // ---------- the name ----------
   ok(await page.evaluate(() => rbvName() === 'Reko' && /Voice assistant Reko/.test(document.getElementById('rbvFab').getAttribute('aria-label'))), 'Called Reko unless changed; the button says so');
-  await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0);
+  await require('./harness').talk(page); await wait(() => window.__spoken.length > 0);
   ok(/^Hi Priya! I’m Reko\. What can I do for you\?$/.test(await lastSaid()), 'The first greeting introduces itself: ' + await lastSaid());
   ok(/🎙️ Reko/.test(await head()), 'The bar shows the name: ' + await head());
-  await page.evaluate(() => { rbvEnd(); rbv.greeted = false; }); await page.waitForTimeout(400); await page.click('#rbvFab'); await wait(() => window.__spoken.length > 1);
+  await page.evaluate(() => { rbvEnd(); rbv.greeted = false; }); await page.waitForTimeout(400); await require('./harness').talk(page); await wait(() => window.__spoken.length > 1);
   ok(/^Hi Priya! What can I do for you\?$/.test(await lastSaid()), 'Only once — the next greeting is the usual one');
   let s = await talk('What’s your name?'); ok(/^I’m Reko, your assistant in The Reckoning Books/.test(s) && /“Reko, show today’s sales”/.test(s), '“What’s your name?” → I’m Reko');
   s = await talk('Reko, what’s 5% VAT on 12400?'); ok(/620/.test(s), 'A command that starts with the name works: ' + s);
@@ -77,7 +77,7 @@ const FAKE = () => {
   ok(await page.evaluate(() => window.__installs === 1 && window.__availAsked && window.__availAsked.processLocally === true && rbvPrefs().wake === true), 'Turning it on asks the browser for its on-device speech pack');
   await page.evaluate(() => rbvEnd()); await wait(() => !!rbvWake.rec && rbvWake.rec.started);
   let w = await wakeRec(); ok(w && w.local && w.cont, 'Closed: it listens for the name, on the device only: ' + JSON.stringify(w));
-  ok(await page.evaluate(() => document.getElementById('rbvFab').classList.contains('wake') && /Listening on this device for “Nila”/.test(document.getElementById('rbvFab').title)), 'The button shows it is listening for “Nila”');
+  ok(await page.evaluate(() => document.getElementById('rekoBtn').classList.contains('is-wake') && /Listening on this device for “Nila”/.test(document.getElementById('rekoBtn').title)), 'The button shows it is listening for “Nila”');
   let n = await nSaid();
   await page.evaluate(() => window.__wakeHeard.push('who owes me the most')); await page.waitForTimeout(500);
   ok(await page.evaluate(() => !rbv.on) && await nSaid() === n, 'Speech without the name is ignored');

@@ -46,11 +46,9 @@ const FAKE = () => {
   const waitSaid = async n => wait(n => window.__spoken.length > n, n);
 
   // ---------- the button and the first-time consent ----------
-  const fab = await page.evaluate(() => { const b = document.getElementById('rbvFab'), q = document.getElementById('qaFab'), d = document.getElementById('diFab'); const r = x => x && x.getBoundingClientRect();
-    const rb = r(b), rq = r(q), rd = r(d); const over = (a, c) => a && c && !(a.right <= c.left || c.right <= a.left || a.bottom <= c.top || c.bottom <= a.top);
-    return { has: !!b, label: b && b.getAttribute('aria-label'), overQ: over(rb, rq), overD: over(rb, rd), right: rb && Math.round(window.innerWidth - rb.right) }; });
-  ok(fab.has && /Voice assistant/.test(fab.label) && !fab.overQ && !fab.overD, 'The 🎙️ voice button is on screen beside Ask Your Books and Data Interchange, not on top of them: ' + JSON.stringify(fab));
-  await page.click('#rbvFab');
+  const fab = await page.evaluate(() => { const r = document.getElementById('rekoBtn'), q = r.getBoundingClientRect(), shown = i => { const e = document.getElementById(i); return !!e && e.offsetWidth > 0; }; return { on:q.width > 0 && q.bottom <= 60, old:['rbvFab', 'qaFab', 'diFab'].filter(shown), hit:document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2).closest('#rekoBtn') === r }; });
+  ok(fab.on && fab.hit && !fab.old.length, 'One Reko button in the top bar, and no round buttons over the page: ' + JSON.stringify(fab));
+  await require('./harness').talk(page);
   const cons = await page.evaluate(() => ({ bar: !!document.querySelector('.rbv-bar'), txt: (document.querySelector('.rbv-consent') || {}).textContent || '', listening: rbv.st }));
   ok(cons.bar && /Google’s or Microsoft’s/.test(cons.txt) && /never leave this device/.test(cons.txt) && /private listening/.test(cons.txt) && cons.listening !== 'listening', 'First use explains where browser speech goes before listening, and offers private listening');
   ok((await spoken()).length === 0, 'Nothing is said or heard before the user agrees');
@@ -197,7 +195,7 @@ const FAKE = () => {
   ok(await wait(() => !rbv.on), 'Esc ends the session');
   // the first session of the day offers the briefing; "yes" reads it
   await page.evaluate(() => { localStorage.removeItem(rbvBriefKey()); rbv.greeted = false; });
-  await say('yes'); n = await nSaid(); await page.click('#rbvFab');
+  await say('yes'); n = await nSaid(); await require('./harness').talk(page);
   ok(await wait(n => window.__spoken.slice(n).some(x => /^Cash and bank/.test(x.text)), n), 'Saying “yes” to the offered briefing reads it');
   ok(await page.evaluate(() => !rbvBriefDue()), 'and it is offered only once a day');
   await page.keyboard.press('Escape'); await wait(() => !rbv.on);
@@ -205,7 +203,7 @@ const FAKE = () => {
   // ---------- hold to talk ----------
   await say('Open the day book'); await page.evaluate(() => { view = 'dashboard'; render(); window.__srCont = []; });
   n = await nSaid();
-  const fb = await page.locator('#rbvFab').boundingBox();
+  const fb = await page.locator('#rekoBtn').boundingBox();
   await page.mouse.move(fb.x + fb.width / 2, fb.y + fb.height / 2); await page.mouse.down(); await page.waitForTimeout(700);
   ok(await wait(() => view === 'daybook'), 'Holding the button listens straight away — no greeting — and acts on what was said');
   await page.mouse.up(); await waitSaid(n);
@@ -216,7 +214,7 @@ const FAKE = () => {
   ok(net.length === 0, 'With the default settings nothing is downloaded from model or library sites: ' + net.slice(0, 2).join(' '));
 
   // ---------- settings: natural voice (stand-in Kokoro) ----------
-  await page.click('#rbvFab'); await wait(() => rbv.st === 'listening');
+  await require('./harness').talk(page); await wait(() => rbv.st === 'listening');
   await page.click('[data-rbv="settings"]');
   const st = await page.evaluate(() => ({ txt: document.querySelector('.rbv-set').textContent, st: rbv.st }));
   ok(/Natural voice/.test(st.txt) && /90 MB/.test(st.txt) && /Private listening/.test(st.txt) && /150 MB/.test(st.txt) && /Ctrl\+Shift\+Space/.test(st.txt) && st.st === 'idle', 'Settings show both on-device options with their sizes, and stop listening meanwhile');
@@ -281,7 +279,7 @@ const FAKE = () => {
       speechStart(lang, cont){ window.__nat.push([lang, cont]); const ph = window.__natSay.shift();
         setTimeout(() => window.rbvNativeSpeech && window.rbvNativeSpeech(JSON.stringify({ type: 'partial', text: 'open the' })), 20);
         setTimeout(() => window.rbvNativeSpeech && window.rbvNativeSpeech(ph ? { type: 'final', text: ph, alts: [] } : { type: 'error', error: 'no-match' }), 90); } }; });
-  await page.click('#rbvFab');
+  await require('./harness').talk(page);
   ok(await page.evaluate(() => /phone’s speech service/.test((document.querySelector('.rbv-consent') || {}).textContent || '')), 'In the Android app the consent names the phone’s speech service');
   await page.click('[data-rbv="consent-yes"]');
   ok(await wait(() => view === 'reports' && reportsSelected === 'balanceSheet'), 'and it listens through the phone’s own speech recognition');
@@ -305,14 +303,10 @@ const FAKE = () => {
   await m.page.waitForTimeout(400);
   const mw = await m.page.evaluate(() => [rbvClean('You have **₹13,41,34,940.00** in cash'), rbvClean('₹5.39 L due'), rbvClean('Profit ₹2.26 Cr, down −₹29.96 L'), rbvClean('A fee of ₹250.50'), rbvClean('Margin 11.7% on 3 items')]);
   ok(mw[0] === 'You have 13.41 crore rupees in cash' && mw[1] === '5.39 lakh rupees due' && mw[2] === 'Profit 2.26 crore rupees, down minus 29.96 lakh rupees' && mw[3] === 'A fee of 250.5 rupees' && mw[4] === 'Margin 11.7% on 3 items', 'India: amounts are spoken in crore and lakh rupees: ' + JSON.stringify(mw));
-  ok(await m.page.evaluate(() => ['rbvFab', 'qaFab', 'diFab'].every(i => getComputedStyle(document.getElementById(i)).display === 'none')), 'Phone: the round buttons wait behind one button');
-  await m.page.click('#rbHelpFab'); await m.page.waitForTimeout(150);
-  const mf = await m.page.evaluate(() => { const r = id => { const e = document.getElementById(id); if(!e) return null; const b = e.getBoundingClientRect(); return b.width ? b : null; };
-    const a = r('rbvFab'), q = r('qaFab'), d = r('diFab'), bn = document.querySelector('.rb-bnav'), bb = bn && bn.getBoundingClientRect(); const over = (x, y) => x && y && !(x.right <= y.left || y.right <= x.left || x.bottom <= y.top || y.bottom <= x.top);
-    return { a: a && [Math.round(a.left), Math.round(a.top), Math.round(a.width)], over: over(a, q) || over(a, d) || (bb && bb.height ? over(a, bb) : false), sw: document.documentElement.scrollWidth }; });
-  ok(mf.a && mf.a[2] === 44 && !mf.over && mf.sw <= 390, 'Phone: a 44px voice button that doesn’t cover the other buttons or the bottom bar, no sideways scroll: ' + JSON.stringify(mf));
+  const mf = await m.page.evaluate(() => { const b = document.querySelector('.rb-bnav-reko').getBoundingClientRect(); return { old:['rbvFab', 'qaFab', 'diFab'].filter(i => { const e = document.getElementById(i); return e && e.offsetWidth > 0; }), h:Math.round(b.height), mid:Math.abs(b.left + b.width / 2 - innerWidth / 2) < 12, sw:document.documentElement.scrollWidth }; });
+  ok(!mf.old.length && mf.h >= 44 && mf.mid && mf.sw <= 390, 'Phone: Reko is in the middle of the bottom bar and nothing floats over the page: ' + JSON.stringify(mf));
   await m.page.evaluate(() => { window.__heard.push('Who owes me the most?'); });
-  await m.page.click('#rbvFab');
+  await require('./harness').talk(m.page);
   await m.page.waitForFunction(() => window.__spoken.length >= 2, null, { timeout: 6000 }).catch(() => {});
   const mb = await m.page.evaluate(() => { const b = document.querySelector('.rbv-bar').getBoundingClientRect(); const hid = id => { const e = document.getElementById(id); return !e || getComputedStyle(e).display === 'none'; };
     return { l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), bt: Math.round(b.bottom), fabsHidden: hid('qaFab') && hid('diFab') && hid('rbvFab'), sw: document.documentElement.scrollWidth, said: window.__spoken.length }; });

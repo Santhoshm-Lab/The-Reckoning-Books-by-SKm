@@ -1,0 +1,23 @@
+// h138 — the first page: a new visitor reads the words of the front page before the app has loaded.
+const fs = require('fs'), path = require('path'); const { chromium } = require('playwright'); const { open } = require('./harness');
+const FILE = process.env.RB_FILE || process.argv[2] || path.join(__dirname, '..', 'index.html');
+let pass = 0, fail = 0; const ok = (c, m, x) => { if (c) pass++; else { fail++; console.log('  FAIL', m, x === undefined ? '' : JSON.stringify(x).slice(0, 900)); } };
+const words = root => { const q = document.querySelector(root), t = e => e ? e.innerText.replace(/\s+/g, ' ').trim() : null, h = q.querySelector('h1'); return { h1:t(h), size:h && getComputedStyle(h).fontSize, nav:[...q.querySelectorAll('.landing-nav-links a')].map(a => a.textContent + a.getAttribute('href')), buttons:[...q.querySelectorAll('.landing-nav button,.landing-hero button,[class*="hero"] button')].map(b => [b.id, b.textContent.trim()].join(':')).filter((x, i, a) => x!==':' && a.indexOf(x)===i) }; };
+(async () => {
+  // the page as it is before any app code: everything up to the end of the opening screen
+  const html = fs.readFileSync(FILE, 'utf8'), early = html.slice(0, html.indexOf('</script>', html.indexOf('window.__rbBoot=')) + 9) + '</div></body></html>';
+  const b = await chromium.launch(), look = async (o = {}) => { const c = await b.newContext({ viewport:o.vp || { width:1440, height:900 } }), p = await c.newPage(); await c.route('**/*', r => /^https:\/\/rb\.test\/(\?.*)?$/.test(r.request().url()) ? r.fulfill({ status:200, contentType:'text/html', body:early }) : r.abort()); if(o.store) await p.addInitScript(s => { try{ for(const k in s) localStorage.setItem(k, s[k]); }catch(e){} }, o.store); await p.goto('https://rb.test/' + (o.at || ''), { waitUntil:'domcontentloaded' }); return p; };
+  const seen = p => p.evaluate(() => ({ first:document.getElementById('rbFirst').offsetHeight > 0, boot:document.querySelector('.rb-boot').offsetHeight > 0 }));
+  let p = await look(), r = await seen(p); ok(r.first && !r.boot, 'a new visitor sees the front page at once', r); const A = await p.evaluate(words, '#rbFirst'); ok(!!A.h1 && A.nav.length >= 5 && A.buttons.length >= 3, 'with its heading, its menu and its buttons', A);
+  await p.click('#landingLoginBtn'); r = await p.evaluate(() => window.__rbPress); ok(r==='landingLoginBtn', 'a press before the app is ready is remembered', r);
+  p = await look({ vp:{ width:390, height:844 } }); r = await p.evaluate(() => [document.getElementById('rbFirst').offsetHeight > 0, document.documentElement.scrollWidth]); ok(r[0] && r[1] <= 390, 'on a phone too, with nothing over the edge', r); const Am = await p.evaluate(words, '#rbFirst');
+  for(const [n, o] of [['someone who has been here', { store:{ rb_known:'1' } }], ['someone who chose a language', { store:{ rb_lang:'ta' } }], ['a link to a screen', { at:'#/daybook' }], ['a private customer link', { at:'?inv=abc' }]]){ r = await seen(await look(o)); ok(!r.first && r.boot, n + ' sees the opening screen, as before', r); }
+  r = await seen(await look({ at:'?utm_source=linkedin' })); ok(r.first, 'a link from a post still shows the front page', r); await b.close();
+
+  for(const [vp, W, n] of [[{ width:1440, height:900 }, A, 'computer'], [{ width:390, height:844 }, Am, 'phone']]){
+    const { browser, page, errors } = await open(FILE, { viewport:vp, secure:true }); await page.waitForFunction(() => screen==='landing' && !document.documentElement.classList.contains('rb-first')); const B = await page.evaluate(words, '#app .landing-page');
+    ok(B.h1===W.h1 && B.size===W.size, n + ': the heading is the same, and the same size, once the app is there', [W.h1, W.size, B.h1, B.size]); ok(JSON.stringify(B.nav)===JSON.stringify(W.nav), n + ': so is the menu', [W.nav, B.nav]);
+    ok(W.buttons.every(x => B.buttons.includes(x)), n + ': and every button', [W.buttons, B.buttons]); ok(!(await page.$('#rbFirst')), n + ': the early page is gone'); ok(!errors.length, n + ': no errors', errors.slice(0, 3)); await browser.close(); }
+  const { browser, page } = await open(FILE, { secure:true, initScript:() => { const o = new MutationObserver(() => { const b = document.querySelector('#rbFirst #landingLoginBtn'); if(b){ o.disconnect(); b.click(); } }); o.observe(document, { childList:true, subtree:true }); }, waitFor:() => typeof screen!=='undefined' && screen==='login' }).catch(e => ({ e })); ok(!!page, 'the remembered press opens the login page once the app is ready'); if(browser) await browser.close();
+  console.log(`h138 first screen: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
+})().catch(e => { console.log('ERR', e.message); process.exit(1); });

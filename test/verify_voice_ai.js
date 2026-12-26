@@ -49,7 +49,7 @@ const FAKE = () => {
   const form = () => page.evaluate(() => vform && view === 'voucher' ? { type: vform.type, amt: vform.entries.map(e => e.dr + e.cr).join(), led: vform.entries.map(e => e.ledgerId ? rbvLedgerName(e.ledgerId) : '').join(' | ') } : null);
   const home = () => page.evaluate(() => { view = 'dashboard'; vform = null; modal = null; render(); });
 
-  await page.click('#rbvFab'); await wait(() => window.__spoken.length > 0);
+  await require('./harness').talk(page); await wait(() => window.__spoken.length > 0);
   ok(/^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting');
 
   // ---------- off by default ----------
