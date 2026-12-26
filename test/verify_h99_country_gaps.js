@@ -9,6 +9,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
 (async () => {
   const { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } });
+  await page.clock.setFixedTime(new Date('2026-12-16T09:00:00Z')); // the dates below are written for this day
   await page.evaluate(async () => { try{ localStorage.setItem('reckoningBooksBySKm:tourDone','1'); }catch(e){}
     __fsStore.users = { ad:{ id:'ad', name:'Administrator', username:'admin', role:'admin', plan:'paid' } }; currentUser = { ...__fsStore.users.ad, isAdmin:true }; await ensureSkDemoCompany(); await loadCompanies(); });
   const go = id => page.evaluate(async id => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id===id)))); tourStep = -1; modal = null; window.__x99Today = '2026-12-16'; }, id);
