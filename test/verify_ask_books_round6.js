@@ -51,7 +51,7 @@ const UAE = [
   ['When will I get paid?', a => a.intent === 'collect', 'collections unchanged'],
 ];
 const INDIA = [
-  ['Which bills should I pay this week?', a => a.intent === 'payplan' && /no payments are needed/.test(a.text), 'no supplier bills → nothing to pay'],
+  ['Which bills should I pay this week?', a => a.intent === 'payplan' && /2 bills\W+worth\W+₹12,81,200\.00/.test(a.text), 'the bills of suppliers under Sundry Creditors, the same amount as in AR / AP'],
   ['How will this year end?', a => a.intent === 'yearend' && /books end on 30 Sep 2026/.test(a.text), 'year-end notes the books end in September'],
   ['Which expenses are creeping up?', a => a.intent === 'creep' && /Salaries/.test(a.text), 'creeping expenses compare like with like (books end in September)'],
   ['Any recurring payments?', a => a.intent === 'recurring' && Number(a.rows) > 0, 'recurring payments in the India books'],
