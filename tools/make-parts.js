@@ -19,7 +19,7 @@ async function look(id, phone) {
   for (const m of mods) { await page.evaluate(m => { modal = null; view = m; render(); }, m).catch(() => {}); await wait(120); const n = await page.evaluate(s => document.querySelectorAll(s).length, sel);
     for (let i = 0; i < Math.min(n, 30); i++) { await page.evaluate(([i, m, s]) => { if (view !== m) { view = m; render(); } modal = null; const e = document.querySelectorAll(s)[i]; if (e) e.click(); }, [i, m, sel]).catch(() => {}); await wait(25); } }
   await wait(500); const later = await used(), own = PARTS_OF[CO[id]]; await browser.close();
-  const note = (L, when) => { for (const x of L) { const i = x.indexOf(':'), p = x.slice(0, i), n = x.slice(i + 1); if (p === 'words') continue; if (p === 'rest' || p === 'lists') { if (when < 3) main.add(n); } else if (when === 1) main.add(n); else if (!own.includes(p)) (when === 2 ? main : rest).add(n); } };
+  const note = (L, when) => { for (const x of L) { const i = x.indexOf(':'), p = x.slice(0, i), n = x.slice(i + 1); if (p === 'words' || p === 'tahi') continue; if (p === 'rest' || p === 'lists') { if (when < 3) main.add(n); } else if (when === 1) main.add(n); else if (!own.includes(p)) (when === 2 ? main : rest).add(n); } };
   note(first, 1); note(dash, 2); note(later, 3); console.log(`${id}${phone ? ' on a phone' : ''}: ${first.length + dash.length} pieces while opening, ${later.length} later`);
 }
 // the admin app and the "try the demo" link open on screens of their own

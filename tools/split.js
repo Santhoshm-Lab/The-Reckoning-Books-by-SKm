@@ -5,6 +5,7 @@
 //   rest    the other screens; fetched by itself as soon as the app has opened
 //   in, us, uk, ae, af (shared African, Saudi and Russian screens), ke, bw, gh, ng, sa, ru    one country's screens and rules
 //   words   the Arabic and Russian words
+//   tahi    the Tamil and Hindi words of h141 (RB_TR141)
 //
 // index.html is not changed and nothing in it has to be written differently. The code of a part is the same text; in
 // the main file a short stand-in with the same name takes its place. A stand-in that is used before its part has
@@ -75,10 +76,13 @@ function runtime(files, names, consts, partsOf) {
   // fetch a part in the background; true when it is here
   const want = G.__rbWant = p => D[p] ? Promise.resolve(true) : !files[p] ? Promise.resolve(false) : tags[p] || (tags[p] = new Promise(done => { const s = document.createElement('script'); s.async = true; s.src = files[p];
     s.onload = () => { done(!!D[p]); keep(p); }; s.onerror = () => { delete tags[p]; s.remove(); done(false); }; document.head.appendChild(s); }));
+  G.__rbHere = p => !files[p] || !!D[p];
+  const tahi = () => { try { return rbLang === 'ta' || rbLang === 'hi'; } catch (e) { return false; } };
+  try { if (/^(ta|hi)$/.test(localStorage.getItem('rb_lang') || '')) want('tahi'); } catch (e) {}
   G.__rbPartsOf = c => (partsOf[c] || []).filter(p => files[p]);
   // a company opens once its country's part is here, so its screens never wait
   G.__rbHook = open => async function (c) {
-    const need = ['rest', ...G.__rbPartsOf((c && c.country) || 'India')]; try { if (rbCoLangWanted(c)) need.push('words'); } catch (e) {}
+    const need = ['rest', ...G.__rbPartsOf((c && c.country) || 'India')]; try { if (rbCoLangWanted(c)) need.push('words'); } catch (e) {} if (tahi()) need.push('tahi');
     for (let i = need.length; i--;) if (!files[need[i]] || D[need[i]]) need.splice(i, 1);
     if (need.length) {
       const slow = setTimeout(() => { try { toast('Loading your accounts…'); } catch (e) {} }, 600), got = await Promise.all(need.map(want)); clearTimeout(slow);
@@ -88,8 +92,8 @@ function runtime(files, names, consts, partsOf) {
   };
   // the countries of a person's own companies, before they open one
   G.__rbAhead = list => { const own = (list || []).filter(c => c && !c.sharedDemo && !(typeof isSharedDemoId === 'function' && isSharedDemoId(c.id))).slice(0, 40); setTimeout(() => new Set(own.flatMap(c => G.__rbPartsOf(c.country || 'India'))).forEach(want), 500); };
-  // switching a company to Arabic or Russian: the words first, then the switch
-  G.__rbTongue = set => function (l) { if ((l !== 'ar' && l !== 'ru') || D.words || !files.words) return set.apply(this, arguments); want('words').then(ok => ok ? set.call(this, l) : say()); };
+  // switching the language: the words first, then the switch
+  G.__rbTongue = set => function (l) { const p = l === 'ar' || l === 'ru' ? 'words' : l === 'ta' || l === 'hi' ? 'tahi' : ''; if (!p || D[p] || !files[p]) return set.apply(this, arguments); want(p).then(ok => ok ? set.call(this, l) : say()); };
   // the rest: at once when it is already saved on this device, otherwise when the page has finished loading
   const later = () => setTimeout(() => want('rest'), 300); let own = false; try { own = !!navigator.serviceWorker.controller; } catch (e) {}
   if (own) setTimeout(() => want('rest'), 0); else if (document.readyState === 'complete') later(); else G.addEventListener('load', later);
@@ -127,6 +131,9 @@ function split(code, lists, opts = {}) {
   const W = items.filter(it => WORDS.includes(it.name) && it.kind === 'c'), wordy = items.filter(it => !WORDS.includes(it.name) && !it.kind && WORDS.some(w => it.refs.has(w)));
   const own = new Set(WORDS), tidy = it => { const loc = new Set(); each(it.n, n => { const add = p => each(p, (x, q, k) => { if (isName(x, q, k)) loc.add(x.name); }); if (n.type === 'VariableDeclarator') add(n.id); if (n.params) n.params.forEach(add); if (n.type === 'CatchClause' && n.param) add(n.param); }); return [...it.refs].every(r => loc.has(r) || own.has(r) || WORDS_MAY_USE.has(r)); };
   if (W.length === WORDS.length && W.every(it => plain(it.init, own)) && wordy.every(tidy)) { for (const it of W) it.part = 'words'; for (const it of wordy) { it.part = 'words'; it.kind = 's'; } }
+
+  // the Tamil and Hindi words: one text
+  for (const it of items) if (it.name === 'RB_TR141' && it.kind === 'c' && count[it.name] === 1 && plain(it.init, new Set())) it.part = 'tahi';
 
   // 3. fixed lists and texts, when nothing outside the part uses them, or when they are listed as not needed for opening
   for (let k = 0; k < 6; k++) for (const it of items) if (it.kind === 'c' && it.part === 'main' && count[it.name] === 1 && can(it)) {
