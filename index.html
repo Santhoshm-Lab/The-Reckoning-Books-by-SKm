@@ -11400,12 +11400,28 @@ const RBZ = (function(){
       const p = origUpdate.call(this, out); after(); return { p };
     }));
   };
+  // The records under a company, by name only: attachments are big, and need not be downloaded to be deleted.
+  async function refsIn(ref, sub){
+    try{
+      const u = firebase.auth().currentUser, h = { 'Content-Type':'application/json', Authorization:'Bearer ' + await u.getIdToken() };
+      try{ if(RB_APPCHECK_SITE_KEY){ const t = await firebase.appCheck().getToken(false); if(t && t.token) h['X-Firebase-AppCheck'] = t.token; } }catch(e){}
+      const r = await fetch('https://firestore.googleapis.com/v1/projects/' + FIREBASE_CONFIG.projectId + '/databases/(default)/documents/' + ref.path + ':runQuery', { method:'POST', headers:h,
+        body: JSON.stringify({ structuredQuery:{ select:{ fields:[{ fieldPath:'__name__' }] }, from:[{ collectionId:sub }] } }) });
+      if(r.ok) return (await r.json()).filter(x => x.document).map(x => ref.collection(sub).doc(x.document.name.split('/').pop()));
+    }catch(e){}
+    // from the server only: without a connection the device's own copy would say "nothing there"
+    return (await origQueryGet.call(ref.collection(sub), { source:'server' })).docs.map(d => d.ref);
+  }
   // Deleting a company also deletes its list pieces (first: the rules check the company document).
   const origDelete = FS.DocumentReference.prototype.delete;
   FS.DocumentReference.prototype.delete = function(){
     const path = this.path;
     if(!/^companies\/[^\/]+$/.test(path)) return origDelete.apply(this, arguments);
     return run(path, async () => {
+      for(const sub of ['attachments', 'archives']){ // h134. If this fails for lack of a connection, nothing else is deleted and the person can try again
+        try{ const refs = await refsIn(this, sub); for(let i = 0; i < refs.length; i += 40) await Promise.all(refs.slice(i, i + 40).map(r => origDelete.call(r))); }
+        catch(e){ if(!isDenied(e)) throw e; }
+      }
       try{
         const qs = await origQueryGet.call(this.collection(PIECES));
         await Promise.all(qs.docs.map(d => origDelete.call(d.ref)));
@@ -14868,7 +14884,12 @@ async function groupCreateUserAccount(draft){
       groupOwnerId: currentUser.id,
       createdAt: new Date().toISOString(), lastLoginAt: null,
     };
+    // h134: the database lets an account into this group only with this invitation. (Older rules do not know it and refuse
+    // this write; they do not ask for it either, so carry on.)
+    const invite = db.collection('groupInvites').doc(cred.user.uid);
+    try{ await invite.set({ groupOwnerId: currentUser.id, at: firebase.firestore.FieldValue.serverTimestamp() }); }catch(e){ console.warn('Group invitation not saved', e); }
     await secDb.collection('users').doc(cred.user.uid).set(profile);
+    invite.delete().catch(()=>{}); // used up; it also runs out by itself
     await secDb.collection('usernames').doc(usernameKey).set({ email: draft.email, uid: cred.user.uid });
     try{ await secAuth.signOut(); }catch(e){}
     return profile;
@@ -44498,17 +44519,22 @@ function adminSupportTab(){
 // has to look up THAT uid's own groupOwnerId to decide whether it's inside the requesting Support
 // user's group. A full Administrator (role=='admin') still sees everything, same as before.
 // Nov 2026 security round: Team Access teammates are server-side read-only; company ownerId/groupId are immutable for
-// non-administrators. Everything else is unchanged from the previous rules.
+// non-administrators.
+// Dec 2026 (h134): blocking counts in the database, group members join by invitation, frozen companies cannot be deleted.
 const RECOMMENDED_FIRESTORE_RULES = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function isSignedIn() { return request.auth != null; }
     function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
     function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function isAdmin() { return isSignedIn() && myProfile().role == 'admin'; }
+    // h134: "blocked" counts in the database too, not only on the login page. An account without a profile is not blocked.
+    function isActive() {
+      return isSignedIn() && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || myProfile().get('blocked', false) != true);
+    }
+    function isAdmin() { return isActive() && myProfile().role == 'admin'; }
     // Support is a scoped group admin — they may only touch their own group (the users whose
     // users/{uid}.groupOwnerId equals their own uid), never the whole platform like isAdmin() can.
-    function isSupport() { return isSignedIn() && myProfile().role == 'support'; }
+    function isSupport() { return isActive() && myProfile().role == 'support'; }
     // Cross-document lookup used to decide whether some OTHER uid (the owner of a company, a
     // support ticket, or the target of an audit-log entry) belongs to the requesting Support user's
     // group. Guarded with exists() so a stray/missing uid can never error the whole rule evaluation.
@@ -44527,6 +44553,21 @@ service cloud.firestore {
       return uid != null && exists(/databases/$(database)/documents/users/$(uid))
         && get(/databases/$(database)/documents/users/$(uid)).data.role == 'support';
     }
+    // h134: a new account joins a group only with an invitation that this group's Support account wrote for exactly
+    // this account, in the last 15 minutes (the app writes it while it creates the member's account).
+    function invitedBy(ownerUid) {
+      return exists(/databases/$(database)/documents/groupInvites/$(request.auth.uid))
+        && get(/databases/$(database)/documents/groupInvites/$(request.auth.uid)).data.groupOwnerId == ownerUid
+        && request.time < get(/databases/$(database)/documents/groupInvites/$(request.auth.uid)).data.at + duration.value(15, 'm');
+    }
+    function soundsLikeAdmin(name) { return string(name).lower().matches('(?s).*administrator.*'); }
+
+    match /groupInvites/{uid} {
+      allow create, update: if isSupport() && uid != request.auth.uid && request.resource.data.keys().hasOnly(['groupOwnerId','at'])
+        && request.resource.data.groupOwnerId == request.auth.uid && request.resource.data.at == request.time;
+      allow delete: if isAdmin() || (isSupport() && resource.data.groupOwnerId == request.auth.uid);
+      allow get, list: if isAdmin();
+    }
 
     match /users/{uid} {
       // A Support user may fetch/list their own group's member docs (groupOwnerId lives right on
@@ -44543,18 +44584,16 @@ service cloud.firestore {
       // by an existing Administrator. (The very first Administrator account is created by a one-time
       // manual write in the Firebase Console, never through this client-facing rule.)
       // groupOwnerId, if present, must reference a real account whose role is actually 'support' --
-      // see isSupportUid() above. This doesn't yet verify the new account was invited by that specific
-      // Support user (that would need a pending-invite record or a server-side function, which this
-      // client-only app doesn't have), but it closes the simpler gap: a crafted profile could
-      // previously claim group membership under ANY uid, including one that never existed or wasn't a
-      // Support account at all.
+      // see isSupportUid() above -- and that Support account must have invited this account (see invitedBy()).
       // Dec 2026: the Administrator's "Pause new sign-ups" switch (settings/platform.signupsOff) is enforced here.
       allow create: if isOwner(uid)
         && !(exists(/databases/$(database)/documents/settings/platform) && get(/databases/$(database)/documents/settings/platform).data.get('signupsOff', false) == true)
         && (!('role' in request.resource.data) || request.resource.data.role == 'user')
         && (!('plan' in request.resource.data) || request.resource.data.plan == 'free')
-        && !('featureOverrides' in request.resource.data)
-        && (!('groupOwnerId' in request.resource.data) || request.resource.data.groupOwnerId == null || isSupportUid(request.resource.data.groupOwnerId));
+        && request.resource.data.keys().hasOnly(['id','name','username','usernameLower','mobile','email','role','plan','planExpiry','createdAt','lastLoginAt','groupOwnerId','teamOwnerId'])
+        && request.resource.data.get('planExpiry', null) == null
+        && (!('groupOwnerId' in request.resource.data) || request.resource.data.groupOwnerId == null ||
+          (isSupportUid(request.resource.data.groupOwnerId) && invitedBy(request.resource.data.groupOwnerId)));
       // A Support user may edit their own group members' everyday profile fields — including
       // block/unblock and Feature Overrides — but never role, groupOwnerId or groupUserLimit, so a
       // Support user can never promote themselves, re-home a member into someone else's group, or
@@ -44574,12 +44613,12 @@ service cloud.firestore {
         isSupport() && resource.data.groupOwnerId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','mobile','email','blocked','featureOverrides'])
       ) || (
-        resource.data.teamOwnerId == request.auth.uid &&
+        isActive() && resource.data.teamOwnerId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blocked']) &&
         request.resource.data.blocked == true
       ) || (
         isOwner(uid) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','mobile','email','lastLoginAt','forceLogoutRequested','groupName','diLastSeen','lastActiveAt'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','mobile','email','lastLoginAt','forceLogoutRequested','groupName','diLastSeen','lastActiveAt','quickReplies'])
       );
       // A doc with protected==true can never be deleted through this rule, by anyone — not even a
       // full Administrator. This is meant for the one primary/root Administrator account, so it can
@@ -44642,7 +44681,7 @@ service cloud.firestore {
       // companyTeamCreateUserAccount() in the app) — deliberately narrower than groupId's whole-group
       // sharing above, so inviting someone to one company never exposes an owner's other companies.
       function isTeamMember() { return 'teamMemberIds' in resource.data && request.auth.uid in resource.data.teamMemberIds; }
-      allow get: if isSignedIn() && (
+      allow get: if isActive() && (
         companyId == 'co_demo' ||
         companyId == 'co_skdemo' ||
         companyId == 'co_uaedemo' ||
@@ -44662,7 +44701,7 @@ service cloud.firestore {
         (resource.data.groupId != null && resource.data.groupId == myGroupId()) ||
         isTeamMember()
       );
-      allow list: if isSignedIn() && (
+      allow list: if isActive() && (
         isAdmin() ||
         resource.data.ownerId == request.auth.uid ||
         (resource.data.groupId != null && resource.data.groupId == myGroupId()) ||
@@ -44671,22 +44710,10 @@ service cloud.firestore {
       // groupId can only ever be set to the CREATOR's own real group affiliation (or left null for
       // an independent, ungrouped account) — never to an arbitrary value, so a company can't be
       // planted inside a group its creator doesn't actually belong to.
-      allow create: if isSignedIn() && (
-        companyId == 'co_demo' ||
-        companyId == 'co_skdemo' ||
-        companyId == 'co_uaedemo' ||
-        companyId == 'co_kedemo' ||
-        companyId == 'co_bwdemo' ||
-        companyId == 'co_ghdemo' ||
-        companyId == 'co_usdemo' ||
-        companyId == 'co_ukdemo' ||
-        companyId == 'co_iedemo' ||
-        companyId == 'co_ukstdemo' ||
-        companyId == 'co_iestdemo' ||
-        companyId == 'co_rudemo' ||
-        companyId == 'co_sademo' ||
-        companyId == 'co_ngdemo' ||
-        (request.resource.data.ownerId == request.auth.uid &&
+      // h134: the shared demo companies are put in place by the Administrator only.
+      allow create: if isActive() && (isAdmin() ||
+        (!(companyId in ['co_demo','co_skdemo','co_uaedemo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo']) &&
+         request.resource.data.ownerId == request.auth.uid &&
          (request.resource.data.groupId == null || request.resource.data.groupId == myGroupId()))
       );
       // Nov 2026 hardening: a Company Team Access teammate is READ-ONLY on the server, not just in the
@@ -44697,7 +44724,7 @@ service cloud.firestore {
       // them, so a group member or owner can't hand a company to another account or plant it in a
       // group it doesn't belong to. Only an Administrator can move a company.
       // Dec 2026: a company the Administrator has frozen (frozen == true) is read-only for everyone else.
-      allow update: if isSignedIn() && (
+      allow update: if isActive() && (
         isAdmin() ||
         (resource.data.get('frozen', false) != true &&
          (resource.data.ownerId == request.auth.uid ||
@@ -44708,11 +44735,11 @@ service cloud.firestore {
       // Deletion is deliberately narrower than read/write: only an Administrator, the Support user
       // who administers this group, or a fully independent (ungrouped) owner may delete a company —
       // an ordinary grouped 'user' account (or a Company Team Access teammate) cannot delete shared
-      // data outright.
-      allow delete: if isSignedIn() && (
-        isAdmin() ||
-        (isSupport() && resource.data.groupId == request.auth.uid) ||
-        (resource.data.ownerId == request.auth.uid && resource.data.groupId == null)
+      // data outright. h134: a frozen company cannot be deleted either, except by an Administrator.
+      allow delete: if isActive() && (
+        isAdmin() || (resource.data.get('frozen', false) != true && (
+          (isSupport() && resource.data.groupId == request.auth.uid) ||
+          (resource.data.ownerId == request.auth.uid && resource.data.groupId == null)))
       );
     }
     match /companies/{companyId}/attachments/{attachmentId} {
@@ -44727,14 +44754,14 @@ service cloud.firestore {
       // blow past Firestore's 1 MiB cap. Employee documents are additionally encrypted client-side
       // before they ever reach this collection, so even someone with direct rules-bypassing database
       // access (a leaked service account, a raw export) gets ciphertext, not the document itself.
-      allow get, list: if isSignedIn() && (
+      allow get, list: if isActive() && (
         companyDoc().ownerId == request.auth.uid || isAdmin() ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
         isTeamMember()
       );
       // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
       // and nobody but the Administrator writes to a frozen company.
-      allow create, update, delete: if isSignedIn() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
         companyDoc().ownerId == request.auth.uid ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
       )));
@@ -44748,14 +44775,14 @@ service cloud.firestore {
       // viewer needs (see archiveFY()/archivedFYModal()). Same visibility/write shape as the
       // attachments subcollection right above: kept off the main company document so an older
       // business's full voucher history can never blow past Firestore's 1 MiB cap on that one doc.
-      allow get, list: if isSignedIn() && (
+      allow get, list: if isActive() && (
         companyDoc().ownerId == request.auth.uid || isAdmin() ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
         isTeamMember()
       );
       // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
       // and nobody but the Administrator writes to a frozen company.
-      allow create, update, delete: if isSignedIn() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
         companyDoc().ownerId == request.auth.uid ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
       )));
@@ -44768,15 +44795,15 @@ service cloud.firestore {
       // "Can update work", the teammate's changes to tasks, documents, notes and hours are kept here, in one record that
       // only that teammate can write; the app puts them on top of the company's own Firm Mode records.
       function canWork() { return isTeamMember() && companyDoc().get(['teamMembers', request.auth.uid, 'permissions', 'firm'], '') == 'work'; }
-      allow get, list: if isSignedIn() && (
+      allow get, list: if isActive() && (
         companyDoc().ownerId == request.auth.uid || isTeamMember() || isAdmin() ||
         (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId())
       );
-      allow create, update: if isSignedIn() && uid == request.auth.uid && companyDoc().get('frozen', false) != true && canWork()
+      allow create, update: if isActive() && uid == request.auth.uid && companyDoc().get('frozen', false) != true && canWork()
         && request.resource.data.keys().hasOnly(['by','at','r'])
         && request.resource.data.by is string && request.resource.data.by.size() <= 60
         && request.resource.data.at is string && request.resource.data.r is map;
-      allow delete: if isSignedIn() && (companyDoc().ownerId == request.auth.uid || isAdmin() || (isSupport() && companyDoc().get('groupId', null) == request.auth.uid));
+      allow delete: if isActive() && (companyDoc().ownerId == request.auth.uid || isAdmin() || (isSupport() && companyDoc().get('groupId', null) == request.auth.uid));
     }
     match /companies/{companyId}/rbchunks/{pieceId} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
@@ -44786,13 +44813,13 @@ service cloud.firestore {
       // in pieces here, so the company is no longer limited by the 1 MiB cap on its own document (see
       // RBZ in the app). Same visibility/write shape as the archives above; the shared demo companies'
       // pieces are readable by every signed-in user, like the demo company documents themselves.
-      allow get, list: if isSignedIn() && (
+      allow get, list: if isActive() && (
         companyId in ['co_demo','co_skdemo','co_uaedemo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo'] ||
         companyDoc().ownerId == request.auth.uid || isAdmin() ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
         isTeamMember()
       );
-      allow create, update, delete: if isSignedIn() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
         companyDoc().ownerId == request.auth.uid ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
       )));
@@ -44807,7 +44834,8 @@ service cloud.firestore {
         && request.resource.data.name is string && request.resource.data.name.size() <= 100
         && request.resource.data.username is string && request.resource.data.username.size() <= 40
         && request.resource.data.mobile is string && request.resource.data.mobile.size() <= 20
-        && request.resource.data.email is string && request.resource.data.email.size() <= 200;
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200
+        && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40;
       allow get, delete: if request.auth != null && request.auth.token.email != null
         && request.auth.token.email.lower() == resource.data.email;
       allow list: if isAdmin();
@@ -44830,10 +44858,10 @@ service cloud.firestore {
       }
       allow get: if true;
       allow list: if false;
-      allow create: if isSignedIn() && token.matches('^[A-Za-z0-9]{40}$') && validInvoice(request.resource.data) && canEditCompany(request.resource.data.cid);
-      allow update: if (isSignedIn() && request.resource.data.cid == resource.data.cid && validInvoice(request.resource.data) && canEditCompany(resource.data.cid))
+      allow create: if isActive() && token.matches('^[A-Za-z0-9]{40}$') && validInvoice(request.resource.data) && canEditCompany(request.resource.data.cid);
+      allow update: if (isActive() && request.resource.data.cid == resource.data.cid && validInvoice(request.resource.data) && canEditCompany(resource.data.cid))
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenAt']) && request.resource.data.seenAt == request.time);
-      allow delete: if isSignedIn() && canEditCompany(resource.data.cid);
+      allow delete: if isActive() && canEditCompany(resource.data.cid);
     }
     match /settings/{docId} {
       allow get: if true;
@@ -44850,7 +44878,12 @@ service cloud.firestore {
       // tickets back, even though "get" already allows reading one by its own id. This is what makes
       // refreshMyTickets()/checkTicketUpdatesOnce() (which both query, not get-by-id) work at all.
       allow list:   if isAdmin() || (isSupport() && groupOwnerOf(resource.data.userId) == request.auth.uid) || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      // h134: a new ticket starts open and without an answer; only the people who handle tickets can add those.
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'open' && request.resource.data.get('adminNote', '') == ''
+        && !request.resource.data.keys().hasAny(['approved','approvedAt','approvedBy','amountReceived','planApplied','validUntil','provisioned','provisionedAt','provisionedLimit','rejected','rejectedAt','escalated','escalatedAt','escalatedBy'])
+        && request.resource.data.subject is string && request.resource.data.subject.size() <= 500
+        && request.resource.data.message is string && request.resource.data.message.size() <= 20000;
       // A Support user may update (status, admin note, escalate) tickets from their own group; the
       // ticket's own author may still only flip seenByUser to dismiss the "updated" badge — every
       // other field, including status and adminNote, stays admin/group-admin-only.
@@ -44866,7 +44899,10 @@ service cloud.firestore {
       // which is the entire reason this is its own narrow collection instead of piggybacking on
       // something broader.
       allow create: if request.resource.data.keys().hasOnly(['id','email','createdAt','source'])
-        && request.resource.data.email is string && request.resource.data.email.size() < 200;
+        && request.resource.data.email is string && request.resource.data.email.size() < 200
+        && request.resource.data.id == signupId && signupId.size() <= 60
+        && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40
+        && request.resource.data.source is string && request.resource.data.source.size() <= 40;
       allow get, list, update, delete: if isAdmin();
     }
     match /errorLog/{entryId} {
@@ -44892,15 +44928,21 @@ service cloud.firestore {
       // h103 (Dec 2026): every account also has its OWN private line with the Administrator (type 'admin',
       // groupOwnerId = that account's uid), so the Administrator can message anyone first. Nobody can read
       // or write another person's line.
-      allow get, list: if isSignedIn() && (isAdmin() ||
+      allow get, list: if isActive() && (isAdmin() ||
         (isSupport() && resource.data.groupOwnerId == request.auth.uid) ||
         (resource.data.type == 'admin' && resource.data.groupOwnerId == request.auth.uid) ||
         (resource.data.type == 'group' && resource.data.groupOwnerId == myGroupId()));
-      allow create: if isSignedIn() && (isAdmin() ||
+      // h134: a thread's id always follows from its type and owner, so nobody can take the id of another person's line,
+      // and only an Administrator can appear as "Administrator".
+      function nameOk() {
+        return isAdmin() || !soundsLikeAdmin(request.resource.data.get('lastSenderName', ''))
+          || (resource != null && request.resource.data.get('lastSenderName', '') == resource.data.get('lastSenderName', ''));
+      }
+      allow create: if isActive() && nameOk() && (isAdmin() || threadId == request.resource.data.type + '_' + request.resource.data.groupOwnerId) && (isAdmin() ||
         (isSupport() && request.resource.data.groupOwnerId == request.auth.uid) ||
         (request.resource.data.type == 'admin' && request.resource.data.groupOwnerId == request.auth.uid) ||
         (request.resource.data.type == 'group' && request.resource.data.groupOwnerId == myGroupId()));
-      allow update: if isSignedIn()
+      allow update: if isActive() && nameOk()
         && request.resource.data.groupOwnerId == resource.data.groupOwnerId
         && request.resource.data.get('type', null) == resource.data.get('type', null) && (isAdmin() ||
         (isSupport() && resource.data.groupOwnerId == request.auth.uid) ||
@@ -44913,7 +44955,7 @@ service cloud.firestore {
       // A 'group' message is visible to the whole group; an 'admin' message is visible only to that
       // one Support account and to any full Administrator -- never to the Support account's own team,
       // and never to a different Support account's admin thread.
-      allow get, list: if isSignedIn() && (
+      allow get, list: if isActive() && (
         isAdmin() ||
         (resource.data.threadType == 'group' && resource.data.groupOwnerId == myGroupId()) ||
         (resource.data.threadType == 'admin' && resource.data.groupOwnerId == request.auth.uid)
@@ -44924,8 +44966,10 @@ service cloud.firestore {
       // pinned group-wide-announcement flag) can only ever be set true by a Support account posting
       // into its own group thread -- the client already gates this in the UI, but the rule is the
       // real enforcement, same convention as everywhere else in this file.
-      allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid &&
+      allow create: if isActive() && request.resource.data.senderId == request.auth.uid &&
         request.resource.data.text is string && request.resource.data.text.size() < 4000 &&
+        (isAdmin() || (!soundsLikeAdmin(request.resource.data.get('senderName', '')) && request.resource.data.get('senderRole', 'user') != 'admin'
+          && (request.resource.data.get('senderRole', 'user') != 'support' || isSupport()))) &&
         (!('broadcast' in request.resource.data) || request.resource.data.broadcast == false ||
           (isSupport() && request.resource.data.threadType == 'group')) && (
           isAdmin() ||
@@ -44940,8 +44984,8 @@ service cloud.firestore {
       // could read that group's messages (so the sender can see who's seen their announcement),
       // writable only as a create-once record of the signed-in user's own view, and never editable
       // or removable afterwards (not even by the viewer themselves).
-      allow get, list: if isSignedIn() && (isAdmin() || resource.data.groupOwnerId == myGroupId() || resource.data.groupOwnerId == request.auth.uid);
-      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid &&
+      allow get, list: if isActive() && (isAdmin() || resource.data.groupOwnerId == myGroupId() || resource.data.groupOwnerId == request.auth.uid);
+      allow create: if isActive() && request.resource.data.uid == request.auth.uid &&
         (isAdmin() || request.resource.data.groupOwnerId == myGroupId() || request.resource.data.groupOwnerId == request.auth.uid);
       allow update, delete: if false;
     }
@@ -71073,7 +71117,7 @@ document.addEventListener('click', e=>{
   auditExport(adminAuditCurrentList(), x.dataset.auditExport);
 });
 // Messages the Administrator sends show "Administrator", never the owner's own name.
-function diSenderName(u){ return u && u.role==='admin' ? 'Administrator' : ((u && (u.name || u.username)) || 'User'); }
+function diSenderName(u){ if(u && u.role==='admin') return 'Administrator'; return [u && u.name, u && u.username].find(n => n && !/administrator/i.test(n)) || 'User'; } // h134: nobody else can be called that
 function diNormalizeSenders(rows){ (rows||[]).forEach(r=>{ if(r && r.senderRole==='admin') r.senderName = 'Administrator'; }); return rows; }
 
 /* =====================================================================================================
@@ -72543,7 +72587,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h133 · 25 Dec 2026';
+const RB_BUILD = 'h134 · 26 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
