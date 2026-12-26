@@ -21,7 +21,7 @@ const INDIA = [
   ['What is my break-even point?', a => a.intent === 'whatif' && a.title === 'Break-even point' && /\/month$/.test(a.value), 'break-even'],
   ['What if?', a => a.intent === 'whatif' && a.title === 'What if…' && /Tell me the change/.test(a.text), 'what if with nothing to change → examples'],
   ['What should I reorder?', a => a.intent === 'lowstock', '“should I reorder” is still low stock'],
-  ['Draft a payment reminder', a => a.intent === 'remind' && /No customer has an overdue invoice/.test(a.text), 'reminder: nobody overdue'],
+  ['Draft a payment reminder', a => a.intent === 'remind' && a.value === '2' && /overdue invoices/.test(a.text), 'reminder: the two late customers'],
   ['Are my books ready to close?', a => a.intent === 'bookscheck' && /^\d+\/100 · [ABCD]$/.test(a.value) && a.rows >= 11 && /GSTIN/.test(a.rowsText), 'books check (India asks for GSTIN)'],
   ['How do I close my books?', a => a.intent === 'kb', '“how do I close my books” stays help'],
   ['Widget A vs Widget B', a => a.intent === 'compare2' && a.title === 'Widget A vs Widget B' && a.rows >= 6 && /margin/.test(a.text), 'two items side by side'],
