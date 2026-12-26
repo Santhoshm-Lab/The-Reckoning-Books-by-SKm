@@ -18,7 +18,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   const sh = await page.evaluate(() => { const d = __fsStore.companies.co_demo || {}; return { ids:companies.map(c => c.id), name:d.name, owner:d.ownerId, country:d.country, size:JSON.stringify(d).length, ver:d.demoVersion }; });
   ok(sh.ids.includes('co_demo') && sh.name==='Demo Trading Co. (UAE Model)' && sh.owner===null && sh.country==='United Arab Emirates', 'a normal user sees “Demo Trading Co. (UAE Model)” in the company list: ' + JSON.stringify({ ...sh, ids:sh.ids.join(',') }));
   ok(sh.size < 850000, 'the demo document stays well inside Firestore’s 1 MiB limit: ' + sh.size + ' bytes');
-  ok(await page.evaluate(() => /companyId == 'co_demo'/.test(RECOMMENDED_FIRESTORE_RULES) && (RECOMMENDED_FIRESTORE_RULES.match(/companyId == 'co_demo'/g)||[]).length===2), 'co_demo is already readable and creatable under the published Firestore rules (no rules change needed)');
+  ok(await page.evaluate(() => (RECOMMENDED_FIRESTORE_RULES.match(/companyId == 'co_demo'/g)||[]).length===1 && /isAdmin\(\) \|\|\s+\(!\(companyId in \['co_demo',/.test(RECOMMENDED_FIRESTORE_RULES)), 'the rules let everybody signed in read co_demo; since h134 only the Administrator puts it in place');
   ok(await page.evaluate(async () => { await retireOldDemoCompany(); return !!__fsStore.companies.co_demo; }), 'the old “retire co_demo” clean-up no longer deletes it');
 
   // ---- 2. open it: read-only for a user, editable for the Administrator
