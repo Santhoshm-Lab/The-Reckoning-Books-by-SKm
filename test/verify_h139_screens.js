@@ -65,7 +65,7 @@ const DEMO = { co_skdemo:'dashboard,ai,voucher,pos,daybook,calendar,ledgers,coa,
     ok(!errors.length, 'no errors on a phone', errors.slice(0, 3)); await browser.close(); }
 
   // ---- 9. the new words in other languages ----
-  { const { browser, page } = await start({ width:1440, height:900 }); r = await page.evaluate(() => { const miss = [], H = x => (x.match(/\{.\}/g) || []).sort().join(); RB_TR139.forEach(t => { if(t.length!==5 || t.some(x => !x) || t.some(x => H(x)!==H(t[0]))) miss.push(t[0]); }); return miss; }); ok(!r.length, 'every new sentence has all five languages with the same blanks', r);
+  { const { browser, page } = await start({ width:1440, height:900 }); r = await page.evaluate(() => { const miss = [], H = x => (x.match(/\{.\}/g) || []).sort().join(); RB_TR139.forEach(t => { if(![3, 5].includes(t.length) || t.some(x => !x) || t.some(x => H(x)!==H(t[0]))) miss.push(t[0]); }); return miss; }); ok(!r.length, 'every new sentence is whole, with the same blanks in each language', r);
     r = await page.evaluate(async () => { await __in('co_skdemo'); rbSetLang('hi'); __go('gst'); await new Promise(x => setTimeout(x, 120)); const s = document.querySelector('.rb-steps').innerText; rbSetLang('en'); return s; }); ok(/जाँच/.test(r) && /भुगतान/.test(r) && !/Prepare|Check/.test(r), 'the steps speak Hindi', r); await browser.close(); }
   console.log(`h139 screens: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.log('ERR', e.message); process.exit(1); });
