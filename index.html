@@ -10915,7 +10915,7 @@ const RBZ = (function(){
   const SEG_AVG = 1024, SEG_MIN = 256, SEG_MAX = 4096, SEG_RAW_MAX = 900 * 1024; // piece sizing
   const PIECES = 'rbchunks';
   const DAY = 86400000, FRESH_MS = 20 * DAY, GC_MS = 30 * DAY;
-  const PATH_RE = /^companies\/[^\/]+(\/archives\/[^\/]+)?$/;
+  const PATH_RE = /^(?:companies|teambooks)\/[^\/]+(\/archives\/[^\/]+)?$/; // teambooks: the copy without payroll (h135)
   const canZip = typeof CompressionStream === 'function' && typeof TextEncoder === 'function' && typeof Response === 'function';
   const R = { canZip, enabled: typeof TextEncoder === 'function', ratio: {}, plain: {}, man: {}, gcs: {}, seg: {}, segOK: null, PATH_RE, KEEP, MIN_ZIP };
   // On a preview website (Firebase preview channels have "--" in their address) only companies whose
@@ -10929,7 +10929,7 @@ const RBZ = (function(){
   // Browsers still running a version that cannot read packed maps get a week to reload, unless a map is close to the limits.
   R.mapFrom = Date.parse('2026-12-31T00:00:00Z');
   R.mapBig = (bytes, leaves) => Date.now() < R.mapFrom ? bytes > 400 * 1024 || leaves > 9000 : bytes > 64 * 1024 || leaves > 2000;
-  const mapable = (path, k, v) => R.maps.has(k) && isMap(v) && /^companies\/[^\/]+$/.test(path);
+  const mapable = (path, k, v) => R.maps.has(k) && isMap(v) && /^(?:companies|teambooks)\/[^\/]+$/.test(path);
   const hasMaps = (path, data) => !!data && typeof data === 'object' && Object.keys(data).some(k => mapable(path, k, data[k]));
   // how many single values a map holds; -1 when it holds something JSON cannot carry (a stored time, a delete marker)
   function leaves(v){
@@ -11093,7 +11093,7 @@ const RBZ = (function(){
   }
   R.allowed = allowed;
   const safeF = f => String(f).replace(/[^A-Za-z0-9_]/g, '_');
-  const pieceRef = (co, id) => db.collection('companies').doc(co).collection(PIECES).doc(id);
+  const pieceRef = (path, id) => db.collection(path.split('/')[0]).doc(coOf(path)).collection(PIECES).doc(id);
   const tsMs = t => t && typeof t.toMillis === 'function' ? t.toMillis() : Date.now(); // pending server time = now
   // Cut a list into pieces. A piece ends after a record whose id hashes to 0 mod SEG_AVG (bounded by
   // SEG_MIN/SEG_MAX records and SEG_RAW_MAX bytes), so boundaries move only around changed records.
@@ -11133,11 +11133,11 @@ const RBZ = (function(){
     noteRaw(path, raw);
     const fields = Object.keys(raw).filter(isPieces);
     if(!fields.length) return;
-    const co = coOf(path), got = {}, seen = R.seg[path] = R.seg[path] || {};
+    const got = {}, seen = R.seg[path] = R.seg[path] || {};
     await Promise.all(fields.map(async k => {
       const ids = (raw[k] && raw[k].s) || [];
       got[k.slice(3)] = await Promise.all(ids.map(async id => {
-        const p = await pieceRef(co, id).get(opts);
+        const p = await pieceRef(path, id).get(opts);
         const b = p.exists ? p.data().b : null;
         if(!b || typeof b.toUint8Array !== 'function') throw Object.assign(new Error('rbz: missing piece ' + id + ' of ' + path), { rbzMissing: true });
         const u8 = b.toUint8Array();
@@ -11272,7 +11272,7 @@ const RBZ = (function(){
   const isDenied = e => /permission|insufficient/i.test(String(e && (e.code || '') + ' ' + (e.message || e)));
   // Builds the document write, writes any new pieces first, and returns what to hand to set()/update().
   async function pack(ref, path, data, merge, pl, wait){
-    const out = {}, del = FS.FieldValue.delete(), co = coOf(path), key = keyOf(path);
+    const out = {}, del = FS.FieldValue.delete(), key = keyOf(path);
     const gcAdd = {}, oldMan = R.man[path] || {}, newMan = Object.assign({}, merge ? oldMan : {});
     const pieceWrites = [], seen = R.seg[path] = R.seg[path] || {};
     const retire = (f, keepIds) => { for(const id of (oldMan[f] || [])) if(!keepIds || !keepIds.has(id)) gcAdd[id] = Date.now(); };
@@ -11314,7 +11314,7 @@ const RBZ = (function(){
     // allow pieces, wait for the server to accept them; if it refuses, keep the lists on the document.
     let forceMerge = false;
     if(pieceWrites.length){
-      const writeAll = () => pieceWrites.map(w => origSet.call(pieceRef(co, w.id), { b: FS.Blob.fromUint8Array(w.u8), t: FS.FieldValue.serverTimestamp(), p: w.path, f: w.f }));
+      const writeAll = () => pieceWrites.map(w => origSet.call(pieceRef(path, w.id), { b: FS.Blob.fromUint8Array(w.u8), t: FS.FieldValue.serverTimestamp(), p: w.path, f: w.f }));
       const ps = writeAll();
       if(R.segOK !== true){
         try{ await Promise.all(ps); R.segOK = true; }
@@ -11367,10 +11367,12 @@ const RBZ = (function(){
     });
   }
   function touches(data){ if(!data || typeof data !== 'object') return false; for(const k of Object.keys(data)) if(zable(k, data[k]) || isMeta(k)) return true; return false; }
+  const refused = () => Promise.reject(Object.assign(new Error('Not saved: payroll is hidden for this account'), { code: 'permission-denied' }));
   const origSet = FS.DocumentReference.prototype.set;
   FS.DocumentReference.prototype.set = function(data, opts){
     const path = this.path;
     if(!PATH_RE.test(path) || (opts && opts.mergeFields)) return origSet.apply(this, arguments);
+    if(R.lens){ data = R.lens(path, data); if(data === false) return refused(); }
     if(opts && opts.merge){ const t = R.team.save(this, data, false); if(t) return t; }
     if(opts && opts.merge && isMap(data) && 'tw' in data){ data = Object.assign({}, data); delete data.tw; } // a copy read earlier must not turn the revision number back
     if(!touches(data) && ((opts && opts.merge) || !hasMaps(path, data))){
@@ -11388,6 +11390,7 @@ const RBZ = (function(){
   const origUpdate = FS.DocumentReference.prototype.update;
   FS.DocumentReference.prototype.update = function(data){
     const path = this.path;
+    if(R.lens && arguments.length === 1 && PATH_RE.test(path)){ data = arguments[0] = R.lens(path, data); if(data === false) return refused(); }
     if(arguments.length === 1 && PATH_RE.test(path)){ const t = R.team.save(this, data, true); if(t) return t; }
     if(!PATH_RE.test(path) || arguments.length !== 1 || !(touches(data) || hasMaps(path, data))){
       if(PATH_RE.test(path) && queues.get(path)){ const a = arguments; return watch(path, run(path, () => ({ p: origUpdate.apply(this, a) }))); }
@@ -11422,6 +11425,7 @@ const RBZ = (function(){
         try{ const refs = await refsIn(this, sub); for(let i = 0; i < refs.length; i += 40) await Promise.all(refs.slice(i, i + 40).map(r => origDelete.call(r))); }
         catch(e){ if(!isDenied(e)) throw e; }
       }
+      try{ await R.dropTree(db.collection('teambooks').doc(this.id)); }catch(e){ if(!isDenied(e)) throw e; } // the copy without payroll
       try{
         const qs = await origQueryGet.call(this.collection(PIECES));
         await Promise.all(qs.docs.map(d => origDelete.call(d.ref)));
@@ -11429,6 +11433,13 @@ const RBZ = (function(){
       return { p: origDelete.call(this) };
     });
   };
+  // the copy without payroll, with everything under it (h135)
+  R.dropTree = async function(ref){
+    for(const sub of ['archives', PIECES, 'st']){ const refs = await refsIn(ref, sub); for(let i = 0; i < refs.length; i += 40) await Promise.all(refs.slice(i, i + 40).map(r => origDelete.call(r))); }
+    await origDelete.call(ref); delete R.man[ref.path]; delete R.gcs[ref.path]; delete R.seg[ref.path];
+  };
+  // is it stored, and which pieces does it use
+  R.note = async function(ref){ const d = await origDocGet.call(ref); if(d.exists) noteRaw(ref.path, rawData(d)); return d.exists; };
   R._rawSet = (ref, d, o) => origSet.call(ref, d, o); // tests only: write exactly as an older app version would
   R._raw = rawData;
   R.flush = path => { const q = queues.get(path); return q ? q.tail : Promise.resolve(); };
@@ -11438,11 +11449,11 @@ const RBZ = (function(){
   // was last written more than GC_MS ago. A save reuses a piece without rewriting it only if that piece
   // was written less than FRESH_MS ago (else it writes it again), so the two can never meet.
   R.collect = async function(ref){
-    const path = ref.path, co = coOf(path);
+    const path = ref.path;
     const ids = Object.keys(R.gcs[path] || {}).filter(id => Date.now() - R.gcs[path][id] > GC_MS).slice(0, 50);
     let removed = 0;
     for(const id of ids){
-      const pref = pieceRef(co, id);
+      const pref = pieceRef(path, id);
       await db.runTransaction(async tx => {
         const doc = await tx.get(ref), piece = await tx.get(pref);
         const raw = doc.exists ? rawData(doc) : {};
@@ -11617,7 +11628,7 @@ const RBZ = (function(){
   const fieldsOf = raw => { const s = new Set(); for(const k of Object.keys(raw)) if(k !== 'zgc' && k !== 'tw') s.add(isPieces(k) ? k.slice(3) : k.startsWith('z_') ? k.slice(2) : k); return s; };
   async function pieceText(B, id){
     if(B.txt.has(id)) return B.txt.get(id);
-    const d = await origDocGet.call(pieceRef(coOf(B.path), id)), b = d.exists ? d.data().b : null;
+    const d = await origDocGet.call(pieceRef(B.path, id)), b = d.exists ? d.data().b : null;
     if(!b || typeof b.toUint8Array !== 'function') throw Object.assign(new Error('rbz: missing piece ' + id), { rbzMissing: true });
     const t = dec.decode(gunzip(b.toUint8Array())); B.txt.set(id, t); if(B.txt.size > 40) B.txt.delete(B.txt.keys().next().value); return t;
   }
@@ -13664,7 +13675,7 @@ function companySetupChecklist(c){
     { key:'opening', label:'Set an opening balance', done: ledgers.some(l=>Math.abs(Number(l.opening)||0)>0) },
     { key:'voucher', label:'Record your first voucher', done: (c.vouchers||[]).length>0 },
     { key:'gstin', label:'Add your GSTIN', done: !!(c.gstin||'').trim() },
-    { key:'team', label:'Invite a team member', done: !!(c.teamMemberIds && c.teamMemberIds.length) },
+    { key:'team', label:'Invite a team member', done: hpTeamIds(c).length > 0 },
   ];
   const doneCount = items.filter(i=>i.done).length;
   return { items, doneCount, total: items.length, complete: doneCount===items.length };
@@ -18339,6 +18350,7 @@ async function exitDemoSession(destAuthMode){
   stopForceLogoutPoll();
   stopTicketUpdatePoll();
   stopInterchangePoll();
+  try{ await hpFlush(); }catch(err){} // the copies without payroll first (h135)
   try{ await fbAuth.signOut(); }catch(err){}
   currentUser = null;
   isDemoUser = false;
@@ -18419,14 +18431,15 @@ async function refreshCurrentSession(btnId){
 // books: the next save would write them over the real ones.
 let teamRead = null; // the last books read, with their stored form (see teamStart)
 async function readCompanyBooks(cid){
-  const doc = await db.collection('companies').doc(cid).get();
+  const doc = await hpRef(cid).get();
   if(!doc.exists) throw Object.assign(new Error('Company not found: ' + cid), { companyMissing:true });
-  if(!isSharedDemoId(cid)){ const data = doc.data(); teamRead = { cid, data, raw: RBZ.team.rawOf(doc) }; return data; }
+  if(!isSharedDemoId(cid)){ const data = hpRead(cid, doc.data()); teamRead = { cid, data, raw: RBZ.team.rawOf(doc) }; return data; }
   rbDemoWording(companies.find(c => c.id===cid), true);
   return rbDemoWording(doc.data(), true);
 }
 async function loadState(saved){
   const cid = currentCompany.id, data = saved || await readCompanyBooks(cid);
+  hpBegin(cid, data); // payroll hidden for this person?
   archivedFYCache = {}; // kept by year only, so never carry it over to another company
   reconFilter='all'; reconQuery=''; reconLimit=RECON_PAGE;
   fcFlowFilter='all'; fcBucketFilter=0; eclQuery=''; eclFilter='all'; eclLimit=ECL_PAGE; auditTrailFilter='all'; auditTrailQuery=''; auditTrailFrom=''; auditTrailTo=''; moduleTourIdx=0; spendSubTab='claims'; spendFilter='all'; spendForm=null; gst2b=null; gst2bFilter='all'; gstFilingPeriodKey=null; gstFilingFreqLocal=null; gstFilingSettingsDraft=null; groupUserFilter='all'; groupUserLimit=GROUP_PAGE; groupCompanySearch=''; groupCompanyFilter='all'; groupCompanyLimit=GROUP_PAGE; groupAuditLimit=50;
@@ -18996,9 +19009,7 @@ async function loadAttachmentsForVoucher(voucherId){
   attachmentsLoading = true;
   render();
   try{
-    const snap = await attachmentsCollection().where('voucherId','==',voucherId).get();
-    const rows = [];
-    snap.forEach(doc=> rows.push({ id: doc.id, ...doc.data() }));
+    const rows = await hpAttRows(voucherId);
     rows.sort((a,b)=> (a.uploadedAt||'').localeCompare(b.uploadedAt||''));
     attachmentsCache[voucherId] = rows;
   }catch(e){
@@ -19025,7 +19036,7 @@ async function uploadAttachment(voucherId, file){
   try{
     const dataUrl = await fileToDataUrl(file);
     await attachmentsCollection().add({
-      voucherId, filename: file.name, mimeType: file.type||'application/octet-stream',
+      ...hpAttKey(voucherId), filename: file.name, mimeType: file.type||'application/octet-stream',
       size: file.size, dataUrl, uploadedAt: new Date().toISOString(),
       uploadedBy: (currentUser && currentUser.name) || '',
     });
@@ -19206,6 +19217,7 @@ function manageAccessModal(opts={}){
                     </td></tr>${mod.id==='firm' ? firmFeeAccessRow('data-access-module', perms[selected.id]) : ''}`;
                   }).join('')}
                 </table>
+                ${hpNoteHtml(false, true)}
                 <button class="btn small" id="saveMemberAccessBtn" type="button" style="margin-top:10px;">Save Access for ${escapeHtml(selected.name||selected.username)}</button>
               ` : `<div class="empty">Select a member on the left to set their access for this company.</div>`}
             </div>
@@ -19277,6 +19289,7 @@ function companyTeamModal(opts={}){
                     </td></tr>${mod.id==='firm' ? firmFeeAccessRow('data-team-access-module', selected.permissions) : ''}`;
                   }).join('')}
                 </table>
+                ${hpNoteHtml(currentCompany.hpOn && hpMates(currentCompany).length)}
                 ${companyTeamLedgerGroupSectionHtml(selected)}
                 <div style="display:flex;gap:8px;margin-top:10px;">
                   <button class="btn small" id="saveCompanyTeamAccessBtn" type="button">Save Access for ${escapeHtml(selected.name||selected.username)}</button>
@@ -20574,6 +20587,7 @@ const BACKUP_NEVER = new Set(['id','name','ownerId','groupId','createdAt','teamM
 const isBackupSetting = k => !BACKUP_NEVER.has(k) && !BOOK_FIELDS.has(k) && k!=='zgc' && !/^zs?_/.test(k) && !/[.~*\/\[\]]/.test(k);
 function buildCompanyBackup(){
   const out = { _backupFormat: 'reckoning-books-v1', _backupVersion: 2, _exportedAt: new Date().toISOString(), companyName: currentCompany.name };
+  if(hpActive()) out._noPayroll = true;
   for(const k of BOOK_FIELDS) out[k] = state[k]===undefined ? null : state[k];
   out.companySettings = { country: currentCompany.country || 'India' }; // no country stored means India
   Object.keys(currentCompany).filter(isBackupSetting).forEach(k => { if(currentCompany[k]!==undefined) out.companySettings[k] = currentCompany[k]; });
@@ -20587,9 +20601,9 @@ async function buildFullCompanyBackup(opts){
   out.archives = [];
   for(const fy of (currentCompany.archivedFYs||[]).map(a => a.fy||a)){
     let d = null;
-    try{ d = await ref.collection('archives').doc(fy).get(); }catch(e){ console.error(e); }
+    try{ d = await hpRef(cid).collection('archives').doc(fy).get(); }catch(e){ console.error(e); }
     if(!d || !d.exists) throw new Error(`Archived year ${fy} could not be read, so no backup was made. Check your connection and try again.`);
-    out.archives.push(d.data());
+    out.archives.push(HP.cur ? hpArchive(d.data(), HP.cur.X) : d.data());
   }
   // what teammates changed in Firm Mode is kept beside the company record until the owner saves it there
   if(firmShared(currentCompany)){
@@ -20855,6 +20869,8 @@ function restoredSettings(file, current){
 // Returns { ok, error, attachments, attachmentsFailed }.
 async function restoreCompanyBackup(raw){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return { ok:false, error:readOnlyToastMessage() }; }
+  if(hpActive()) return { ok:false, error:'A backup includes the salary entries, so someone who can see Payroll has to restore it.' };
+  if(raw && raw._noPayroll) return { ok:false, error:'This backup was made by someone who cannot see Payroll, so the salary entries are not in it. Restoring it would remove them. Use a backup made by the owner.' };
   const data = JSON.parse(JSON.stringify(raw)), cid = currentCompany.id, ref = db.collection('companies').doc(cid);
   const before = { ledgers: state.ledgers.length, vouchers: state.vouchers.length };
   const write = {};
@@ -20901,6 +20917,7 @@ async function restoreCompanyBackup(raw){
   const note = `Restored from the backup ${data._exportedAt ? 'of ' + String(data._exportedAt).slice(0,10) : 'file'}: ${before.vouchers} vouchers replaced by ${state.vouchers.length}`;
   logVoucherAudit('restore', null, null, { type:'Backup restore', date:new Date().toISOString().slice(0,10), narration:note, total:0, entries:[] });
   await auditSealQueue;
+  if(hpCanSync()) hpSync({ all:true });
   logAudit('restoreBackup', `${note} — ${currentCompany.name}`, null, null);
   return { ok:true, attachments: files.length - failed, attachmentsFailed: failed };
 }
@@ -33469,6 +33486,7 @@ async function rbvDeleteVoucher(id){
   const v = (state.vouchers || []).find(x => x.id === id); if(!v) return 'That entry is already gone.';
   let ro = false; try{ ro = isReadOnlyMode(); }catch(e){} if(ro) return 'These books are read-only, so I can’t delete anything here.';
   if(currentCompany && currentCompany.lockDate && v.date <= currentCompany.lockDate) return `Entries dated on or before ${abFmtD(currentCompany.lockDate)} are locked, so I can’t delete it.`;
+  if(hpSum(id)) return HP_SAY;
   if((state.salaryVouchers || []).some(sv => sv.voucherId === id)) return 'That is a payroll entry — remove it from the Payroll screen so the payslip stays in step.';
   const idx = state.vouchers.findIndex(x => x.id === id), removed = state.vouchers[idx], snap = voucherAuditSnapshot(removed);
   const cancelledInv = removed.type === 'Sales' ? recordCancelledInvoice(removed) : null;
@@ -37158,6 +37176,7 @@ async function performFullLogout(){
   stopForceLogoutPoll();
   stopTicketUpdatePoll();
   stopInterchangePoll();
+  try{ await hpFlush(); }catch(err){} // the copies without payroll first (h135)
   try{ await fbAuth.signOut(); }catch(err){}
   currentUser = null;
   isDemoUser = false;
@@ -41562,7 +41581,7 @@ function renderGateway(){
           const lastLabel = lastViewedTabLabel(c.id);
           const recencyText = (openedAgo?`Opened ${openedAgo}`:'Not opened yet') + (lastLabel?` · Last viewed: ${lastLabel}`:'');
           const isMyTeamCompany = currentUser && c.teamMembers && c.teamMembers[currentUser.id];
-          const badgesHtml = `${isSharedDemoId(c.id)?'<span class="pill pos">Sample</span>':''}${c.groupId?'<span class="pill" style="background:var(--surface-strong);color:var(--ink-soft);">Shared</span>':''}${!isMyTeamCompany && c.teamMemberIds && c.teamMemberIds.length ? '<span class="pill" style="background:var(--surface-strong);color:var(--ink-soft);">Team</span>' : ''}`;
+          const badgesHtml = `${isSharedDemoId(c.id)?'<span class="pill pos">Sample</span>':''}${c.groupId?'<span class="pill" style="background:var(--surface-strong);color:var(--ink-soft);">Shared</span>':''}${!isMyTeamCompany && hpTeamIds(c).length ? '<span class="pill" style="background:var(--surface-strong);color:var(--ink-soft);">Team</span>' : ''}`;
           // At-a-glance health, computed straight off this company's own stored fields -- same
           // cross-company helpers the Accountant Dashboard already uses (companyOverdueInvoices() etc.),
           // so this needs no loadState()/enterCompanyApp() call for any company that isn't currently
@@ -44681,6 +44700,10 @@ service cloud.firestore {
       // companyTeamCreateUserAccount() in the app) — deliberately narrower than groupId's whole-group
       // sharing above, so inviting someone to one company never exposes an owner's other companies.
       function isTeamMember() { return 'teamMemberIds' in resource.data && request.auth.uid in resource.data.teamMemberIds; }
+      // h135: once a company has its copy without payroll (hpOn, see /teambooks below), a teammate whose Payroll is
+      // "Hidden" is not on teamMemberIds and cannot be put back there while it stays hidden.
+      function hiddenAt(d, i) { return d.teamMemberIds.size() > i && d.get(['teamMembers', d.teamMemberIds[i], 'permissions', 'payroll'], '') == 'hidden'; }
+      function opensPayroll(d) { return d.get('hpOn', false) == true && 'teamMemberIds' in d && (hiddenAt(d, 0) || hiddenAt(d, 1) || hiddenAt(d, 2) || hiddenAt(d, 3) || hiddenAt(d, 4)); }
       allow get: if isActive() && (
         companyId == 'co_demo' ||
         companyId == 'co_skdemo' ||
@@ -44730,7 +44753,8 @@ service cloud.firestore {
          (resource.data.ownerId == request.auth.uid ||
           (resource.data.groupId != null && resource.data.groupId == myGroupId())) &&
          request.resource.data.ownerId == resource.data.ownerId &&
-         request.resource.data.get('groupId', null) == resource.data.get('groupId', null))
+         request.resource.data.get('groupId', null) == resource.data.get('groupId', null) &&
+         !opensPayroll(request.resource.data))
       );
       // Deletion is deliberately narrower than read/write: only an Administrator, the Support user
       // who administers this group, or a fully independent (ungrouped) owner may delete a company —
@@ -44757,7 +44781,9 @@ service cloud.firestore {
       allow get, list: if isActive() && (
         companyDoc().ownerId == request.auth.uid || isAdmin() ||
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
-        isTeamMember()
+        isTeamMember() ||
+        // h135: with Payroll hidden, only files of ordinary entries (payroll entries use payVoucherId, employees employeeId)
+        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}) && resource.data.voucherId is string)
       );
       // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
       // and nobody but the Administrator writes to a frozen company.
@@ -44790,7 +44816,8 @@ service cloud.firestore {
     match /companies/{companyId}/firmwork/{uid} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
-      function isTeamMember() { return 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      function isTeamMember() { return ('teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds) ||
+        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {})); }
       // Firm Mode for staff (h119, Dec 2026) -- a teammate stays view-only on the company and its books. If the owner chose
       // "Can update work", the teammate's changes to tasks, documents, notes and hours are kept here, in one record that
       // only that teammate can write; the app puts them on top of the company's own Firm Mode records.
@@ -44804,6 +44831,30 @@ service cloud.firestore {
         && request.resource.data.by is string && request.resource.data.by.size() <= 60
         && request.resource.data.at is string && request.resource.data.r is map;
       allow delete: if isActive() && (companyDoc().ownerId == request.auth.uid || isAdmin() || (isSupport() && companyDoc().get('groupId', null) == request.auth.uid));
+    }
+    match /teambooks/{companyId} {
+      // h135 (Dec 2026) -- the copy of a company without payroll, for Company Team Access teammates whose Payroll is
+      // "Hidden". The app of the people who can edit the company keeps it up to date. Such a teammate reads this copy and
+      // is refused the company itself (books, closed years and pieces).
+      function mainDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function canEdit() { return isAdmin() || (mainDoc().get('frozen', false) != true && (mainDoc().ownerId == request.auth.uid || (mainDoc().get('groupId', null) != null && mainDoc().groupId == myGroupId()))); }
+      allow get: if isActive() && (canEdit() || (request.auth.uid in resource.data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {})));
+      allow list: if isActive() && (isAdmin() || request.auth.uid in resource.data.teamMemberIds);
+      allow create, update: if isActive() && canEdit() && request.resource.data.ownerId == mainDoc().ownerId && request.resource.data.hpCopy == true;
+      allow delete: if isActive() && canEdit();
+      match /st/{id} {
+        allow read, write: if isActive() && canEdit();
+      }
+      function reads() { return request.auth.uid in get(/databases/$(database)/documents/teambooks/$(companyId)).data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {}); }
+      match /rbchunks/{id} {
+        allow get, list: if isActive() && (canEdit() || reads());
+        allow create, update, delete: if isActive() && canEdit();
+      }
+      match /archives/{id} {
+        allow get, list: if isActive() && (canEdit() || reads());
+        allow create, update, delete: if isActive() && canEdit();
+      }
     }
     match /companies/{companyId}/rbchunks/{pieceId} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
@@ -49895,6 +49946,7 @@ function switchVoucherType(type){
 function openVoucherForEditing(id){
   const v = state.vouchers.find(x=>x.id===id);
   if(!v) return false;
+  if(hpSum(id)){ toast(HP_SAY); return false; }
   if(state.salaryVouchers.some(sv=>sv.voucherId===id)){
     toast('This is a payroll voucher — manage it from the Payroll tab (Void Payslip) instead of editing it directly, so the payslip stays in sync.');
     return false;
@@ -52136,6 +52188,7 @@ function nextArchivableFY(){
 }
 async function archiveFY(fy){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  if(hpActive()){ toast('A year includes the salary entries, so someone who can see Payroll has to archive it.'); return; }
   if(fy !== nextArchivableFY()){ toast('That year is not ready to archive.'); return; }
   const bounds = fyBoundsForLabel(fy);
   const toArchive = state.vouchers.filter(v=> v.date >= bounds.start && v.date <= bounds.end);
@@ -52216,8 +52269,8 @@ async function loadArchivedFY(fy){
   archivedFYLoading = true;
   render();
   try{
-    const doc = await db.collection('companies').doc(currentCompany.id).collection('archives').doc(fy).get();
-    if(doc.exists) archivedFYCache[fy] = doc.data();
+    const doc = await hpRef(currentCompany.id).collection('archives').doc(fy).get();
+    if(doc.exists) archivedFYCache[fy] = HP.cur ? hpArchive(doc.data(), HP.cur.X) : doc.data();
   }catch(e){
     toast('Could not load that archived year.');
   }
@@ -53407,7 +53460,7 @@ function spendReqStatus(r){
   if(r.status==='approved' && (state.purchaseOrders||[]).some(o=>(o.narration||'').includes(r.no))) return 'ordered';
   return r.status;
 }
-function spendIsSoloCompany(){ return !((currentCompany.teamMemberIds||[]).length) && !currentCompany.groupId; }
+function spendIsSoloCompany(){ return !hpTeamIds(currentCompany).length && !currentCompany.groupId; }
 function spendCanDecide(rec){ return !isReadOnlyMode() && (rec.submittedBy!==(currentUser&&currentUser.id) || spendIsSoloCompany()); }
 const SPEND_STATUS_PILL = { submitted:['','Waiting for approval'], approved:['pos','Approved'], rejected:['neg','Rejected'], posted:['pos','Paid — voucher posted'], ordered:['pos','PO raised'] };
 function spendPill(st){ const p = SPEND_STATUS_PILL[st]||['',st]; return `<span class="pill ${p[0]}">${p[1]}</span>`; }
@@ -63859,6 +63912,7 @@ function sealAuditEntryAndSave(entry){
   return auditSealQueue;
 }
 async function verifyAuditChain(){
+  if(hpActive()) throw new Error('needs the full books');
   const log = (state.voucherAuditLog || []).slice().reverse(); // oldest first
   const issues = [];
   let sealed = 0, legacy = 0, head = null;
@@ -67573,6 +67627,7 @@ function attachHandlers(){
       const id = b.dataset.deleteVoucher;
       const v = state.vouchers.find(x=>x.id===id);
       if(!v) return;
+      if(hpSum(id)){ toast(HP_SAY); return; }
       // Period locking (currentCompany.lockDate) already blocks saving on/before the lock date -- this
       // was the one path that didn't also check it, so a locked period's vouchers could still be deleted.
       if(currentCompany.lockDate && v.date <= currentCompany.lockDate){
@@ -68495,7 +68550,7 @@ function attachHandlers(){
         for(const pa of vform.pendingAttachments){
           try{
             await attachmentsCollection().add({
-              voucherId: savedVoucherId, filename: pa.filename, mimeType: pa.mimeType,
+              ...hpAttKey(savedVoucherId), filename: pa.filename, mimeType: pa.mimeType,
               size: pa.size, dataUrl: pa.dataUrl, uploadedAt: new Date().toISOString(),
               uploadedBy: (currentUser && currentUser.name) || '',
             });
@@ -69170,7 +69225,7 @@ function attachHandlers(){
         for(const id of ids){
           const v = state.vouchers.find(x=>x.id===id);
           if(!v) continue;
-          const isPayroll = state.salaryVouchers.some(sv=>sv.voucherId===id);
+          const isPayroll = hpLinked(id);
           const isLocked = currentCompany.lockDate && v.date <= currentCompany.lockDate;
           if(isPayroll || isLocked){ skipped++; continue; }
           eligible.push(v);
@@ -72387,7 +72442,7 @@ async function rbAllCompanies(){
 function rbCompaniesOf(uid, list){
   const u = (Array.isArray(users)?users:[]).find(x=>x.id===uid) || {};
   const grp = u.role==='support' ? uid : u.groupOwnerId;
-  return (list||[]).filter(c=>c.ownerId===uid || (grp && c.groupId===grp) || (Array.isArray(c.teamMemberIds) && c.teamMemberIds.includes(uid)));
+  return (list||[]).filter(c=>c.ownerId===uid || (grp && c.groupId===grp) || hpTeamIds(c).includes(uid));
 }
 async function adminExportUserData(uid){
   const u = (Array.isArray(users)?users:[]).find(x=>x.id===uid); if(!u){ toast('Account not found'); return; }
@@ -72587,7 +72642,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h134 · 26 Dec 2026';
+const RB_BUILD = 'h135 · 26 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -86459,7 +86514,7 @@ function us76Summ(ledgers, vouchers, from, to){
 // read another company the signed-in user can open (their own companies only)
 async function us76Pull(companyId, from, to){
   const c = (typeof companies!=='undefined' ? companies : []).find(x => x.id===companyId); if(!c) throw new Error('Company not found in your account');
-  const doc = await db.collection('companies').doc(companyId).get(); const d = doc.exists ? doc.data() : {};
+  const doc = await hpRef(companyId).get(); const d = doc.exists ? doc.data() : {};
   const S = us76Summ(Array.isArray(d.ledgers) ? d.ledgers : [], Array.isArray(d.vouchers) ? d.vouchers : [], from, to);
   return { ...S, name:c.name, country:c.country || 'India', ccy:({ 'India':'INR', 'United Arab Emirates':'AED', 'Kenya':'KES', 'Ghana':'GHS', 'Botswana':'BWP', 'Russia':'RUB', 'Saudi Arabia':'SAR', 'Nigeria':'NGN', 'United States of America':'USD' })[c.country || 'India'] || '', pulledAt:aiToday() };
 }
@@ -90707,7 +90762,7 @@ function giStatementsFor(ledgers, vouchers, fy){ const sv = { l:state.ledgers, v
 function giIcBalance(ledgers, vouchers, names, to){ const re = names.filter(Boolean).map(n => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()).filter(n => n.length > 3); let bal = 0; ledgers.filter(l => ['sundeb','sundcr','loanadv','unsloan','curl'].includes(l.group) && re.some(n => (l.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').includes(n))).forEach(l => { let b = +l.opening || 0; vouchers.forEach(v => { if(v.date <= to) (v.entries || []).forEach(e => { if(e.ledgerId===l.id) b += (+e.dr || 0) - (+e.cr || 0); }); }); bal += b; }); return r2(bal); }
 async function giConsolidate(fy){
   const C = giCorp(), M = (C.group || []).filter(m => m.id), co = currentCompany || {}, parts = [{ name:co.name, pct:100, S:giStatements(fy), parent:true }];
-  for(const m of M){ const c = (companies || []).find(x => x.id===m.id); if(!c) continue; const doc = await db.collection('companies').doc(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
+  for(const m of M){ const c = (companies || []).find(x => x.id===m.id); if(!c) continue; const doc = await hpRef(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
     parts.push({ name:c.name, m, pct:+m.pct || 100, S:giStatementsFor(L, V, fy), icOut:giIcBalance(L, V, [co.name, co.mailingName], fy.end), icIn:giIcBalance(state.ledgers, state.vouchers, [c.name, c.mailingName], fy.end), ccy:c.country===RB_IE ? 'EUR' : 'GBP' }); }
   const add = (k, g) => r2(parts.reduce((s, p) => s + (g(p.S)[k] || 0), 0)), pl = {}, bs = {};
   ['turnover','cos','admin','other','intRec','intPay','tax'].forEach(k => { pl[k] = add(k, S => S.pl); }); ['fa','inv','stock','debtors','cash','cred1','cred2','provs'].forEach(k => { bs[k] = add(k, S => S.bs); });
@@ -91045,7 +91100,7 @@ giConsolidate = async function(fy){
   const P0 = giStatements(fy), parts = [{ name:co.name, pct:100, Sp:P0, S:P0, parent:true, rA:1, rC:1 }];
   for(const m of M){ const c = (companies || []).find(x => x.id===m.id); if(!c) continue;
     if((m.dispDate && m.dispDate < fy.start) || (m.acqDate && m.acqDate > fy.end)) continue;
-    const doc = await db.collection('companies').doc(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
+    const doc = await hpRef(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
     const ccy = c.country===RB_IE ? 'EUR' : 'GBP', fx = ccy!==pc, close = fx ? +m.close || 0 : 1, avg = fx ? +m.avg || close : 1, open = fx ? +m.open || avg : 1; if(fx && !close) warn.push(`${c.name} reports in ${ccy}: enter its opening, average and closing exchange rates (1 ${ccy} = ? ${pc}).`);
     const from = m.acqDate && m.acqDate > fy.start ? m.acqDate : fy.start, sold = m.dispDate && m.dispDate <= fy.end ? m.dispDate : null, to = sold || fy.end;
     const Sp = giStatementsFor(L, V, { ...fy, start:from, end:to }), S = giStatementsFor(L, V, fy), Sd = sold ? giStatementsFor(L, V, { ...fy, end:sold }) : null;
@@ -91126,7 +91181,7 @@ giDeferredTax = (o => function(fy){
 /* ---------- group relief from 75% group members' losses ---------- */
 async function giGroupReliefAvail(fy){
   const C = giCorp(), M = (C.group || []).filter(m => m.id && (+m.pct || 100) >= 75), out = [], sv = { l:state.ledgers, v:state.vouchers, t:state.gbTax, k:state.gbCorp, co:currentCompany };
-  for(const m of M){ const c = (companies || []).find(x => x.id===m.id); if(!c || (c.country===RB_IE)!==rbIsIe()) continue; const doc = await db.collection('companies').doc(m.id).get(), d = doc.exists ? doc.data() : {};
+  for(const m of M){ const c = (companies || []).find(x => x.id===m.id); if(!c || (c.country===RB_IE)!==rbIsIe()) continue; const doc = await hpRef(m.id).get(), d = doc.exists ? doc.data() : {};
     try{ state.ledgers = d.ledgers || []; state.vouchers = d.vouchers || []; state.gbTax = d.gbTax || {}; state.gbCorp = d.gbCorp || {}; currentCompany = { ...c, ...d, ledgers:undefined, vouchers:undefined }; const e = giCt(fy), loss = r2(Math.max(0, -(rbIsIe() ? e.tradingPre : e.trading))); if(loss) out.push({ name:c.name, loss }); }
     catch(err){ console.warn('group relief', err); } finally { state.ledgers = sv.l; state.vouchers = sv.v; state.gbTax = sv.t; state.gbCorp = sv.k; currentCompany = sv.co; } }
   return out;
@@ -91338,7 +91393,7 @@ function giGrpKind(m){ const k = String(m.kind || ''); return /assoc/i.test(k) ?
 giConsolidate = (o => async function(fy){
   const C = giCorp(), all = C.group || [], eq = all.filter(m => m.id && giGrpKind(m)!=='sub'), pc = giCur(); C.group = all.filter(m => !eq.includes(m)); let G; try{ G = await o.call(this, fy); } finally { C.group = all; }
   const A = []; for(const m of eq){ const c = (companies || []).find(x => x.id===m.id); if(!c || (m.acqDate && m.acqDate > fy.end) || (m.dispDate && m.dispDate < fy.start)) continue;
-    const doc = await db.collection('companies').doc(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
+    const doc = await hpRef(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
     const fx = (c.country===RB_IE ? 'EUR' : 'GBP')!==pc, close = fx ? +m.close || 0 : 1, avg = fx ? +m.avg || close : 1, from = m.acqDate && m.acqDate > fy.start ? m.acqDate : fy.start, to = m.dispDate && m.dispDate <= fy.end ? m.dispDate : fy.end, sh = (+m.pct || 0) / 100;
     const Sp = giStatementsFor(L, V, { ...fy, start:from, end:to }), S = giStatementsFor(L, V, fy), share = r2((Sp.pl.pat || 0) * avg * sh), g = r2(Math.max(0, (+m.acqCost || 0) - sh * (+m.acqNa || 0))), acq = m.acqDate || fy.start;
     const amAll = r2(g / 10 * Math.min(10, giYears(acq, to))), amThis = r2(g / 10 * Math.max(0, Math.min(giYears(from, to), 10 - Math.min(10, giYears(acq, from))))), sold = to < fy.end;
@@ -97342,7 +97397,7 @@ async function u95BuildGroup(fy){
   const parts = [{ id:co.id, name:co.name, pct:100, fx:1, parent:true, uae:true, tg:true, ...u95Fig(state.ledgers, state.vouchers, b, mem.map(m => ((companies || []).find(c => c.id===m.id) || {}).name)) }];
   for(const m of mem){
     const c = (companies || []).find(x => x.id===m.id); if(!c) continue;
-    const doc = await db.collection('companies').doc(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
+    const doc = await hpRef(m.id).get(), d = doc.exists ? doc.data() : {}, L = Array.isArray(d.ledgers) ? d.ledgers : [], V = Array.isArray(d.vouchers) ? d.vouchers : [];
     parts.push({ id:m.id, name:c.name, pct:+m.pct || 100, fx:+m.fx || 1, tg:!!m.tg, uae:rbCountry(c)===RB_UAE, cur:c.currencySymbol || '', ...u95Fig(L, V, b, names) });
   }
   const X = k => r2(parts.reduce((s, p) => s + (p[k] || 0) * p.fx, 0)), icRev = r2(parts.reduce((s, p) => s + Math.max(0, p.icRev) * p.fx, 0)), icBal = r2(parts.reduce((s, p) => s + Math.abs(p.icBal) * p.fx, 0) / 2);
@@ -101098,8 +101153,7 @@ async function vxCheckAttachments(ids){
   let n = 0;
   for(const id of ids.slice(0, 200)){
     try{
-      const snap = await attachmentsCollection().where('voucherId', '==', id).get();
-      let c = 0; snap.forEach(() => c++);
+      const c = (await hpAttRows(id)).length;
       vxMeta(id, true).att = c; n++;
     }catch(e){ break; }
   }
@@ -101710,6 +101764,7 @@ function vxNextNo(type, date){
   const scan = no => { const q = vxSeqOf(no, prefix); if(q!=null && q > max) max = q; };
   const meta = vxStore().meta;
   state.vouchers.forEach(v => { const m = meta[v.id]; if(m && m.no) scan(m.no); });
+  if(HP.cur){ const all = (HP.cur.F.vEntry || {}).meta || {}; (HP.cur.F.vouchers || []).forEach(v => { const m = all[v.id]; if(m && m.no) scan(m.no); }); } // numbers of hidden entries are taken too
   vx2().bin.forEach(b => { if(b.no) scan(b.no); });
   return prefix + String(max + 1).padStart(w, '0');
 }
@@ -101747,7 +101802,7 @@ async function vxSeriesSwitchOn(){
 function vxNumberSweep(){
   if(!vxSeriesOn()) return 0;
   const since = vxSeries().since || '';
-  const todo = state.vouchers.filter(v => VX_SERIES_DEFAULT[v.type] && !(vxMeta(v.id) && vxMeta(v.id).no) && (v.createdAt || '') >= since && !teamJustIn(v.id))
+  const todo = state.vouchers.filter(v => VX_SERIES_DEFAULT[v.type] && !v.psum && !(vxMeta(v.id) && vxMeta(v.id).no) && (v.createdAt || '') >= since && !teamJustIn(v.id))
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   todo.forEach(v => vxAssignNo(v));
   if(todo.length) vxSaveSoon();
@@ -101959,7 +102014,7 @@ function vxBulkTargets(){
   const ids = Array.from(bulkVoucherSelection || []);
   const out = { ok: [], skip: [] };
   ids.forEach(id => { const v = state.vouchers.find(x => x.id===id); if(!v) return;
-    const why = state.salaryVouchers.some(sv => sv.voucherId===id) ? 'payroll' : (currentCompany.lockDate && v.date <= currentCompany.lockDate) ? 'locked period' : vxFiledLock(v) ? 'filed / IRN' : '';
+    const why = hpLinked(id) ? 'payroll' : (currentCompany.lockDate && v.date <= currentCompany.lockDate) ? 'locked period' : vxFiledLock(v) ? 'filed / IRN' : '';
     (why ? out.skip : out.ok).push({ v, why }); });
   return out;
 }
@@ -102738,7 +102793,7 @@ function mxPeekHtml(){
   const hist = (state.voucherAuditLog || []).filter(a => a.voucherId===v.id).length;
   const m = vxMeta(v.id) || {};
   const why = (() => { try{ return vxFiledLock(v); }catch(e){ return ''; } })();
-  const payroll = state.salaryVouchers.some(sv => sv.voucherId===v.id);
+  const payroll = hpLinked(v.id);
   const items = (v.items || []).filter(it => it.name || it.itemId);
   return `<div class="mx-peek-top"><span>${vtypeBadge(v.type)}</span>${no ? `<code class="mx-peek-no">${escapeHtml(no)}</code>` : ''}<span class="muted">${escapeHtml(mxDayName(v.date))}</span><span class="mx-peek-amt">₹${fmt(voucherAmount(v))}</span></div>
     ${v.narration ? `<p class="mx-peek-narr">${escapeHtml(v.narration)}</p>` : ''}
@@ -105514,7 +105569,7 @@ function firmDue(cc, when, mk){
   return day(aiAddMonths(mk, when.m), when.d);
 }
 function firmMonthTasks(c, mk){
-  const cc = firmCc(c), pays = ((currentCompany && c.id===currentCompany.id ? state.salaryVouchers : c.salaryVouchers) || []).some(s => !s.voided);
+  const cc = firmCc(c), pays = ((currentCompany && c.id===currentCompany.id ? state.salaryVouchers : c.salaryVouchers) || []).some(s => !s.voided) || ((currentCompany && c.id===currentCompany.id ? state.vouchers : c.vouchers) || []).some(v => v && v.psum);
   return (FIRM_TPL[cc] || []).filter(x => x[3]!=='pay' || pays).map(([k, t, w]) => ({ k, mk, title:`${t} — ${aiMonthLabel(mk, true)}`, due:firmDue(cc, w, mk) })).filter(x => x.due);
 }
 // tasks added by the first version of the checklist had some wrong dates: put them right (unless the user has moved them)
@@ -105581,7 +105636,7 @@ function firmLay(f, uid, r){
 }
 async function firmForget(c){ if(firmShared(c)) try{ const s = await db.collection('companies').doc(c.id).collection('firmwork').get(); for(const d of s.docs) await d.ref.delete(); }catch(e){ console.warn('Firm Mode updates of teammates were not removed', e); } }
 // after the owner changes who may do what
-function firmAccessSaved(){ const c = currentCompany; c.firmTill = firmTillOf(); const l = companies.find(x => x.id===c.id); if(l && l!==c) ['teamMembers', 'teamMemberIds', 'firmTeam', 'firmTill'].forEach(k => { if(c[k]!==undefined) l[k] = c[k]; }); }
+function firmAccessSaved(){ const c = currentCompany; hpAccess(c); c.firmTill = firmTillOf(); const l = companies.find(x => x.id===c.id); if(l && l!==c) ['teamMembers', 'teamMemberIds', 'firmTeam', 'firmTill'].forEach(k => { if(c[k]!==undefined) l[k] = c[k]; }); }
 // Pro was renewed or has ended since access was given: keep the date staff rely on up to date
 function firmTillCheck(){ const c = currentCompany; if(!isCompanyOwner() || isReadOnlyMode() || !Object.values(c.teamMembers || {}).some(m => ((m && m.permissions) || {}).firm==='work')) return; const t = firmTillOf(); if(t===(c.firmTill || '')) return; c.firmTill = t; const l = companies.find(x => x.id===c.id); if(l) l.firmTill = t; db.collection('companies').doc(c.id).set({ firmTill:t }, { merge:true }).catch(e => console.warn('firmTill', e)); }
 function firmShared(c){ return !!c.firmTeam || Object.keys(c.teamMembers || {}).length > 0; }
@@ -105606,7 +105661,7 @@ const firmNow = old => { const t = new Date().toISOString(); return old && old >
 async function firmPut(c, ch, also){
   const role = firmRole(c); if(!role){ toast(isReadOnlyMode() && !firmMate(c) ? readOnlyToastMessage() : 'Ask the company owner to let you update Firm Mode, under Team Access'); return false; }
   // several people save into a shared group company: start from what is stored now
-  if(role!=='staff' && c.groupId && !(currentCompany && c.id===currentCompany.id)){ try{ const s = await db.collection('companies').doc(c.id).get(), d = s.exists && s.data(); if(d && d.firmx) c.firmx = d.firmx; }catch(e){ console.warn('Firm Mode: using the copy already loaded', e); } }
+  if(role!=='staff' && c.groupId && !(currentCompany && c.id===currentCompany.id)){ try{ const s = await hpRef(c.id).get(), d = s.exists && s.data(); if(d && d.firmx) c.firmx = d.firmx; }catch(e){ console.warn('Firm Mode: using the copy already loaded', e); } }
   const f = firmOf(c), before = JSON.stringify(f), me = currentUser.id, out = {}; let bad = '';
   // computers' clocks differ: a teammate's new change must always count as later than what the owner's app has already taken over
   const mineR = ((firmOv.get(c.id) || { L:[] }).L.find(d => d.uid===me) || {}).r || {}; let last = role==='staff' ? [f.fold[me] || '', f.since || '', firmSub.top[c.id] || '', ...Object.values(mineR).map(x => (x && x.u) || '')].reduce((a, b) => b > a ? b : a, '') : '';
@@ -105654,7 +105709,7 @@ function firmPhone(c){ return firmOf(c).contact.phone || c.mobile || ''; }
 function firmWa(c, txt){ return rbWaUrl(rbWaNumber(firmPhone(c), firmCc(c)), txt); }
 function firmStats(c){
   const f = firmOf(c), t = aiToday(), V = (currentCompany && c.id===currentCompany.id ? state.vouchers : c.vouchers) || [], S = (currentCompany && c.id===currentCompany.id ? state.salaryVouchers : c.salaryVouchers) || [];
-  const last = V.reduce((m, v) => v.date > m ? v.date : m, ''), recent = V.filter(v => v.date >= addDays(t, -30)).length, pay = S.filter(s => !s.voided).map(s => s.month).sort().pop() || '';
+  const last = V.reduce((m, v) => v.date > m ? v.date : m, ''), recent = V.filter(v => v.date >= addDays(t, -30)).length, pay = S.filter(s => !s.voided).map(s => s.month).concat(V.filter(v => v.psum).map(v => v.date.slice(0, 7))).sort().pop() || '';
   const open = f.tasks.filter(x => x.status!=='done'), over = open.filter(x => x.due && x.due < t), docs = f.docs.filter(d => d.status!=='received'), notes = f.notes.filter(n => n.status!=='signed'), again = firmAgain(f);
   const hrs = f.time.filter(x => x.date >= t.slice(0, 7) + '-01').reduce((a, x) => a + cfoN(x.hours), 0), unpaid = firmSeesFees(c) ? f.bills.filter(b => !b.paid).reduce((a, b) => a + cfoN(b.amount), 0) : 0;
   let snap = null; try{ snap = (typeof cosSnapAll==='function' ? cosSnapAll() : {})[c.id] || null; }catch(e){}
@@ -105992,15 +106047,16 @@ function teamStart(saved){
   // The company record in memory is from the list of companies, which may have been read a while ago.
   Object.keys(rd.data).forEach(k => { if(!BOOK_FIELDS.has(k) && k!=='id' && !RBZ.team._.eq(currentCompany[k], rd.data[k])) currentCompany[k] = rd.data[k]; });
   const hold = {};
-  BOOK_FIELDS.forEach(k => { hold[k] = state[k]; });
+  const L = HP.cur; BOOK_FIELDS.forEach(k => { hold[k] = !L ? state[k] : k==='firmx' ? hpCopy(state[k]) : (L.F[k] = HP_LISTS.includes(k) ? L.F[k] : hpUn(state[k], L.R[k], L.F[k])); if(L && !HP_LISTS.includes(k)) L.R[k] = k==='firmx' ? L.F[k] : hpField(k, L.F[k], L.X); });
   Object.keys(currentCompany).forEach(k => { if(!BOOK_FIELDS.has(k)) hold[k] = currentCompany[k]; });
-  T.begin('companies/' + rd.cid, rd.raw, hold);
+  T.begin(hpRef(rd.cid).path, rd.raw, hold);
 }
 loadState = (o => async function(saved){ const r = await o.apply(this, arguments); try{ teamStart(saved); }catch(e){ console.error('Team saving could not start', e); } return r; })(loadState);
 RBZ.team.who = () => ({ u: currentUser ? currentUser.id : '', n: currentUser ? String(currentUser.name || currentUser.username || '') : '' });
 // Where a field of the open company lives in memory. tell: the copy the user works on.
 RBZ.team.target = (B, f) => {
-  if(!currentCompany || B.path!=='companies/' + currentCompany.id){ RBZ.team.end(); return []; }
+  if(!currentCompany || B.path!==hpRef(currentCompany.id).path){ RBZ.team.end(); return []; }
+  if(HP.cur && (BOOK_FIELDS.has(f) || f==='teamClash')) return [{ o:HP.cur.F, tell:true }]; // see h135
   if(BOOK_FIELDS.has(f)) return [{ o:state, tell:true }, readOnlySnapshot ? { o:readOnlySnapshot } : null];
   const c = companies.find(x => x.id===currentCompany.id);
   return [{ o:currentCompany, tell:true }, c && c!==currentCompany ? { o:c } : null];
@@ -107688,7 +107744,7 @@ async function vsealKept(){
   return out;
 }
 async function vsealCheck(){
-  if(!currentCompany) return; if(VSEAL.cid!==currentCompany.id) vsealBegin();
+  if(!currentCompany) return; if(hpActive()){ VSEAL.done = true; return; } if(VSEAL.cid!==currentCompany.id) vsealBegin();
   const run = ++VSEAL.run, cid = VSEAL.cid, start = vsealStart(), reg = new Map((state.vSeals || []).map(x => [x.id, { h:x.h, t:x.t }])), log = vsealLog(), ids = [...VSEAL.base.keys()], fix = new Map(), alive = () => VSEAL.run===run && currentCompany && currentCompany.id===cid;
   VSEAL.busy = true; VSEAL.done = false; VSEAL.of = ids.length; let n = 0; const bad = new Map();
   for(let i = 0; i < ids.length; i++){
@@ -107724,6 +107780,7 @@ function vsealTell(){
 }
 // ---- another person's changes arrive while the company is open
 function vsealRemote(sum){
+  if(hpActive()) return;
   const sv = sum && sum.vouchers; if(!sv || VSEAL.cid!==(currentCompany && currentCompany.id)) return;
   const reg = vsealReg(), ids = new Set([...(sv.add || []), ...(sv.edit || [])].filter(v => v && v.id!=null).map(v => v.id)); let wait = false;
   if(ids.size) for(const v of state.vouchers){ if(!v || !ids.has(v.id)) continue; VSEAL.base.set(v.id, JSON.stringify(v)); const r = reg.get(v.id); if(r && r.h===vsealOf(v)){ VSEAL.bad.delete(v.id); VSEAL.pend.delete(v.id); } else { VSEAL.pend.add(v.id); wait = true; } }
@@ -108353,7 +108410,7 @@ function apAgo(iso){ return iso ? rbaAgo(iso) : 'never'; }
 function apDaysSince(iso){ const t = Date.parse(iso || ''); return t ? Math.floor((Date.now() - t) / AP_DAY) : null; }
 function apSeen(u){ return u.lastActiveAt || u.lastLoginAt || ''; }
 function apPlanLeft(u){ return u.plan === 'paid' && u.planExpiry ? Math.round((new Date(u.planExpiry + 'T00:00:00') - new Date(apToday() + 'T00:00:00')) / AP_DAY) : null; }
-function apCosOf(u){ return apCos().filter(c => c.ownerId === u.id || (c.teamMemberIds || []).includes(u.id)); }
+function apCosOf(u){ return apCos().filter(c => c.ownerId === u.id || hpTeamIds(c).includes(u.id)); }
 function apMonthEntries(cos){ const m = apToday().slice(0, 7); return cos.reduce((s, c) => s + (c.vouchers || []).filter(v => String(v.date || '').slice(0, 7) === m).length, 0); }
 function apTickets(){ return (apRole() === 'admin' ? supportTickets || [] : groupTickets || []).filter(t => t && t.type !== 'subscription_payment'); }
 function apLog(){ return (apRole() === 'admin' ? auditLog : groupAuditLog) || []; }
@@ -109183,6 +109240,235 @@ const ARP_TR = [
 { const have = new Set(FOS_TR.map(r => r[0])); FOS_TR.push(...ARP_TR.filter(r => !have.has(r[0]))); }
 /*<ARP*/
 /* h128-end */
+
+/* =====================================================================================================
+   h135 (Dec 2026) — people whose Payroll is "Hidden" never get the salaries.
+   Hiding the Payroll screen did not hide salaries elsewhere: names and amounts were still in the Day Book and Ledgers.
+   - hpField() makes the version without payroll: no employees, payslips, loans and settlements, one line a month for
+     all salary entries ("Salaries, November 2026", same totals), and no names of employees in other texts.
+   - A Team Access teammate opens a copy made that way, teambooks/{company}, kept up to date by the app of the people who
+     can edit (hpSync). The database refuses them the company itself. Until the copy exists they get the same version here.
+   - A group member who may edit works on that version too. What they save is put back into the full books first (hpOut),
+     so a hidden entry can never be changed or lost by their save.
+   ===================================================================================================== */
+const HP = { cur:null, open:null, made:new WeakMap(), copies:new Set(), no:new Set(), T:new Map(), q:new Map(), busy:false, soon:false, src:new WeakMap() };
+const HP_LISTS = ['employees','salaryVouchers','employeeLoans','fnfSettlements'], HP_NAME = 'a staff member';
+const HP_WORD = /\b(salar(?:y|ies)|wages?|payroll|pay\s?slips?|pay runs?|(?:staff|employee) (?:loan|advance)s?|(?:f&f|full and final)|stipends?)\b/i;
+const HP_KEEP = new Set(['uaeCorp','afCorp','usCorp','gbCorp','secretarial','docVaultSalt','docVaultVerifier','docVaultIter','docVaultCheck']); // company registers: no payroll in them
+const HP_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const hpMap = v => !!v && typeof v==='object' && !Array.isArray(v) && typeof v.toMillis!=='function';
+const hpCopy = v => v===undefined ? undefined : RBZ.team._.copy(v);
+
+// ---- who
+function hpHides(c, u){
+  u = u || currentUser; if(!c || !u || u.isAdmin || u.role==='admin' || (typeof isDemoUser!=='undefined' && isDemoUser) || isSharedDemoId(c.id)) return false;
+  const m = (c.teamMembers || {})[u.id]; if(m) return ((m.permissions || {}).payroll)==='hidden';
+  return u.role==='user' && !!u.groupOwnerId && ((c.memberPermissions || {})[u.id] || {}).payroll==='hidden';
+}
+function hpMates(c){ const t = (c && c.teamMembers) || {}; return Object.keys(t).filter(id => t[id] && (t[id].permissions || {}).payroll==='hidden'); }
+function hpTeamIds(c){ return Array.from(new Set([...((c && c.teamMemberIds) || []), ...Object.keys((c && c.hpOn && c.teamMembers) || {})])); }
+function hpRef(cid){ return db.collection(HP.copies.has(cid) ? 'teambooks' : 'companies').doc(cid); }
+function hpActive(){ return !!(currentCompany && ((HP.cur && HP.cur.cid===currentCompany.id) || HP.copies.has(currentCompany.id))); }
+const hpSum = id => typeof id==='string' && id.startsWith('hpsum_');
+// an entry that belongs to Payroll, or the monthly line that stands for such entries
+function hpLinked(id){ return hpSum(id) || (state.salaryVouchers || []).some(sv => sv.voucherId===id); }
+const HP_SAY = 'This line is the total of the month’s salary entries. Someone who can see Payroll has to change them.';
+
+// ---- what belongs to payroll in these books
+function hpCtx(d){
+  const X = { ids:new Set(), pay:new Set(), led:new Set(), show:new Set(), n1:null, n2:null }, has = Object.prototype.hasOwnProperty;
+  (d.employees || []).forEach(e => { if(e && e.id!=null) X.ids.add(String(e.id)); });
+  const names = Array.from(new Set((d.employees || []).concat(d.salaryVouchers || [], d.fnfSettlements || []).map(e => String((e && (e.name || e.employeeName)) || '').trim().replace(/\s+/g, ' ')).filter(n => n.length > 3))).sort((a, b) => b.length - a.length);
+  const esc = n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'), rx = (L, f) => L.length ? new RegExp('(^|[^\\p{L}\\p{N}])(?:' + L.map(esc).join('|') + ')(?![\\p{L}\\p{N}])', f) : null;
+  X.n2 = rx(names.filter(n => / /.test(n)), 'giu'); X.n1 = rx(names.filter(n => !/ /.test(n)), 'gu'); // a one-word name can also be an ordinary word: capitals must match
+  const V = new Set((d.vouchers || []).map(v => v && v.id)), take = o => { for(const k in o) if(has.call(o, k) && typeof o[k]==='string' && o[k] && k!=='id' && !X.ids.has(o[k]) && (V.has(o[k]) || /(voucherid|^vid|^jv)$/i.test(k))) X.pay.add(o[k]); };
+  HP_LISTS.forEach(f => (d[f] || []).forEach(o => { if(hpMap(o)) take(o); }));
+  // pay runs and similar records of a country: a record that names employees, or whose lines do, belongs to payroll
+  const names1 = o => Object.keys(o).some(k => k!=='id' && typeof o[k]==='string' && X.ids.has(o[k]));
+  const walk = v => { if(Array.isArray(v)) v.forEach(walk); else if(hpMap(v)){ if(names1(v) || Object.keys(v).some(k => Array.isArray(v[k]) && v[k].some(e => hpMap(e) && names1(e)))) take(v); Object.keys(v).forEach(k => { if(v[k] && typeof v[k]==='object') walk(v[k]); }); } };
+  if(X.ids.size) BOOK_MAPS.forEach(f => { if(!HP_KEEP.has(f) && d[f]) walk(d[f]); });
+  (d.ledgers || []).forEach(l => { if(l && !/^(bank|cash|sundeb|sundcr)/.test(l.group || '') && (HP_WORD.test(l.name || '') || hpNamed(l.name, X))) X.led.add(l.id); });
+  return X;
+}
+function hpNamed(s, X){ if(typeof s!=='string' || !s) return false; for(const r of [X.n2, X.n1]) if(r){ r.lastIndex = 0; if(r.test(s)) return true; } return false; }
+function hpText(s, X){ if((!X.n1 && !X.n2) || s.length > 4000) return s; for(const r of [X.n2, X.n1]) if(r) s = s.replace(r, (m, a) => a + HP_NAME); return s; }
+function hpIsPay(v, X){
+  if(!v || X.show.has(v.id)) return false; if(X.pay.has(v.id)) return true;
+  if(/^(sales|purchase|credit note|debit note)$/i.test(v.type || '')) return false; const t = v.narration || '';
+  return !/\bopening\b/i.test(t) && (HP_WORD.test(t) || (v.entries || []).some(e => e && (X.led.has(e.ledgerId) || HP_WORD.test(e.ledger || ''))));
+}
+
+// ---- the version without payroll. For every list it is noted which record of the full list each one came from.
+function hpMark(out, full, idx){ HP.src.set(out, { full, idx }); return out; }
+function hpDrops(e, X){ if(typeof e==='string') return X.ids.has(e) || X.pay.has(e); if(!hpMap(e)) return false; if(X.show.has(e.id)) return false; if(X.pay.has(e.id)) return true; for(const k in e) if(k!=='id' && typeof e[k]==='string' && ((X.ids.has(e[k]) && !/voucher/i.test(k)) || (X.pay.has(e[k]) && !X.show.has(e[k])))) return true; return false; }
+function hpWalk(v, X){
+  if(typeof v==='string') return hpText(v, X); if(!v || typeof v!=='object' || typeof v.toMillis==='function') return v;
+  if(Array.isArray(v)){ const out = [], idx = []; v.forEach((e, i) => { if(!hpDrops(e, X)){ out.push(hpWalk(e, X)); idx.push(i); } }); return hpMark(out, v, idx); }
+  const o = {}; for(const k of Object.keys(v)) if(v[k]!==undefined && !X.ids.has(k) && !(X.pay.has(k) && !X.show.has(k))) o[k] = hpWalk(v[k], X); return o;
+}
+function hpTotal(L, id, type, ym){
+  const S = new Map(), cc = new Map(); let date = '', at = '', part = 0, all = 0;
+  L.forEach(v => {
+    if(v.date > date) date = v.date; if((v.createdAt || '') > at) at = v.createdAt; let t = 0;
+    (v.entries || []).forEach(e => { const dr = Number(e.dr) || 0, cr = Number(e.cr) || 0; t += dr; [['dr', dr], ['cr', cr]].forEach(([s, a]) => { if(a){ const k = s + '|' + e.ledgerId, x = S.get(k) || { ledgerId:e.ledgerId, dr:0, cr:0 }; x[s] = r2(x[s] + a); S.set(k, x); } }); });
+    all += t; (Array.isArray(v.costAllocations) && v.costAllocations.length ? v.costAllocations : v.costCenterId ? [{ costCenterId:v.costCenterId, amount:t }] : []).forEach(a => { const n = Number(a.amount) || 0; part += n; cc.set(a.costCenterId, r2((cc.get(a.costCenterId) || 0) + n)); });
+  });
+  const E = [...S.values()], o = { id, date, type, narration:`Salaries, ${HP_MONTHS[+ym.slice(5, 7) - 1] || ym} ${ym.slice(0, 4)}`, entries:E.filter(e => e.dr).concat(E.filter(e => !e.dr)), createdAt:at || date + 'T00:00:00.000Z', psum:true };
+  if(cc.size===1 && Math.abs(part - all) < 0.01) o.costCenterId = [...cc.keys()][0]; else if(cc.size) o.costAllocations = [...cc].map(([costCenterId, amount]) => ({ costCenterId, amount }));
+  return o;
+}
+const hpGroup = v => 'hpsum_' + String(v.date || '').slice(0, 7) + '_' + String(v.type || 'Journal').toLowerCase().replace(/[^a-z]+/g, '-');
+function hpVouchers(L, X){
+  const G = new Map(), out = [], idx = []; L.forEach((v, i) => { if(hpIsPay(v, X)){ X.pay.add(v.id); const k = hpGroup(v), g = G.get(k) || { L:[], at:0 }; g.L.push(v); g.at = i; G.set(k, g); } });
+  L.forEach((v, i) => { if(v && X.pay.has(v.id) && !X.show.has(v.id)){ const k = hpGroup(v), g = G.get(k); if(g.at===i){ out.push(hpTotal(g.L, k, v.type, String(v.date || '').slice(0, 7))); idx.push(-1); } return; } out.push(hpWalk(v, X)); idx.push(i); });
+  X.sums = new Map([...G].map(([k, g]) => [k, g.L.map(v => [v.id, v.entries || []])])); return hpMark(out, L, idx);
+}
+function hpField(k, v, X){
+  if(v===undefined || v===null) return v; if(HP_LISTS.includes(k)) return hpMark([], v, []); if(HP_KEEP.has(k)) return hpCopy(v);
+  const some = f => { const out = [], idx = []; v.forEach((e, i) => { if(!f(e) && !hpDrops(e, X)){ out.push(hpWalk(e, X)); idx.push(i); } }); return hpMark(out, v, idx); };
+  if(k==='vouchers' && Array.isArray(v)) return hpVouchers(v, X);
+  if((k==='recurringTemplates' || k==='pendingVouchers') && Array.isArray(v)) return some(t => hpIsPay(t, X));
+  if(k==='voucherAuditLog' && Array.isArray(v)) return some(e => !!e && !X.show.has(e.voucherId) && [e.before, e.after].some(s => s && hpIsPay({ ...s, id:e.voucherId }, X)));
+  if(k==='teamClash' && Array.isArray(v)) return some(c => !!c && (HP_LISTS.includes(c.f) || X.pay.has(c.rid) || (c.f==='vouchers' && hpIsPay(c.theirs, X))));
+  if(k==='bankClears' && Array.isArray(v)){
+    const out = some(() => false), on = new Map(v.map(c => [c.ledgerId + '|' + c.voucherId, c])), idx = HP.src.get(out).idx; // the line is ticked off at the bank when every entry in it is
+    (X.sums || new Map()).forEach((L, id) => { const led = new Set(L.flatMap(([, E]) => E.map(e => e.ledgerId))); led.forEach(l => { const need = L.filter(([, E]) => E.some(e => e.ledgerId===l)).map(([q]) => on.get(l + '|' + q)); if(need.every(Boolean)){ out.push({ ledgerId:l, voucherId:id, clearedDate:need.map(c => c.clearedDate || '').sort().pop() }); idx.push(-1); } }); });
+    return out;
+  }
+  return hpWalk(v, X);
+}
+function hpAll(d, keepFirm){
+  const X = hpCtx(d), out = {}, keys = Object.keys(d), f = k => (keepFirm && k==='firmx') || !(BOOK_FIELDS.has(k) || k==='teamClash') ? d[k] : hpField(k, d[k], X);
+  if(d.vouchers!==undefined) out.vouchers = f('vouchers'); keys.forEach(k => { if(k!=='vouchers' && !/^payroll/i.test(k)) out[k] = f(k); }); return { X, out }; // vouchers first: that settles which entries are payroll
+}
+function hpArchive(a, X){ const Y = { ...X, pay:new Set(X.pay), show:new Set() }; return { ...a, vouchers:hpVouchers(a.vouchers || [], Y), stockAdjustments:hpWalk(a.stockAdjustments || [], Y) }; }
+
+// ---- reading
+function hpRead(cid, data){
+  if(data.hpCopy || !hpHides(data)) return data;
+  const { X, out } = hpAll(data, true), R = {}, F = {}; for(const k of Object.keys(data)) if(BOOK_FIELDS.has(k) || k==='teamClash'){ F[k] = data[k]; R[k] = out[k]; }
+  const give = {}; for(const k of Object.keys(out)) give[k] = k in R ? hpCopy(out[k]) : out[k];
+  HP.made.set(give, { cid, X, F, R }); return give;
+}
+const hpHasSums = d => !!d && Array.isArray(d.vouchers) && d.vouchers.some(v => v && v.psum);
+function hpBegin(cid, data){
+  const L = data && HP.made.get(data); if(!L && !data.hpCopy && hpHasSums(data)) throw new Error('The version without payroll was opened without its full books'); // it could never be saved safely
+  HP.open = cid; HP.cur = L && L.cid===cid ? L : null;
+}
+
+// ---- saving: from what this person sees back to the full books
+function hpUn(mine, red, full){
+  const eq = RBZ.team._.eq; if(mine===undefined) return undefined; if(red!==undefined && eq(mine, red)) return full===undefined ? hpCopy(mine) : full;
+  if(Array.isArray(mine) && Array.isArray(red) && Array.isArray(full)){
+    const S = HP.src.get(red), idx = S && S.full===full ? S.idx : red.map((x, i) => i), key = RBZ.team._.keyList, at = new Map(key(red).map((k, i) => [k, i])), seen = new Set(idx), out = [], from = [], used = new Set();
+    const byId = new Map(); full.forEach((x, i) => { if(hpMap(x) && x.id!=null && !seen.has(i)) byId.set(String(x.id), i); });
+    key(mine).forEach((k, i) => {
+      const r = at.get(k); if(r!==undefined){ const j = idx[r]; if(j < 0) return; used.add(j); out.push(hpUn(mine[i], red[r], full[j])); from.push(j); return; }
+      if(hpMap(mine[i]) && hpSum(mine[i].id)) return; const q = hpMap(mine[i]) && mine[i].id!=null ? byId.get(String(mine[i].id)) : undefined; if(q!==undefined) used.add(q);
+      out.push(hpCopy(mine[i])); from.push(q===undefined ? -1 : q);
+    });
+    // records this person never saw go back to where they were
+    full.forEach((x, j) => { if(seen.has(j) || used.has(j)) return; let p = -1, best = -1; from.forEach((q, i) => { if(q>=0 && q < j && q > best){ best = q; p = i; } }); if(p < 0){ p = from.findIndex(q => q > j); p = p < 0 ? out.length : p; } else p++; out.splice(p, 0, x); from.splice(p, 0, j); });
+    return out;
+  }
+  if(hpMap(mine) && hpMap(red) && hpMap(full)){ const o = {}; for(const k of Object.keys(full)) if(!(k in red)) o[k] = full[k]; for(const k of Object.keys(mine)){ const v = k in red ? hpUn(mine[k], red[k], full[k]) : hpCopy(mine[k]); if(v!==undefined) o[k] = v; } return o; }
+  return hpCopy(mine);
+}
+// Every save passes here (see RBZ). Returns what to store; false = this save must not happen.
+function hpOut(path, data){
+  const m = /^companies\/([^\/]+)(\/archives\/[^\/]+)?$/.exec(path); if(!m || !hpMap(data)) return data; const cid = m[1], L = HP.cur && HP.cur.cid===cid ? HP.cur : null;
+  if(!L){ if(HP.open===cid) return hpHasSums(data) ? false : data; /* opened with the full books (hidden for them only since then) */ const c = (typeof companies!=='undefined' ? companies : []).find(x => x && x.id===cid); if(!c || !hpHides(c)) return data; if(m[2]) return false; const o = {}; Object.keys(data).forEach(k => { if(k==='firmx' || !(BOOK_FIELDS.has(k) || k==='teamClash')) o[k] = data[k]; }); return o; }
+  if(m[2]) return false;
+  const out = {}, X = L.X; let lost = false;
+  if(Array.isArray(data.vouchers)){ data.vouchers.forEach(v => { if(v && !hpSum(v.id) && !X.pay.has(v.id) && hpIsPay(v, X)) X.show.add(v.id); }); const now = new Map(data.vouchers.filter(v => v && v.psum).map(v => [v.id, v])); lost = (L.R.vouchers || []).some(v => v.psum && !RBZ.team._.eq(now.get(v.id), v)); }
+  ['pendingVouchers','recurringTemplates'].forEach(f => { if(Array.isArray(data[f])) data[f].forEach(v => { if(v && !X.pay.has(v.id) && hpIsPay(v, X)) X.show.add(v.id); }); });
+  const order = Object.keys(data).sort((a, b) => (b==='vouchers') - (a==='vouchers'));
+  for(const k of order){
+    if(HP_LISTS.includes(k)) continue; if(!(BOOK_FIELDS.has(k) || k==='teamClash')){ out[k] = data[k]; continue; } if(k==='firmx'){ out[k] = data[k]; L.F[k] = hpCopy(data[k]); continue; }
+    let v; try{ v = hpUn(data[k], L.R[k], L.F[k]); }catch(e){ console.error('hidden payroll', k, e); return false; }
+    if(k==='vouchers'){ const have = new Set(v.map(x => x && x.id)); if((L.F.vouchers || []).some(x => x && X.pay.has(x.id) && !X.show.has(x.id) && !have.has(x.id))) return false; } // never without the hidden entries
+    if(k==='vSeals'){ const old = new Map((L.F.vSeals || []).map(x => [x.id, x.h])); if(!old.has('_')) continue; const by = new Map((L.F.vouchers || []).map(x => [x.id, x])); v = v.filter(x => !hpSum(x.id)).map(x => x.id!=='_' && old.get(x.id)!==x.h && by.has(x.id) ? { ...x, h:vsealOf(by.get(x.id)) } : x); }
+    L.F[k] = v; L.R[k] = hpField(k, v, X); out[k] = v;
+  }
+  if(lost) setTimeout(() => { if(HP.cur===L && currentCompany && currentCompany.id===cid){ hpShow(['vouchers']); toast(HP_SAY); if(screen==='app') render(); } }, 0);
+  return out;
+}
+// puts the version without payroll into the open books
+function hpShow(fields){
+  const L = HP.cur; if(!L) return; fields.forEach(k => { const v = hpCopy(L.R[k]), into = o => { if(!o) return; if(v===undefined) return; if(Array.isArray(v) && Array.isArray(o[k])){ o[k].length = 0; v.forEach(x => o[k].push(x)); } else o[k] = v; };
+    if(k==='teamClash') into(currentCompany); else { into(state); if(readOnlySnapshot) readOnlySnapshot[k] = hpCopy(L.R[k]); } });
+}
+RBZ.lens = hpOut;
+// someone else's change: it goes into the full books, then the open books are made again from them
+RBZ.team.onRemote = (o => function(sum, by, notes){
+  hpSoon(4000); // two people may keep the copy: the last one to know everything has the last word
+  const L = HP.cur; if(!L || !currentCompany || L.cid!==currentCompany.id) return o.apply(this, arguments);
+  const show = L.X.show, all = HP_LISTS.some(f => f in sum) || 'vouchers' in sum || 'ledgers' in sum; if(all){ L.X = hpCtx(L.F); L.X.show = show; }
+  const F = all ? Object.keys(L.F).filter(k => k!=='firmx') : Object.keys(sum).filter(k => k in L.F && k!=='firmx'); F.sort((a, b) => (b==='vouchers') - (a==='vouchers')).forEach(k => { L.R[k] = hpField(k, L.F[k], L.X); });
+  if('firmx' in sum) L.R.firmx = L.F.firmx; hpShow(F.concat('firmx' in sum ? ['firmx'] : [], F.includes('teamClash') ? [] : ['teamClash']));
+  const S = {}, mask = l => (l || []).filter(x => !hpDrops(x, L.X)).map(x => hpWalk(x, L.X)); Object.keys(sum).forEach(k => { if(!HP_LISTS.includes(k)) S[k] = sum[k]===true ? true : { add:mask(sum[k].add), edit:mask(sum[k].edit), del:mask(sum[k].del) }; });
+  return o.call(this, S, by, (notes || []).filter(n => !HP_LISTS.includes(n.f) && !hpDrops(n.theirs || n.mine, L.X)).map(n => hpWalk(n, L.X)));
+})(RBZ.team.onRemote);
+loadCompanies = (o => async function(){
+  const r = await o.apply(this, arguments), me = currentUser; HP.copies = new Set(); if(!me || isFullAdmin() || (typeof isDemoUser!=='undefined' && isDemoUser)) return r;
+  let mine = []; try{ mine = (await db.collection('teambooks').where('teamMemberIds', 'array-contains', me.id).get()).docs.map(d => d.data()); }catch(e){ if(!/permission/i.test(String(e && (e.code || e.message)))) console.warn('Shared companies could not be listed', e); }
+  if(currentUser!==me) return r; mine.forEach(d => { if(d && d.id && d.hpCopy && !companies.some(c => c.id===d.id)){ companies.push(d); HP.copies.add(d.id); } });
+  companies = companies.map(c => !HP.copies.has(c.id) && hpHides(c) ? hpAll(c, true).out : c); return r;
+})(loadCompanies);
+
+// ---- attachments of payroll entries are kept under another name, which the database does not give to these people
+function hpAttKey(vid){ if(!currentCompany || !currentCompany.hpOn) return { voucherId:vid }; const X = hpCtx(state), v = state.vouchers.find(x => x.id===vid); return hpIsPay(v || { id:vid }, X) ? { payVoucherId:vid } : { voucherId:vid }; }
+async function hpAttRows(vid){
+  const C = attachmentsCollection(), L = []; (await C.where('voucherId', '==', vid).get()).forEach(d => L.push({ id:d.id, ...d.data() }));
+  if(currentCompany.hpOn && !hpActive()) (await C.where('payVoucherId', '==', vid).get()).forEach(d => L.push({ id:d.id, ...d.data() })); return L;
+}
+
+// ---- the copy for teammates, made by the app of someone who can edit
+function hpHash(s){ let a = 0x811c9dc5, b = 0x9747b28c; for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 0x5bd1e995); b ^= b >>> 15; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + s.length.toString(36); }
+function hpFull(){ const d = {}, L = HP.cur && HP.cur.cid===currentCompany.id ? HP.cur.F : null; Object.keys(currentCompany).forEach(k => { if(!BOOK_FIELDS.has(k)) d[k] = currentCompany[k]; }); BOOK_FIELDS.forEach(k => { const v = L ? L[k] : state[k]; if(v!==undefined) d[k] = v; }); if(L && L.teamClash) d.teamClash = L.teamClash; return d; }
+// The company may be the open one or another (Firm Mode writes to clients that are not open).
+function hpCo(cid){ return currentCompany && currentCompany.id===cid ? currentCompany : (companies || []).find(c => c && c.id===cid); }
+function hpCanSync(cid){ const c = cid ? hpCo(cid) : currentCompany; return !!c && !!currentUser && !HP.copies.has(c.id) && !isCompanyTeamMember(c) && !adminViewOnlyCompanyId && !c.frozen && !isSharedDemoId(c.id) && !(typeof isDemoUser!=='undefined' && isDemoUser) && (c.hpOn || hpMates(c).length > 0); }
+function hpSoon(ms, cid){ cid = cid || (currentCompany && currentCompany.id); if(!cid || HP.no.has(cid) || !hpCanSync(cid)) return; clearTimeout(HP.T.get(cid)); HP.T.set(cid, setTimeout(() => { HP.T.delete(cid); hpSync({ cid }); }, HP.soon ? 60 : ms)); HP.soon = false; }
+function hpFlush(){ const L = []; for(const [cid, t] of [...HP.T]){ clearTimeout(t); HP.T.delete(cid); L.push(hpSync({ cid })); } HP.q.forEach(j => { if(!L.includes(j.p)) L.push(j.p); }); return L.length ? Promise.race([Promise.all(L), new Promise(r => setTimeout(r, 4000))]) : Promise.resolve(); } // before the company or the page is left
+// one after the other; the open books are read at once, before anything else can change them
+function hpSync(o){
+  const cid = (o && o.cid) || (currentCompany && currentCompany.id); if(!cid) return Promise.resolve(false); let j = HP.q.get(cid); if(!j){ let done; const p = new Promise(r => { done = r; }); j = { cid, p, done }; HP.q.set(cid, j); }
+  j.all = j.all || !!(o && o.all); if(!HP.busy){ HP.busy = true; hpRun(); } return j.p;
+}
+async function hpRun(){ for(let j; (j = HP.q.values().next().value);){ HP.q.delete(j.cid); let r = false; try{ r = await hpSync1(j); }catch(e){ console.warn('The copy without payroll was not updated', e); } j.done(r); } HP.busy = false; }
+async function hpSync1(o){
+  const cid = o.cid; if(!hpCanSync(cid) || (typeof navigator!=='undefined' && navigator.onLine===false)) return false;
+  let full = currentCompany && currentCompany.id===cid && HP.open===cid ? JSON.parse(JSON.stringify(hpFull())) : null; const c = hpCo(cid), main = db.collection('companies').doc(cid), tb = db.collection('teambooks').doc(cid), st = tb.collection('st').doc('s'), hid = hpMates(c), denied = e => /permission/i.test(String(e && (e.code || '') + ' ' + (e.message || e)));
+  const mark = async x => { await main.set(x, { merge:true }); Object.assign(c, x); const l = companies.find(q => q.id===cid); if(l && l!==c) Object.assign(l, x); };
+  if(!hid.length){ await mark({ teamMemberIds:Object.keys(c.teamMembers || {}), hpOn:false }); await RBZ.dropTree(tb); return true; }
+  let S = null; try{ const s = await st.get(); S = s.exists ? s.data() : null; if(!S) await st.set({ h:{}, a:{} }); }catch(e){ if(denied(e)){ HP.no.add(cid); return false; } throw e; } // the database rules do not have this yet: hidden on screen only
+  HP.no.delete(cid); if(!full){ const d = await main.get(); if(!d.exists) return false; full = JSON.parse(JSON.stringify(d.data())); } const { X, out } = hpAll(full), D = {};
+  Object.keys(out).forEach(k => { if(out[k]!==undefined && !/^(z[sm]?_|zgc$|hpOn$)/.test(k)) D[k] = out[k]; });
+  BOOK_VAULT.forEach(k => { delete D[k]; }); HP_LISTS.forEach(k => { delete D[k]; }); D.vSeals = []; D.teamMemberIds = hid; D.hpCopy = true; delete D.payrollOverrideHash; delete D.payrollOverridePassword;
+  delete D.tw; const h = {}; Object.keys(D).forEach(k => { h[k] = hpHash(JSON.stringify(D[k])); }); const old = (S && S.h) || {}, there = S && Object.keys(old).length && !o.all ? await RBZ.note(tb) : false;
+  const tw = { ...RBZ.team.who(), r:Math.max(((S && S.r) || 0) + 1, Math.floor(Date.now() / 1000)), at:new Date().toISOString(), d:RBZ.team.dev }; let wrote = !there;
+  if(!there) await tb.set({ ...D, tw }); else { const w = {}; Object.keys(D).forEach(k => { if(old[k]!==h[k]) w[k] = D[k]; }); Object.keys(old).forEach(k => { if(!(k in h)) w[k] = firebase.firestore.FieldValue.delete(); }); if(Object.keys(w).length){ await tb.update({ ...w, tw }); wrote = true; } }
+  const was = (!o.all && S && S.a) || {}, a = {}; for(const y of (c.archivedFYs || [])){ const fy = y.fy || y, sig = String(y.archivedAt || '1'); a[fy] = sig; if(was[fy]===sig) continue; const d = await main.collection('archives').doc(fy).get(); if(d.exists) await tb.collection('archives').doc(fy).set(hpArchive(d.data(), X)); else delete a[fy]; }
+  for(const fy of Object.keys(was)) if(!(fy in a)) await tb.collection('archives').doc(fy).delete();
+  if(!there || !c.hpOn){ // files already attached to payroll entries
+    const L = [...X.pay], q = []; for(let i = 0; i < L.length; i += 10) q.push(L.slice(i, i + 10)); let n = 0, att = main.collection('attachments');
+    await Promise.all(Array.from({ length:Math.min(5, q.length) }, async () => { while(n < q.length){ const s = await att.where('voucherId', 'in', q[n++]).get(); for(const d of s.docs) await d.ref.update({ payVoucherId:d.data().voucherId, voucherId:firebase.firestore.FieldValue.delete() }); } }));
+  }
+  let gc = (S && S.gc) || Date.now(); if(there && Date.now() - gc > 7 * 86400000){ gc = Date.now(); try{ await RBZ.collect(tb); }catch(e){ console.warn('Storage tidy-up skipped', e); } }
+  if(wrote || JSON.stringify(was)!==JSON.stringify(a) || gc!==(S && S.gc)) await st.set({ h, a, gc, r:tw.r, at:new Date().toISOString() });
+  if(hpMates(c).slice().sort().join()!==hid.slice().sort().join()) return true; // access changed meanwhile: that change makes its own round
+  const see = Object.keys(c.teamMembers || {}).filter(id => !hid.includes(id)); if(!c.hpOn || JSON.stringify((c.teamMemberIds || []).slice().sort())!==JSON.stringify(see.slice().sort())) await mark({ teamMemberIds:see, hpOn:true }); // only now, with the copy in place
+  return true;
+}
+RBZ.afterWrite = (o => function(path){ o.apply(this, arguments); const m = /^companies\/([^\/]+)$/.exec(path); if(m) hpSoon(1500, m[1]); })(RBZ.afterWrite);
+enterCompanyApp = (o => async function(c){ hpFlush(); const r = await o.apply(this, arguments); if(currentCompany) HP.no.delete(currentCompany.id); hpSoon(5000); return r; })(enterCompanyApp);
+if(typeof document!=='undefined') document.addEventListener('visibilitychange', () => { if(document.visibilityState==='hidden') hpFlush(); });
+// who may open the company itself, when access changes
+function hpAccess(c){ HP.soon = true; if(c && c.hpOn){ const h = new Set(hpMates(c)); c.teamMemberIds = Object.keys(c.teamMembers || {}).filter(id => !h.has(id)); } }
+const HP_NOTE = 'If Payroll is hidden, this person sees one line a month for salaries, without names, in the Day Book, Ledgers and everywhere else. GST, Reports and AI CFO are worked out from the entries, so hiding those hides only the screen: the same totals can still be worked out from the entries.';
+function hpNoteHtml(on, edits){ return `<p class="muted" style="font-size:11.5px;line-height:1.5;margin:10px 0 0;">${escapeHtml(HP_NOTE)}</p>${on ? '<p style="font-size:11.5px;margin:6px 0 0;">🔒 Salaries are also locked in the database for people whose Payroll is hidden.</p>' : ''}${edits ? '<p class="muted" style="font-size:11.5px;line-height:1.5;margin:6px 0 12px;">Members here can edit the books, so salaries are hidden on their screen but not locked in the database. For someone who must never reach them, use Team Access (view only) instead.</p>' : ''}`; }
+/* h135-end */
 
 </script>
 </body>
