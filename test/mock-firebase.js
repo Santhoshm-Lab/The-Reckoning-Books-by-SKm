@@ -66,7 +66,7 @@
   async function transaction(fn){
     for(let n = 0; n < 5; n++){
       const seen = [], ops = [];
-      const res = await fn({ get: async r => { await lag(); const s = snapDoc(r._p, r.id); seen.push(s); return s; }, set: (r, v, o) => { ops.push(() => doSet(r, v, o)); }, update: (r, ...a) => { ops.push(() => doUpdate(r, a)); }, delete: r => { ops.push(() => doDelete(r)); } });
+      const res = await fn({ get: async r => { await lag(); may('get', r.path); const s = snapDoc(r._p, r.id); seen.push(s); return s; }, set: (r, v, o) => { may('write', r.path); ops.push(() => doSet(r, v, o)); }, update: (r, ...a) => { may('write', r.path); ops.push(() => doUpdate(r, a)); }, delete: r => { ops.push(() => doDelete(r)); } });
       await lag();
       if(window.__fsOffline) throw Object.assign(new Error('offline'), { code:'unavailable' });
       if(seen.some(s => coll(s.ref._p)[s.id]!==s._d)) continue;
@@ -76,12 +76,14 @@
   }
   // Another person's browser changes a document (tests of two people in one company).
   window.__fsOther = (path, fn) => { const i = path.lastIndexOf('/'), p = path.slice(0, i), id = path.slice(i + 1); const d = deep(coll(p)[id]); coll(p)[id] = fn(d) || d; fire(p); };
+  // Opt-in refusals (window.__fsDeny = (op, path) => true): stands for the database rules saying no.
+  const may = (op, path) => { if(window.__fsDeny && window.__fsDeny(op, path)) throw Object.assign(new Error('Missing or insufficient permissions.'), { code:'permission-denied' }); };
   class DocumentReference {
     constructor(p, id){ this.id = id; this._p = p; this.path = p + '/' + id; }
-    async get(){ await lag(); return snapDoc(this._p, this.id); }
-    async set(v, o){ await lag(); doSet(this, v, o); }
-    async update(...args){ await lag(); doUpdate(this, args); }
-    async delete(){ delete coll(this._p)[this.id]; fire(this._p); }
+    async get(){ await lag(); may('get', this.path); return snapDoc(this._p, this.id); }
+    async set(v, o){ await lag(); may('write', this.path); doSet(this, v, o); }
+    async update(...args){ await lag(); may('write', this.path); doUpdate(this, args); }
+    async delete(){ may('write', this.path); delete coll(this._p)[this.id]; fire(this._p); }
     collection(sub){ return new CollectionReference(this.path + '/' + sub); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b, p = this._p, id = this.id; setTimeout(() => cb(snapDoc(p, id)), window.__fsLag || 0); return sub(p, () => cb(snapDoc(p, id))); }
     isEqual(o){ return !!o && o.path===this.path; }
@@ -101,7 +103,7 @@
     where(f, op, v){ return new Query(this._p, [...this._f, [f, op, v]], this._o, this._l); }
     orderBy(f, dir){ return new Query(this._p, this._f, [f, dir], this._l); }
     limit(n){ return new Query(this._p, this._f, this._o, n); }
-    async get(o){ await lag(); if(window.__offline && o && o.source==='server') throw Object.assign(new Error('Failed to get documents from server.'), { code:'unavailable' }); return this._run(); }
+    async get(o){ await lag(); if(window.__offline && o && o.source==='server') throw Object.assign(new Error('Failed to get documents from server.'), { code:'unavailable' }); may('list', this._p); return this._run(); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b; setTimeout(() => cb(this._run()), window.__fsLag || 0); return sub(this._p, () => cb(this._run())); }
   }
   class CollectionReference extends Query {
