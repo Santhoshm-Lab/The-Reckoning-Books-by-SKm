@@ -1,7 +1,7 @@
 // Voucher entry round (Dec 2026): last-rate memory, bulk import, auto-reversing journals,
 // "what this voucher will do", presets (Alt+1…9), comments on approvals, rate-difference notes,
 // smart narration, mistake checks, and the bill-copy rule with the missing-bills list.
-const { open } = require('./harness');
+const { open, press } = require('./harness');
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.test(e));
@@ -14,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     currentCompany.lockDate = null; currentCompany.approvalSettings = { enabled:false, threshold:0, types:[] };
   });
   const openForm = async (f) => { await page.evaluate(f => { modal = null; view = 'voucher'; vform = f ? JSON.parse(f) : null; render(); }, f ? JSON.stringify(f) : null); await sleep(60); };
-  const save = async () => { await page.click('#saveVoucher'); await sleep(900); };
+  const save = async () => { await press(page, '#saveVoucher'); await sleep(900); };
 
   // ---- 1. last-rate memory ----
   const lr = await page.evaluate(() => {
@@ -29,7 +29,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
   ok(lr.n >= 1 && lr.chips===lr.n, `Last rates shown under the item line for this party (${lr.chips} chips)`);
   ok(lr.warn && lr.issue, 'Rate 50% above the last rate: flagged on the line and beside Save');
-  await page.click('[data-vx-rate="0"]'); await sleep(80);
+  await press(page, '[data-vx-rate="0"]'); await sleep(80);
   const lr2 = await page.evaluate(() => ({ rate: vform.gst.items[0].rate, warn: !!document.querySelector('.vx-lastrate .vx-warn-tag') }));
   ok(lr2.rate===lr.last && !lr2.warn, `Clicking a last-rate chip uses that rate (${lr2.rate}) and clears the warning`);
 
@@ -92,12 +92,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // ---- 5. presets ----
   await openForm({ type:'Payment', date:'2026-12-21', narration:'Office rent for December', mode:'double', entries:[{ ledgerId:'sk_iexp_rent', dr:25000, cr:0, side:'dr' }, { ledgerId:'l_bank', dr:0, cr:25000, side:'cr' }], gst:{ party:'', taxableLedger:'', amount:'', rate:18, supply:'intra', items:[] } });
   await page.evaluate(() => { window.prompt = () => 'Monthly rent'; });
-  await page.click('#vxPresetSave'); await sleep(200);
+  await press(page, '#vxPresetSave'); await sleep(200);
   const ps = await page.evaluate(() => vxStore().presets.map(p => ({ n: p.name, keep: p.keepAmounts, e: p.entries.length })));
   ok(ps.length===1 && ps[0].n==='Monthly rent' && ps[0].keep && ps[0].e===2, `Preset saved from the form (${JSON.stringify(ps)})`);
   ok(/Alt\+1/.test(await page.textContent('.vx-presets')), 'Preset chip shows its Alt+1 key');
   await openForm(null);
-  await page.click('#vnarr'); await page.keyboard.press('Alt+1'); await sleep(150);
+  await press(page, '#vnarr'); await page.keyboard.press('Alt+1'); await sleep(150);
   const pa = await page.evaluate(() => ({ t: vform.type, e: vform.entries.filter(e => e.ledgerId).map(e => e.ledgerId + ':' + (e.dr || e.cr)), n: vform.narration }));
   ok(pa.t==='Payment' && pa.e.join()==='sk_iexp_rent:25000,l_bank:25000' && pa.n==='Office rent for December', `Alt+1 fills the form from the preset (${JSON.stringify(pa)})`);
 
@@ -112,7 +112,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
   ok(sn.chips[0]==='Bill No. 0043 from Prime Vendors for December 2026', `Past narration for the party, next bill no. and this month filled in (${sn.chips[0]})`);
   ok(sn.fill==='Rent for Dec 2026 paid on 21/12/2026', `Dates and months follow the voucher date (${sn.fill})`);
-  await page.click('[data-vx-narr="0"]'); await sleep(60);
+  await press(page, '[data-vx-narr="0"]'); await sleep(60);
   ok(await page.$eval('#vnarr', e => e.value)==='Bill No. 0043 from Prime Vendors for December 2026', 'Clicking a suggestion fills the narration');
   await page.fill('#vnarr', 'xyz'); await page.dispatchEvent('#vnarr', 'input'); await sleep(60);
   ok((await page.$$('[data-vx-narr]')).length===0, 'Suggestions hide when the typed text does not match');
@@ -128,57 +128,57 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const b2 = await page.evaluate(() => { const v = state.vouchers.find(x => x.narration==='Courier charges'); const m = vxMeta(v.id); return { id: v.id, att: m.att, nb: m.noBill }; });
   ok(b2.att===0 && b2.nb, 'Saved voucher is marked as missing its bill');
   await page.evaluate(() => { state.vouchers.push({ id:'v_oldbill', date:'2026-12-15', type:'Purchase', narration:'Old purchase bill', entries:[{ ledgerId:'sk_purch', dr:15000, cr:0 }, { ledgerId:'sk_sundcr1', dr:0, cr:15000 }], createdAt:new Date().toISOString() }); view = 'voucher'; vform = null; render(); });
-  await page.click('[data-vx-tool="bills"]'); await sleep(100);
+  await press(page, '[data-vx-tool="bills"]'); await sleep(100);
   const ml = await page.textContent('#vxOverlay');
   ok(/Courier charges/.test(ml) && /missing \(to follow\)/.test(ml), 'Missing bills list for the month shows the voucher');
   ok(/not checked/.test(ml) && !!(await page.$('[data-vx-ov="billCheck"]')), 'Older vouchers show “not checked” with a button to check them');
-  await page.click('[data-vx-ov="billCheck"]'); await sleep(600);
+  await press(page, '[data-vx-ov="billCheck"]'); await sleep(600);
   ok(!/not checked/.test(await page.textContent('#vxOverlay')), 'Checking attachments resolves every voucher in the list');
-  await page.click('[data-vx-attach="' + b2.id + '"]'); await sleep(200);
+  await press(page, '[data-vx-attach="' + b2.id + '"]'); await sleep(200);
   ok(await page.evaluate(id => modal==='attachments' && attachmentsVoucherId===id && !document.getElementById('vxOverlay'), b2.id), '📎 Attach opens that voucher’s attachments');
   await page.evaluate(() => { modal = null; render(); const r = vxStore().rules; r.billOn = false; });
 
   // ---- 2. bulk import ----
   await page.evaluate(() => { view = 'voucher'; vform = null; render(); });
-  await page.click('[data-vx-tool="import"]'); await sleep(80);
+  await press(page, '[data-vx-tool="import"]'); await sleep(80);
   const csv = ['Voucher No,Date,Type,Ledger,Debit,Credit,Narration',
     '101,02/12/2026,Payment,Office Rent,"25,000",,Rent for December', '101,,,HDFC Bank - Current A/c,,25000,',
     '102,2026-12-03,Receipt,HDFC Bank - Current A/c,50000,,From Nova Corp', '102,,,Nova Corp,,50000,',
     '103,2026-12-04,Journal,Electricty Exp,3000,,Power bill accrued', '103,,,Outstanding Audit Fees,,3000,',
     '104,2026-12-05,Journal,Salaries,1000,,Unbalanced', '104,,,Cash-in-Hand,,900,',
     '105,31/13/2026,Payment,Office Rent,100,,Bad date', '105,,,Cash-in-Hand,,100,'].join('\n');
-  await page.fill('#vxImpPaste', csv); await page.click('[data-vx-ov="impPaste"]'); await sleep(120);
+  await page.fill('#vxImpPaste', csv); await press(page, '[data-vx-ov="impPaste"]'); await sleep(120);
   const im1 = await page.evaluate(() => ({ map: vxOv.imp.map, list: vxImpBuild().map(v => ({ no: v.no, t: v.type, d: v.date, i: v.issues })), txt: document.getElementById('vxOverlay').textContent }));
   ok(im1.map.no===0 && im1.map.date===1 && im1.map.type===2 && im1.map.ledger===3 && im1.map.dr===4 && im1.map.cr===5 && im1.map.narration===6, `Columns mapped automatically (${JSON.stringify(im1.map)})`);
   ok(im1.list.length===5 && im1.list[0].d==='2026-12-02' && im1.list[0].i.length===0 && im1.list[1].i.length===0, 'Lines grouped by voucher no.; dd/mm dates and “25,000” amounts read');
   ok(im1.list[2].i.some(x => /Ledger “Electricty Exp” not found/.test(x)), 'Unknown ledger flagged');
   ok(im1.list[3].i.some(x => /Not balanced/.test(x)) && im1.list[4].i.some(x => /Can't read the date/.test(x)), 'Unbalanced voucher and bad date flagged');
   ok(/Suggested: Electricity Expense/.test(im1.txt), 'A suggestion is offered for the unknown ledger');
-  await page.click('[data-vx-ov="impAcceptSug"]'); await sleep(80);
+  await press(page, '[data-vx-ov="impAcceptSug"]'); await sleep(80);
   const im2 = await page.evaluate(() => vxImpBuild().filter(v => !v.issues.length).length);
   ok(im2===3, `After fixing the ledger, 3 vouchers are ready (${im2})`);
   const before = await page.evaluate(() => state.vouchers.length);
-  await page.click('[data-vx-ov="impPost"]'); await sleep(500);
+  await press(page, '[data-vx-ov="impPost"]'); await sleep(500);
   const im3 = await page.evaluate(b => ({ n: state.vouchers.length - b, last: state.vouchers.slice(-3).map(v => v.type + ':' + v.date + ':' + voucherAmount(v)), audit: state.voucherAuditLog.slice(0, 3).every(e => e.action==='create'), txt: document.getElementById('vxOverlay').textContent }), before);
   ok(im3.n===3 && im3.last.join()==='Payment:2026-12-02:25000,Receipt:2026-12-03:50000,Journal:2026-12-04:3000', `3 vouchers posted with the right types, dates and amounts (${im3.last})`);
   ok(im3.audit && /3 vouchers posted/.test(im3.txt), 'Import is in the audit trail and confirmed');
   // the same file again: duplicates are left out unless ticked
-  await page.click('[data-vx-ov="impReset"]'); await sleep(60);
-  await page.fill('#vxImpPaste', csv); await page.click('[data-vx-ov="impPaste"]'); await page.click('[data-vx-ov="impAcceptSug"]'); await sleep(100);
+  await press(page, '[data-vx-ov="impReset"]'); await sleep(60);
+  await page.fill('#vxImpPaste', csv); await press(page, '[data-vx-ov="impPaste"]'); await press(page, '[data-vx-ov="impAcceptSug"]'); await sleep(100);
   const im4 = await page.evaluate(() => ({ warns: vxImpBuild().filter(v => v.warns.length).length, btn: document.querySelector('[data-vx-ov="impPost"]').textContent.trim() }));
   ok(im4.warns===3 && im4.btn==='Post 0 vouchers', `Re-importing the same rows: 3 look like duplicates and are left out (${im4.btn})`);
-  await page.click('[data-vx-ov="close"]');
+  await press(page, '[data-vx-ov="close"]');
   // pairs layout (one row per voucher), undo
-  await page.click('[data-vx-tool="import"]'); await sleep(60);
+  await press(page, '[data-vx-tool="import"]'); await sleep(60);
   await page.fill('#vxImpPaste', 'Date\tDebit Ledger\tCredit Ledger\tAmount\tNarration\n2026-12-10\tInternet & Telephone\tCash-in-Hand\t1499\tBroadband December\n2026-12-11\tHDFC Bank - Current A/c\tCash-in-Hand\t20000\tCash deposited');
-  await page.click('[data-vx-ov="impPaste"]'); await sleep(80);
+  await press(page, '[data-vx-ov="impPaste"]'); await sleep(80);
   const im5 = await page.evaluate(() => vxImpBuild().map(v => v.type + ':' + v.issues.length));
   ok(im5.join()==='Payment:0,Contra:0', `One-row-per-voucher layout: type worked out from cash/bank (${im5})`);
   const b5 = await page.evaluate(() => state.vouchers.length);
-  await page.click('[data-vx-ov="impPost"]'); await sleep(400);
-  await page.click('[data-vx-ov="impUndo"]'); await sleep(400);
+  await press(page, '[data-vx-ov="impPost"]'); await sleep(400);
+  await press(page, '[data-vx-ov="impUndo"]'); await sleep(400);
   ok(await page.evaluate(b => state.vouchers.length===b, b5), 'Undo removes the imported vouchers');
-  await page.click('[data-vx-ov="close"]');
+  await press(page, '[data-vx-ov="close"]');
 
   // ---- 7. rate-difference note ----
   const sv = await page.evaluate(() => {
@@ -188,10 +188,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     state.vouchers.push(v); openVoucherForEditing(v.id); render(); return v.id;
   });
   await sleep(60);
-  await page.click('#vxRateDiffBtn'); await sleep(80);
+  await press(page, '#vxRateDiffBtn'); await sleep(80);
   await page.fill('.vx-rd-rate[data-i="0"]', '950'); await sleep(80);
   ok(/Credit Note.*₹500.*tax ₹90.*₹590/.test(await page.textContent('#vxRdSummary')), 'Rate down ₹50 × 10: credit note ₹500 + tax ₹90 = ₹590');
-  await page.click('[data-vx-ov="rdMake"]'); await sleep(100);
+  await press(page, '[data-vx-ov="rdMake"]'); await sleep(100);
   const rd = await page.evaluate(() => ({ t: vform.type, e: vform.entries.map(e => e.ledgerId + ':' + (e.dr ? 'Dr' + e.dr : 'Cr' + e.cr)), n: vform.narration, of: vform.vxRateDiffOf }));
   ok(rd.t==='Credit Note' && rd.e.join()==='sk_sales:Dr500,l_ocgst:Dr45,l_osgst:Dr45,sk_sundeb2:Cr590' && rd.of==='v_rd1', `Credit note entries reverse sales and output GST (${rd.e})`);
   ok(/Rate difference against invoice dated 10\/12\/2026 \(Invoice INV-501 to Nova Corp\): Widget A ₹1,000→₹950/.test(rd.n), `Narration links back to the invoice (${rd.n})`);
@@ -213,9 +213,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.evaluate(() => { currentUser = { ...__fsStore.users.ad, isAdmin:true }; modal = 'approvals'; render(); });
   await sleep(100);
   ok(/Urgent — supplier needs this today/.test(await page.textContent('[data-vx-thread="' + cm.id + '"]')), 'Approver sees the note in the Approvals list');
-  await page.fill('#vxNoteIn-' + cm.id, 'OK — bill copy received'); await page.click('[data-vx-note-add="' + cm.id + '"]'); await sleep(150);
+  await page.fill('#vxNoteIn-' + cm.id, 'OK — bill copy received'); await press(page, '[data-vx-note-add="' + cm.id + '"]'); await sleep(150);
   ok(/OK — bill copy received/.test(await page.textContent('[data-vx-thread="' + cm.id + '"]')), 'Approver can reply in the thread');
-  await page.click('[data-approve-voucher="' + cm.id + '"]'); await sleep(400);
+  await press(page, '[data-approve-voucher="' + cm.id + '"]'); await sleep(400);
   const cm2 = await page.evaluate(id => { const v = state.vouchers.find(x => x.narration==='Advance to Om Traders'); return { posted: !!v, notes: v ? vxNotes(v.id).map(n => n.text) : [], old: !!vxMeta(id) }; }, cm.id);
   ok(cm2.posted && cm2.notes.length===3 && cm2.notes[2]==='✓ Approved and posted' && !cm2.old, `Thread moves to the posted voucher on approval (${cm2.notes})`);
   await page.evaluate(() => { currentUser = { id:'u1', name:'Maker One', username:'maker', role:'user' }; modal = null; });
@@ -223,7 +223,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await save();
   const pv2 = await page.evaluate(() => (state.pendingVouchers.find(p => p.narration==='Second advance') || {}).id);
   await page.evaluate(() => { currentUser = { ...__fsStore.users.ad, isAdmin:true }; modal = 'approvals'; render(); }); await sleep(100);
-  await page.fill('#vxNoteIn-' + pv2, 'Duplicate of the earlier advance'); await page.click('[data-reject-voucher="' + pv2 + '"]'); await sleep(400);
+  await page.fill('#vxNoteIn-' + pv2, 'Duplicate of the earlier advance'); await press(page, '[data-reject-voucher="' + pv2 + '"]'); await sleep(400);
   const rj = await page.evaluate(id => ({ gone: !state.pendingVouchers.some(p => p.id===id), notes: vxNotes(id).map(n => n.text), log: (state.automationLog || []).slice(0, 4).some(l => /Rejection reason: Duplicate/.test(l.text || '')) }), pv2);
   ok(rj.gone && rj.notes.join('|')==='Duplicate of the earlier advance|✕ Rejected' && rj.log, `Rejection keeps the reason (${rj.notes})`);
   await page.evaluate(() => { modal = null; isSharedDemoId = window.__sdi; currentCompany.approvalSettings = { enabled:false, threshold:0, types:[] }; render(); });

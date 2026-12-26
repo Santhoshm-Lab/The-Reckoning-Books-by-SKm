@@ -1,6 +1,6 @@
 // h105 — Manufacturing (material lists, production, planning) and Projects (profit per project): figures checked against
 // numbers worked out by hand, saving and reopening, locks, view-only, every demo country, phone and desktop layout.
-const path = require('path'); const { open } = require('./harness');
+const path = require('path'); const { open, press } = require('./harness');
 const FILE = process.env.RB_FILE || process.argv[2] || path.join(__dirname, '..', 'index.html'), SHOTS = process.env.SHOTS;
 let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? '  ✓ ' : '  ✗ ') + m); }; const near = (a, b, t) => Math.abs(a - b) <= (t || 0.011);
 (async () => {
@@ -13,11 +13,11 @@ let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log(
       ledgers:[L('l_cash', 'Cash', 'cash', { opening:50000 }), L('sal', 'Sales', 'sales'), L('pur', 'Purchases', 'purch'), L('trv', 'Travel', 'iexp'), L('cus', 'City School', 'sundeb', { partyType:'customer' }), L('sup', 'Timber Co', 'sundcr', { partyType:'supplier' })],
       items:[it('leg', 'Leg', 100, 10, 15), it('seat', 'Seat', 30, 50, 80, 'fifo'), it('chair', 'Chair', 0, 0, 200), it('set', 'Dining set', 0, 0, 900), it('screw', 'Screw', 1000, 0.5, 1)] };
     delete co.sharedDemo; delete co.demoVersion; delete co.lockDate; delete co.archivedFYs; await db.collection('companies').doc('c1').set(co); await enter('c1'); goToTab('mfg'); });
-  const click = s => page.click(s), fill = (s, v) => page.fill(s, String(v));
+  const click = s => press(page, s), fill = (s, v) => page.fill(s, String(v));
   // ---------- a material list, on screen ----------
   ok(/Start with a material list/.test(await page.innerText('#app')), 'Manufacturing opens and says where to start'); await click('[data-mf="newBom"]');
   await page.selectOption('[data-mf-b="itemId"]', 'chair'); for (const [i, id, q] of [[0, 'leg', 4], [1, 'seat', 1], [2, 'screw', 12]]) { if (i) await click('[data-mf="addItem"]'); await page.selectOption(`[data-mf-bi="${i}"][data-k="itemId"]`, id); await fill(`[data-mf-bi="${i}"][data-k="qty"]`, q); }
-  await click('[data-mf="addExtra"]'); await fill('[data-mf-be="0"][data-k="label"]', 'Labour'); await fill('[data-mf-be="0"][data-k="amount"]', 25); if (SHOTS) await page.screenshot({ path:SHOTS + '/bom.png' }); await click('[data-mf="saveBom"]'); await page.waitForSelector('[data-mf="editBom"]');
+  await click('[data-mf="addExtra"]'); await fill('[data-mf-be="0"][data-k="label"]', 'Labour'); await fill('[data-mf-be="0"][data-k="amount"]', 25); if (SHOTS) await page.screenshot({ path:SHOTS + '/bom.png' }); await click('[data-mf="saveBom"]'); await page.waitForSelector('[data-mf="editBom"]', { state:'attached' });
   let R = await page.evaluate(() => ({ t:document.getElementById('app').innerText, saved:__fsStore.companies.c1.mfg.boms.length, cost:mfgBomCost(mfgS().boms[0]), can:mfgCanMake(mfgS().boms[0]) })); ok(R.saved === 1 && near(R.cost, 121) && R.can === 25, `Chair: 4 legs at 10, a seat at 50, 12 screws at 0.50 and 25 labour = 121 each; 25 can be made (legs run out first) [${R.cost}, ${R.can}]`); ok(/39\.5%/.test(R.t), 'Margin against the selling rate of 200 is 39.5% ');
   // ---------- production, on screen ----------
   await click('[data-mf="newRun"][data-id]'); await fill('[data-mf-f="made"]', 9); await fill('[data-mf-f="rejected"]', 1); await page.waitForTimeout(60); let T = await page.innerText('#mfgSum'); ok(/960\.00/.test(T) && /250\.00/.test(T) && /1,210\.00/.test(T) && /134\.44/.test(T), 'Typing 9 good and 1 rejected: materials 960, labour 250, so each good chair costs 134.44'); if (SHOTS) await page.screenshot({ path:SHOTS + '/run.png' });

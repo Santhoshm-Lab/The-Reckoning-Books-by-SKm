@@ -63,4 +63,10 @@ async function talk(page){
   const btn = await page.evaluate(() => { const v = [...document.querySelectorAll('[data-reko]')].find(b => b.offsetParent); v.setAttribute('data-t-reko', '1'); return rbv.on; });
   await page.click('[data-t-reko]'); if(!btn) await page.click('#rekoTalk');
 }
-module.exports = { talk,  open, hasBefore, sourceOf };
+// press a button wherever it lives now: open its menu, its GST step or its folded part first, the way a person would
+async function press(page, sel, o){
+  const at = await page.evaluate(s => { let e = null; try{ e = document.querySelector(s); }catch(x){ return null; } if(!e) return null; const g = e.closest('[data-gs].rb-gone'); if(g) return `[data-rb-step="gst:${g.dataset.gs.split(' ')[0]}"]`; const d = e.closest('details:not([open])'); if(d && !e.matches('summary')){ d.setAttribute('data-t-open', '1'); return '[data-t-open]:not([open]) > summary'; } const w = e.closest('[data-rb-done]'); if(w && e.matches('.rb-hid')){ e.setAttribute('data-t-act', '1'); w.querySelector('.rb-dots').setAttribute('data-t-dots', '1'); return 'row'; } const m = e.closest('.rb-menu'); return m && !m.matches(':popover-open') ? `[data-rb-menu="${m.id}"]` : null; }, sel);
+  if(at==='row'){ await page.click('[data-t-dots]'); await page.evaluate(() => { [...document.querySelectorAll('#rbRowMenu button')].find(x => x.rbFor && x.rbFor.hasAttribute('data-t-act')).setAttribute('data-t-go', '1'); document.querySelectorAll('[data-t-act],[data-t-dots]').forEach(x => { x.removeAttribute('data-t-act'); x.removeAttribute('data-t-dots'); }); }); return page.click('[data-t-go]', o); }
+  if(at) await page.click(at); return page.click(sel, o);
+}
+module.exports = { talk, press, open, hasBefore, sourceOf };
