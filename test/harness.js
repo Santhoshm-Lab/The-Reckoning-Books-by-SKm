@@ -35,7 +35,7 @@ async function open(file, opts = {}) {
   if (!opts.rbz) await page.evaluate(() => { try { if (typeof RBZ !== 'undefined') RBZ.enabled = false; } catch (e) {} }).catch(() => {});
   if (opts.realJs) await page.waitForLoadState('load'); // these libraries load in the background
   // the released form comes in parts (tools/split.js): tests start with the shared ones here; verify_h121_parts.js (opts.parts) checks how they arrive
-  if (!opts.parts) await page.evaluate(() => typeof __rbWant === 'function' ? Promise.all([__rbWant('rest'), __rbWant('words')]).then(() => {}) : undefined).catch(() => {});
+  if (!opts.parts) await page.evaluate(() => typeof __rbWant === 'function' ? Promise.all([__rbWant('rest'), __rbWant('words'), __rbWant('tahi')]).then(() => {}) : undefined).catch(() => {});
   if (opts.waitFor) { await page.waitForFunction(opts.waitFor, null, { timeout: 30000 }); return { browser, ctx, page, errors }; }
   try { await page.waitForFunction(() => typeof renderGateway === 'function' && typeof screen !== 'undefined' && screen !== 'loading', null, { timeout: 30000 }); } catch (e) { console.log('LOAD FAIL', errors.slice(0, 8), await page.evaluate(() => [typeof renderGateway, String(typeof screen === 'string' ? screen : 'obj')]).catch(x => x.message)); throw e; }
   return { browser, ctx, page, errors };
