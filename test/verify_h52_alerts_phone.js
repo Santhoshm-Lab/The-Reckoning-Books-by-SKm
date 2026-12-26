@@ -115,13 +115,13 @@ const calls = (page, k) => page.evaluate((k) => window.__native.calls.filter(c =
     ok(await page.evaluate(() => [...document.querySelectorAll('.stat .val')].some(v => v.scrollWidth > v.parentElement.clientWidth)), 'before: a big amount was cut off in its tile');
     await browser.close(); }
   { const { browser, page, errors } = await books(AFTER, { width:390, height:844 }, { isMobile:true, hasTouch:true, deviceScaleFactor:2 });
-    ok(await page.evaluate(() => getComputedStyle(document.querySelector('.rb-bnav')).display==='flex' && document.body.classList.contains('rb-has-bnav')), 'phone: bottom bar (Home · Day Book · ＋ · Reports · More)');
-    ok(await page.evaluate(() => getComputedStyle(document.querySelector('.titlebar .tb-short')).display!=='none' && document.querySelector('.titlebar .tb-short').textContent==='Sri Lakshmi Traders' && getComputedStyle(document.querySelector('.titlebar .tb-full')).display==='none'), 'phone header shows just the company name');
+    ok(await page.evaluate(() => getComputedStyle(document.querySelector('.rb-bnav')).display==='flex' && document.body.classList.contains('rb-has-bnav')), 'phone: bottom bar (Home · Day Book · Reko · Reports · More)');
+    ok(await page.evaluate(() => document.querySelector('.rb-top .tp-name').offsetWidth > 0 && document.querySelector('.rb-top .tp-name').textContent==='Sri Lakshmi Traders' && getComputedStyle(document.querySelector('.tp-home')).display==='none'), 'phone header shows just the company name');
     await page.click('[data-rb-bn="daybook"]'); await wait(page, 600);
     ok(await page.evaluate(() => view==='daybook') && await page.evaluate(() => document.querySelector('[data-rb-bn="daybook"]').classList.contains('is-on')), 'bottom bar: Day Book');
     ok(await page.evaluate(() => [...document.querySelectorAll('.stat .val')].every(v => v.scrollWidth <= v.parentElement.clientWidth + 1)), 'big amounts fit their tiles');
     await page.screenshot({ path:`${OUT}/after_4_phone_daybook.png` });
-    await page.click('.rb-bnav-plus'); await wait(page, 600);
+    await page.click('[data-tp-new]'); await wait(page, 600);
     ok(await page.evaluate(() => view==='voucher'), '＋ opens a new voucher');
     await page.screenshot({ path:`${OUT}/after_5_phone_voucher.png` });
     for(const v of ['reports:incomeStatement','gst','dashboard']){
@@ -135,7 +135,7 @@ const calls = (page, k) => page.evaluate((k) => window.__native.calls.filter(c =
     ok(errors.length === 0, 'phone: no errors ' + errors.join(' | '));
     await browser.close(); }
   { const { browser, page } = await books(AFTER, { width:1366, height:860 });
-    ok(await page.evaluate(() => getComputedStyle(document.querySelector('.rb-bnav')).display==='none' && getComputedStyle(document.querySelector('.titlebar .tb-full')).display!=='none'), 'computer: unchanged (no bottom bar, full title)');
+    ok(await page.evaluate(() => getComputedStyle(document.querySelector('.rb-bnav')).display==='none' && getComputedStyle(document.querySelector('.tp-word')).display!=='none'), 'computer: unchanged (no bottom bar, the name in full)');
     await browser.close(); }
   console.log(`h52 alerts + phone: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

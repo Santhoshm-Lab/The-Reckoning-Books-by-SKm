@@ -47,7 +47,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
     document.getElementById('cancelEmployeeBtn')?.click(); await new Promise(r => setTimeout(r, 100));
     payrollSubTab = 'statutory'; render(); await new Promise(r => setTimeout(r, 150));
     res.rules = document.getElementById('app').textContent; res.tab = [...document.querySelectorAll('[data-payroll-subtab]')].map(b => b.textContent).join('|');
-    res.title = document.querySelector('.titlebar').innerHTML; res.chip = (document.getElementById('rbCoChip') || {}).textContent || '';
+    res.title = document.querySelector('.rb-top').innerHTML; res.chip = (document.getElementById('rbCoChip') || {}).textContent || '';
     return res;
   });
   ok(form.has && form.st === 'Tamil Nadu', 'India employee form has “Work out PF, ESI, professional tax and TDS”, with the company state chosen');
@@ -101,9 +101,8 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   await page.setViewportSize({ width:390, height:844 });
   await page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(companies.find(x => x.id==='co_ghdemo')))); tourStep=-1; modal=null; goToTab('dashboard'); });
   await page.waitForTimeout(400);
-  const ph = await page.evaluate(() => { const more = document.querySelector('.rb-ro-more'), short = document.querySelector('.rb-ro-short');
-    return { more: more && getComputedStyle(more).display, short: short && getComputedStyle(short).display, over: document.documentElement.scrollWidth > innerWidth + 1 }; });
-  ok(ph.more === 'none' && ph.short === 'inline' && !ph.over, 'on a phone the demo banner is one short line and nothing overflows');
+  const ph = await page.evaluate(() => { const t = document.querySelector('.tp-tag').getBoundingClientRect(); return { h:document.querySelector('.rb-top').offsetHeight, w:t.width > 0 && t.right <= innerWidth, why:document.querySelector('.tp-tag').dataset.tpWhy, over: document.documentElement.scrollWidth > innerWidth + 1 }; });
+  ok(ph.h <= 60 && ph.w && /nothing you do here is saved/.test(ph.why) && !ph.over, 'on a phone the demo notice is a small tag in the one bar, and nothing overflows');
   await page.screenshot({ path: OUT + '/t_phone.png' });
   ok(await page.evaluate(() => (/^h(7[1-9]|[89]\d)/.test(RB_BUILD) || /^h1\d\d/.test(RB_BUILD))), 'build label h71 or later');
   const errs = errors.filter(e => !/favicon|net::|Failed to load resource/i.test(e));

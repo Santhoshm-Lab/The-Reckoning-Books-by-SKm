@@ -38,10 +38,10 @@ const TEXT = () => { const w = document.createTreeWalker(document.body, NodeFilt
       await page.evaluate(() => { currentUser = null; screen = 'landing'; renderLanding(); }); const land = await page.evaluate(TEXT);
       await page.click('#landingLoginBtn'); await page.waitForTimeout(500); const login = [await page.evaluate(() => screen), await page.evaluate(TEXT)];
       const app = await (async () => { await page.evaluate(async () => { try { localStorage.setItem('reckoningBooksBySKm:tourDone', '1'); } catch (e) {} __fsStore.users = { u1:{ id:'u1', name:'Asha', username:'asha', role:'user', plan:'paid' } }; currentUser = { ...__fsStore.users.u1 }; await ensureSkDemoCompany(); await loadCompanies(); screen = 'gateway'; renderGateway(); }); const g = await page.evaluate(TEXT);
-        await page.evaluate(async () => { await enterCompanyApp(companies.find(c => c.id === 'co_skdemo')); modal = null; tourStep = -1; render(); }); const a = await page.evaluate(TEXT), bar = await page.evaluate(() => document.querySelector('.tb-full').textContent); return { g, a, bar }; })();
+        await page.evaluate(async () => { await enterCompanyApp(companies.find(c => c.id === 'co_skdemo')); modal = null; tourStep = -1; render(); }); const a = await page.evaluate(TEXT), bar = await page.evaluate(() => document.querySelector('.tp-word').textContent + ' / ' + document.querySelector('.tp-name').textContent); return { g, a, bar }; })();
       ok(!land.length && login[0] === 'login' && !login[1].length, 'landing and login pages: ' + [...land, ...login[1]].join(' | '));
       ok(!app.g.length && !app.a.length, 'company list and dashboard: ' + [...app.g, ...app.a].join(' | '));
-      ok(app.bar === 'The Reckoning Books — [Company: Demo Trading Co. (Indian Model)]', 'title bar: ' + app.bar);
+      ok(app.bar === 'The Reckoning Books / Demo Trading Co. (Indian Model)', 'top bar: ' + app.bar);
       ok(!errors.length, 'no errors ' + errors.slice(0, 2)); await browser.close(); })(),
     (async () => { // top menu
       const { browser, page } = await open(FILE, { viewport:{ width:1440, height:900 } }); const bad = [], few = [];

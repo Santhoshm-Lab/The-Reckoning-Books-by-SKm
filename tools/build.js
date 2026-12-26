@@ -45,11 +45,11 @@ function iconNames(code) {
   const file = 'app.' + crypto.createHash('sha256').update(code).digest('hex').slice(0, 12) + '.js';
   // If the code file did not arrive (a release happened between the two downloads, or the connection dropped): fetch it
   // once more past any stored copy, then offer "Try again" instead of a page that never finishes opening.
-  const recover = `<script>(function(){if(typeof renderGateway==='function')return;var k='rb_app_retry',n=0;try{n=Number(sessionStorage.getItem(k)||0);sessionStorage.setItem(k,String(Date.now()));}catch(e){n=Date.now();}if(Date.now()-n>30000){location.reload();return;}var m=document.getElementById('rbBootMsg'),b=document.getElementById('rbBootRetry');if(m)m.textContent='The app could not be downloaded. Please check your internet connection.';if(b){b.hidden=false;b.onclick=function(){location.reload();};}})();</script>`;
+  const recover = `<script>(function(){if(typeof renderGateway==='function')return;var k='rb_app_retry',n=0;try{n=Number(sessionStorage.getItem(k)||0);sessionStorage.setItem(k,String(Date.now()));}catch(e){n=Date.now();}if(Date.now()-n>30000){location.reload();return;}document.documentElement.classList.remove('rb-first');var m=document.getElementById('rbBootMsg'),b=document.getElementById('rbBootRetry');if(m)m.textContent='The app could not be downloaded. Please check your internet connection.';if(b){b.hidden=false;b.onclick=function(){location.reload();};}})();</script>`;
   let html = src.slice(0, main.index) + `<script src="/${file}"></script>\n${recover}` + src.slice(main.index + main[0].length);
   const once = (a, b, what) => { if (html.split(a).length !== 2) stop(what + ' was not found exactly once in index.html'); html = html.replace(a, () => b); };
   const list = Object.values(where); // read by service-worker.js, which saves the parts a person uses together with the page
-  once('<meta charset="UTF-8">', `<meta charset="UTF-8">\n<link rel="preload" as="script" href="/${file}">${list.length ? `\n<meta name="rb-parts" content="${list.join(' ')}">` : ''}`, 'the first line of the page head');
+  once('<meta charset="UTF-8">', `<meta charset="UTF-8">\n<link rel="preload" as="script" href="/${file}" fetchpriority="low">${list.length ? `\n<meta name="rb-parts" content="${list.join(' ')}">` : ''}`, 'the first line of the page head');
 
   // icon font: only the icons in use. Checked with Google first; the full font stays if the short list is refused.
   const names = iconNames(main[1]), full = (html.match(/https:\/\/fonts\.googleapis\.com\/css2\?family=Material\+Symbols\+Outlined:[^"]*/) || [])[0];

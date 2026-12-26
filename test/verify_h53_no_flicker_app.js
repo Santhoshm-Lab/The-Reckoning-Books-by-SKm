@@ -18,7 +18,7 @@ async function books(file){
 // how many elements are thrown away by one action, and whether the page frame survives it
 async function measure(page, action){
   await page.evaluate(() => {
-    window.__removed = 0; window.__marker = document.querySelector('.titlebar') || document.querySelector('.fx-gw-top') || document.querySelector('#app > *');
+    window.__removed = 0; window.__marker = document.querySelector('.rb-top') || document.querySelector('.fx-gw-top') || document.querySelector('#app > *');
     window.__mo && window.__mo.disconnect();
     window.__mo = new MutationObserver(l => l.forEach(m => m.removedNodes.forEach(n => { if(n.nodeType===1) window.__removed += 1 + n.querySelectorAll('*').length; })));
     window.__mo.observe(document.getElementById('app'), { childList:true, subtree:true });
@@ -72,8 +72,8 @@ const ACTIONS = [
       // scroll position is kept
       await page.evaluate(() => document.querySelector('[data-tab="daybook"]').click()); await page.waitForTimeout(400);
       await page.evaluate(() => window.scrollTo(0, 600)); await page.waitForTimeout(100);
-      await page.evaluate(() => render()); await page.waitForTimeout(200);
-      ok(await page.evaluate(() => window.scrollY > 500), 'the page does not jump to the top when it redraws');
+      const at = await page.evaluate(() => { const y = window.scrollY; render(); return y; }); await page.waitForTimeout(200);
+      ok(at > 100 && await page.evaluate(() => window.scrollY) === at, 'the page does not jump to the top when it redraws');
       // a modal opens and closes without rebuilding the page behind it
       const r = await measure(page, () => page.evaluate(() => { modal = 'whatsNew'; render(); }));
       ok(r.kept, 'opening a window does not rebuild the page behind it');

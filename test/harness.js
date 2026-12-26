@@ -58,4 +58,9 @@ function sourceOf(file) {
   const own = fs.readFileSync(file, 'utf8');
   return /<script src="\/app\.[0-9a-f]+\.js">/.test(own) ? fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8') : own;
 }
-module.exports = { open, hasBefore, sourceOf };
+// speak to the assistant the way a person does: Reko in the bar, then Talk; while it is on, the same button talks to it
+async function talk(page){
+  const btn = await page.evaluate(() => { const v = [...document.querySelectorAll('[data-reko]')].find(b => b.offsetParent); v.setAttribute('data-t-reko', '1'); return rbv.on; });
+  await page.click('[data-t-reko]'); if(!btn) await page.click('#rekoTalk');
+}
+module.exports = { talk,  open, hasBefore, sourceOf };

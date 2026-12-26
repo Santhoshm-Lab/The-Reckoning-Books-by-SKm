@@ -10,7 +10,7 @@ const until = (p, f, a) => p.waitForFunction(f, a, { timeout: 15000 }).catch(() 
 const WIDE = `*{font-family:'DejaVu Sans',Verdana,sans-serif !important}`; // our fonts did not load: wider letters
 async function desktop() {
   const { browser, page, errors } = await open(FILE, { viewport: { width: 1366, height: 768 } }); await land(page); await page.waitForTimeout(300);
-  ok(await page.evaluate(() => document.querySelector('.landing-page').classList.contains('ln-in') && document.querySelectorAll('.ln-w').length > 10), 'the page comes in with movement');
+  ok(await page.evaluate(() => document.querySelector('.landing-page').classList.contains('ln-on') && document.querySelectorAll('.ln-w').length > 10 && (!window.__rbFirst || !document.querySelector('h1 .ln-w'))), 'the parts of the page come in with movement, and words that were there from the start stay still');
   ok(/^🇮🇳 ?India Sample|India Sample/.test(await bill(page)) && /₹1,00,000 CGST 9% ₹9,000 SGST 9% ₹9,000 Total ₹1,18,000/.test(await bill(page)), 'the bill starts on the visitor’s country and adds up: ' + await bill(page));
   const a = await pic(page); await page.waitForTimeout(400); const b = await pic(page); ok(a.n > 5000 && a.h !== b.h, 'the globe is drawn and turns');
   await until(page, () => lnS.k !== 'in' && !/India/.test(document.getElementById('lnBill').innerText) && !document.querySelector('.ln-in'));

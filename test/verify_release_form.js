@@ -20,7 +20,7 @@ async function site() {
 (async () => {
   execFileSync('node', [path.join(ROOT, 'tools/build.js'), '--out', OUT], { stdio:'pipe' });
   const src = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), html = fs.readFileSync(path.join(OUT, 'index.html'), 'utf8'), files = fs.readdirSync(OUT), code = (html.match(/<script src="\/(app\.[0-9a-f]{12}\.js)"><\/script>/) || [])[1]; /* the other app.….js files are the parts, see verify_h121_parts.js */
-  ok(code && files.includes(code) && html.includes(`<script src="/${code}"></script>`) && html.includes(`<link rel="preload" as="script" href="/${code}">`), 'The code is in its own file, named by its content, and the page asks for it early');
+  ok(code && files.includes(code) && html.includes(`<script src="/${code}"></script>`) && html.includes(`<link rel="preload" as="script" href="/${code}" fetchpriority="low">`), 'The code is in its own file, named by its content, and the page asks for it early');
   ok(html.length < 1.5e6 && fs.statSync(path.join(OUT, code)).size < src.length * 0.85, `The page is small (${(html.length / 1e6).toFixed(2)} MB) and the code is trimmed`);
   ok(!files.some(f => /^(test|tools|node_modules|firebase\.json|\.git.*)$/.test(f)) && ['admin.html', 'privacy.html', 'terms.html', 'refund.html', 'service-worker.js', 'manifest.json', '.well-known'].every(f => files.includes(f)), 'Every public page is there; tests and tools are not');
   const fb = JSON.parse(fs.readFileSync(path.join(ROOT, 'firebase.json'), 'utf8')).hosting; ok(fb.public === 'dist' && fb.rewrites.some(r => r.source === '!/app.*.js') && !fb.rewrites.some(r => r.source === '**'), 'The website is released from this form, and a missing code file is never answered with a page');

@@ -94,7 +94,7 @@ const INDIA_RX = /₹|\bGSTIN\b|CGST|SGST|IGST|Rupee|Paise|\d+(\.\d+)? L\b|\d+(\
   await enter('co_skdemo'); await page.waitForTimeout(400);
   const ind = await page.evaluate(() => { view='pos'; pos = null; render(); const t = document.getElementById('app').innerText; window.__prints = []; const v = state.vouchers.filter(x => x.type==='Sales').pop(); printInvoiceForVoucher(v.id);
     return { sym:rbSym(), w:rbAmountWords(150000), s:fmtShort(4860000), rate:pos.gstRate, cg:/Intrastate \(CGST\+SGST\)/.test(document.getElementById('app').innerHTML), inv:/GSTIN|CGST|IGST|No GST/.test(window.__prints[0] || ''), base:state.currencies.find(c => c.id==='inr').code, rates:rbTaxRates().length, cards:REPORT_CARDS.length }; });
-  ok(ind.sym==='₹' && ind.w==='Rupees One Lakh Fifty Thousand Only' && ind.s==='49L' && ind.rate===18 && ind.cg && ind.inv && ind.base==='INR' && ind.rates===8, 'India unchanged: ₹, lakh words, GST POS and GST invoice: ' + JSON.stringify(ind));
+  ok(ind.sym==='₹' && ind.w==='Rupees One Lakh Fifty Thousand Only' && ind.s==='49 L' && ind.rate===18 && ind.cg && ind.inv && ind.base==='INR' && ind.rates===8, 'India unchanged: ₹, lakh words, GST POS and GST invoice: ' + JSON.stringify(ind));
 
   // ================= sign-up with a country code =================
   await page.evaluate(() => { currentUser = null; currentCompany = null; screen = 'login'; authMode = 'signup'; renderLogin(); }); await page.waitForTimeout(300);

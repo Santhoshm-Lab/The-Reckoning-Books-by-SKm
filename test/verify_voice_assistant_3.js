@@ -42,7 +42,7 @@ const FAKE = () => {
   const form = () => page.evaluate(() => vform && view === 'voucher' ? { type: vform.type, id: vform.id || '', amt: vform.entries.map(e => e.dr + e.cr).join(), led: vform.entries.map(e => e.ledgerId ? rbvLedgerName(e.ledgerId) : '').join(' | '), nar: vform.narration } : null);
   const lid = name => page.evaluate(n => (state.ledgers.find(l => l.name === n) || {}).id, name);
 
-  await page.click('#rbvFab');
+  await require('./harness').talk(page);
   ok(await waitSaid(0) && /^Hi Priya!( I’m Reko\.)? What can I do for you\?$/.test(await lastSaid()), 'Starts with a greeting: ' + await lastSaid());
 
   // ---------- several entries in one sentence ----------
