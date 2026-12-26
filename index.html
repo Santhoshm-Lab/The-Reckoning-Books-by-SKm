@@ -17579,6 +17579,7 @@ async function deleteGroupMemberById(uid){
   const ok = window.confirm(`Delete the account "${u.name}" (@${u.username})?\n\nThey will immediately lose access, and this cannot be undone. Any company they created stays in your group, untouched.`);
   if(!ok) return false;
   try{
+    await teamForget(uid, groupCompanies); // h137: off the teams first
     await db.collection('users').doc(uid).delete();
     if(u.usernameLower){
       try{ await db.collection('usernames').doc(u.usernameLower).delete(); }
@@ -42812,6 +42813,7 @@ function renderGateway(){
         if(!ok) return;
         el.disabled = true;
         try{
+          await teamForget(uid, await teamAllCompanies()); // h137: off every team first
           for(const c of ownedCompanies){
             { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
           }
@@ -42895,7 +42897,9 @@ function renderGateway(){
         if(!ok) return;
         el.disabled = true;
         try{
+          const everyCompany = await teamAllCompanies();
           for(const u of targets){
+            await teamForget(u.id, everyCompany); // h137: off every team first
             const ownedCompanies = companies.filter(c=>c.ownerId===u.id);
             for(const c of ownedCompanies){
               { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
@@ -44603,6 +44607,8 @@ service cloud.firestore {
     function isActive() {
       return isSignedIn() && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || myProfile().get('blocked', false) != true);
     }
+    // h137: Team Access is only for people who (still) have an account. A deleted account opens nothing, even if a company lists it.
+    function hasAccount() { return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
     function isAdmin() { return isActive() && myProfile().role == 'admin'; }
     // Support is a scoped group admin — they may only touch their own group (the users whose
     // users/{uid}.groupOwnerId equals their own uid), never the whole platform like isAdmin() can.
@@ -44752,7 +44758,7 @@ service cloud.firestore {
       // THIS ONE company is listed in its own teamMemberIds array (see companyTeamModal() /
       // companyTeamCreateUserAccount() in the app) — deliberately narrower than groupId's whole-group
       // sharing above, so inviting someone to one company never exposes an owner's other companies.
-      function isTeamMember() { return 'teamMemberIds' in resource.data && request.auth.uid in resource.data.teamMemberIds; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in resource.data && request.auth.uid in resource.data.teamMemberIds; }
       // h135: once a company has its copy without payroll (hpOn, see /teambooks below), a teammate whose Payroll is
       // "Hidden" is not on teamMemberIds and cannot be put back there while it stays hidden.
       function hiddenAt(d, i) { return d.teamMemberIds.size() > i && d.get(['teamMembers', d.teamMemberIds[i], 'permissions', 'payroll'], '') == 'hidden'; }
@@ -44822,7 +44828,7 @@ service cloud.firestore {
     match /companies/{companyId}/attachments/{attachmentId} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
-      function isTeamMember() { return 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
       // Same visibility and write access as the company document itself (owner, admin, a fellow group
       // member/administering Support user, or a Company Team Access teammate) — this subcollection
       // holds voucher attachments (scanned bills/receipts) AND encrypted employee documents (ID
@@ -44836,7 +44842,7 @@ service cloud.firestore {
         (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
         isTeamMember() ||
         // h135: with Payroll hidden, only files of ordinary entries (payroll entries use payVoucherId, employees employeeId)
-        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}) && resource.data.voucherId is string)
+        (hasAccount() && companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}) && resource.data.voucherId is string)
       );
       // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
       // and nobody but the Administrator writes to a frozen company.
@@ -44848,7 +44854,7 @@ service cloud.firestore {
     match /companies/{companyId}/archives/{fyId} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
-      function isTeamMember() { return 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
       // Financial Year Archiving (Nov 2026) -- one document per archived FY, holding that year's
       // vouchers/stock adjustments plus the opening-balance snapshots the Archived Financial Year
       // viewer needs (see archiveFY()/archivedFYModal()). Same visibility/write shape as the
@@ -44869,8 +44875,8 @@ service cloud.firestore {
     match /companies/{companyId}/firmwork/{uid} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
-      function isTeamMember() { return ('teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds) ||
-        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {})); }
+      function isTeamMember() { return hasAccount() && (('teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds) ||
+        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}))); }
       // Firm Mode for staff (h119, Dec 2026) -- a teammate stays view-only on the company and its books. If the owner chose
       // "Can update work", the teammate's changes to tasks, documents, notes and hours are kept here, in one record that
       // only that teammate can write; the app puts them on top of the company's own Firm Mode records.
@@ -44892,14 +44898,14 @@ service cloud.firestore {
       function mainDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
       function canEdit() { return isAdmin() || (mainDoc().get('frozen', false) != true && (mainDoc().ownerId == request.auth.uid || (mainDoc().get('groupId', null) != null && mainDoc().groupId == myGroupId()))); }
-      allow get: if isActive() && (canEdit() || (request.auth.uid in resource.data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {})));
-      allow list: if isActive() && (isAdmin() || request.auth.uid in resource.data.teamMemberIds);
+      allow get: if isActive() && (canEdit() || (hasAccount() && request.auth.uid in resource.data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {})));
+      allow list: if isActive() && (isAdmin() || (hasAccount() && request.auth.uid in resource.data.teamMemberIds));
       allow create, update: if isActive() && canEdit() && request.resource.data.ownerId == mainDoc().ownerId && request.resource.data.hpCopy == true;
       allow delete: if isActive() && canEdit();
       match /st/{id} {
         allow read, write: if isActive() && canEdit();
       }
-      function reads() { return request.auth.uid in get(/databases/$(database)/documents/teambooks/$(companyId)).data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {}); }
+      function reads() { return hasAccount() && request.auth.uid in get(/databases/$(database)/documents/teambooks/$(companyId)).data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {}); }
       match /rbchunks/{id} {
         allow get, list: if isActive() && (canEdit() || reads());
         allow create, update, delete: if isActive() && canEdit();
@@ -44912,7 +44918,7 @@ service cloud.firestore {
     match /companies/{companyId}/rbchunks/{pieceId} {
       function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
       function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
-      function isTeamMember() { return 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
       // Compact storage (Dec 2026) -- a company's big lists (vouchers, payroll, ...) are kept compressed
       // in pieces here, so the company is no longer limited by the 1 MiB cap on its own document (see
       // RBZ in the app). Same visibility/write shape as the archives above; the shared demo companies'
@@ -66161,7 +66167,7 @@ function wireApprovalsAccessTeamHandlers(){
         currentCompany.teamMemberIds = prevTeamMemberIds.filter(x=>x!==removedId);
         currentCompany.firmTeam = true; // what they changed in Firm Mode is still read after they leave
         firmAccessSaved();
-        const ok = await saveCompanyMeta(currentCompany);
+        const ok = await saveCompanyMeta(currentCompany) && await teamGoneFrom(currentCompany, removedId); // h137: erased from the stored record too
         if(!ok){
           // Roll back -- saveCompanyMeta() already toasted the actual Firestore error. Without this,
           // the teammate would vanish from the list locally (making it LOOK like they were removed
@@ -72517,6 +72523,7 @@ async function adminDeleteAccountFull(uid, ticketId){
   if(u.protected || u.role==='admin') return { ok:false, msg:'This account is protected and cannot be deleted.' };
   const list = await rbAllCompanies(), owned = list.filter(c=>c.ownerId===uid);
   try{
+    await teamForget(uid, await teamAllCompanies()); // h137: off every team first
     for(const c of owned) { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
     if(u.usernameLower || u.username){ try{ await db.collection('usernames').doc(String(u.usernameLower||u.username).toLowerCase()).delete(); }catch(e){} }
     await db.collection('users').doc(uid).delete();
@@ -72702,7 +72709,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h136 · 26 Dec 2026';
+const RB_BUILD = 'h137 · 26 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -108731,6 +108738,7 @@ function apTodayHtml(){
   const items = f.slice(0, 5).map(n => row('⏰', escapeHtml(n.text.slice(0, 90)), `${escapeHtml(n.name || '')} · ${n.due < apToday() ? 'was due ' : n.due === apToday() ? 'today' : 'due '}${n.due === apToday() ? '' : escapeHtml(formatDateDDMMYYYY(n.due))}`, `data-ap="person" data-id="${escapeAttr(n.uid)}"`))
     .concat(old.length ? [row('🙋', 'Questions waiting for more than a day', escapeHtml(old.slice(0, 3).map(t => t.userName).join(', ')), `data-ux-admin-go="support" data-ux-filter="open"`, old.length)] : [])
     .concat(seg.map(([k, s, l]) => row(s[0], s[1], escapeHtml(l.slice(0, 3).map(u => u.name || u.username).join(', ') + (l.length > 3 ? '…' : '')), `data-ap="seg" data-k="${k}"`, l.length)));
+  const gone = apGone(); if(gone.length) items.unshift(row('🧹', 'Deleted accounts still in a team', escapeHtml(gone.slice(0, 3).map(x => x.name).join(', ') + (gone.length > 3 ? '…' : '')), 'data-ap="gone"', gone.length)); // h137
   return `<section class="ap-today"><h3>Today</h3>${items.length ? `<ul>${items.join('')}</ul>` : '<p class="ap-muted">Nothing waiting. ✓</p>'}</section>`;
 }
 adminOverviewTab = (o => function(){ return `<div class="ap-over">${apTodayHtml()}<section class="ap-today"><h3>Tools</h3>${apToolsHtml()}</section></div>` + o.apply(this, arguments); })(adminOverviewTab);
@@ -108807,6 +108815,8 @@ window.addEventListener('click', async e => {
   if(a === 'look'){ apBox = null; apPaint(); const c = apCos().find(x => x.id === id); if(c){ await logAudit('company_viewed', `Opened "${c.name}" in read-only View mode`, c.id, c.name); await enterCompanyApp(c, { adminViewOnly:true }); } return; }
   if(a === 'note'){ const tx = apVal('apNote'), due = apVal('apDue'); if(!tx.trim()){ document.getElementById('apNote').focus(); return; } return run(() => apNoteAdd(id, tx, due)); }
   if(a === 'note-done') return run(() => logAuditKeep('account_note_done', k, id, (apFind(id) || {}).name));
+  if(a === 'gone'){ if(apRole() === 'admin') apOpen('gone'); return; }
+  if(a === 'gone-run') return run(apGoneRun);
   if(['notices', 'pause'].includes(a)){ if(apRole() === 'admin') apOpen(a); return; }
   if(['import', 'group'].includes(a)){ if(apRole() === 'support') apOpen(a); return; }
   if(a === 'notice-add'){
@@ -109570,6 +109580,65 @@ function hpAccess(c){ HP.soon = true; if(c && c.hpOn){ const h = new Set(hpMates
 const HP_NOTE = 'If Payroll is hidden, this person sees one line a month for salaries, without names, in the Day Book, Ledgers and everywhere else. GST, Reports and AI CFO are worked out from the entries, so hiding those hides only the screen: the same totals can still be worked out from the entries.';
 function hpNoteHtml(on, edits){ return `<p class="muted" style="font-size:11.5px;line-height:1.5;margin:10px 0 0;">${escapeHtml(HP_NOTE)}</p>${on ? '<p style="font-size:11.5px;margin:6px 0 0;">🔒 Salaries are also locked in the database for people whose Payroll is hidden.</p>' : ''}${edits ? '<p class="muted" style="font-size:11.5px;line-height:1.5;margin:6px 0 12px;">Members here can edit the books, so salaries are hidden on their screen but not locked in the database. For someone who must never reach them, use Team Access (view only) instead.</p>' : ''}`; }
 /* h135-end */
+
+/* ---------------- h137: leaving a team is complete ----------------
+   1. Deleting an account also takes it off every company's team. Before, it stayed on the lists, and with it the right to open
+      those companies.
+   2. "Remove" in Team Access really erases the person. Before, a part of the record stayed: the person came back into the list
+      the next time, took up one of the two places, and could be let in again when Payroll was hidden or shown for someone else.
+   The database rules ask for an existing account as well (hasAccount). */
+RBZ.team.isWhole = f => f==='teamMembers'; // someone missing from this list was removed; it is always saved as a whole
+const teamHas = (c, uid) => !!c && !!((c.teamMembers || {})[uid] || (c.teamMemberIds || []).includes(uid));
+const teamKnows = (c, uid) => teamHas(c, uid) || !!((c && c.memberPermissions) || {})[uid];
+const teamLate = e => /not-found|no document to update/i.test(String((e && e.code) || '') + ' ' + String((e && e.message) || ''));
+const teamDenied = e => /permission/i.test(String((e && e.code) || '') + ' ' + String((e && e.message) || ''));
+// Erases one person from one company, stored and in this browser. all: their access settings as a group member too.
+async function teamOut(c, uid, all, stored){
+  const F = firebase.firestore, V = F.FieldValue, d = stored || c, a = [];
+  if(c.hpOn || d.hpOn) try{ await db.collection('teambooks').doc(c.id).update({ teamMemberIds:V.arrayRemove(uid) }); }catch(e){ if(!teamLate(e) && !teamDenied(e)) throw e; } // the copy without payroll
+  if((d.teamMembers || {})[uid]) a.push(new F.FieldPath('teamMembers', uid), V.delete());
+  if((d.teamMemberIds || []).includes(uid)) a.push('teamMemberIds', V.arrayRemove(uid));
+  if(a.length && !d.firmTeam) a.push('firmTeam', true); // what they did in Firm Mode is still read
+  if(all && (d.memberPermissions || {})[uid]) a.push(new F.FieldPath('memberPermissions', uid), V.delete());
+  if(a.length) try{ await db.collection('companies').doc(c.id).update(...a); }catch(e){ if(!teamLate(e)) throw e; }
+  [c, currentCompany, ...(companies || []), ...(groupCompanies || [])].forEach(x => { if(!x || x.id!==c.id) return; if(teamHas(x, uid)) x.firmTeam = true; if(x.teamMembers) delete x.teamMembers[uid]; if(Array.isArray(x.teamMemberIds)) x.teamMemberIds = x.teamMemberIds.filter(i => i!==uid); if(all && x.memberPermissions) delete x.memberPermissions[uid]; });
+}
+// After "Remove": looks at what is really stored and erases what is left. false = it could not be checked or erased.
+async function teamGoneFrom(c, uid){
+  try{ const s = await db.collection('companies').doc(c.id).get(), d = s.exists ? s.data() : null; if(d && (teamHas(d, uid) || d.hpOn)) await teamOut(c, uid, false, d); return true; }
+  catch(e){ console.error('Team Access: not fully removed', e); toast('Could not remove this person completely. Check the internet connection and try again.', { type:'error' }); return false; }
+}
+// Before an account is deleted. Returns in how many companies it was; stops (throws) if one could not be saved.
+async function teamForget(uid, list){
+  let n = 0; for(const c of (list || []).filter(c => c && c.id && c.ownerId!==uid && teamKnows(c, uid))) try{ await teamOut(c, uid, true); n++; }catch(e){ if(isFullAdmin() || !teamDenied(e)) throw e; console.warn('Not removed from a company this account cannot change', c.id); } // a frozen company
+  return n;
+}
+async function teamAllCompanies(){ const L = await rbAllCompanies(); if(!L.__fresh || Date.now() - L.__fresh > 120000) throw Object.assign(new Error('the companies could not be read — check the internet connection'), { code:'' }); return L; }
+// Left over from earlier removals: on the record, but not on the list of people who may open the company. (With hpOn that is
+// also how someone with hidden Payroll looks, so those companies are left alone.)
+function teamLeft(c){ if(!c || c.hpOn || !c.teamMembers || !Array.isArray(c.teamMemberIds)) return []; const on = new Set(c.teamMemberIds); return Object.keys(c.teamMembers).filter(id => !on.has(id)); }
+const TEAM_LEFT = new Map();
+function teamTidy(c){ if(!c || !currentUser || isSharedDemoId(c.id) || c.teamMembers && c.teamMembers[currentUser.id]) return; const L = teamLeft(c); if(!L.length) return; TEAM_LEFT.set(c.id, new Set([...(TEAM_LEFT.get(c.id) || []), ...L])); c.teamMembers = { ...c.teamMembers }; L.forEach(id => { delete c.teamMembers[id]; }); }
+loadCompanies = (o => async function(){ const r = await o.apply(this, arguments); try{ (companies || []).forEach(teamTidy); }catch(e){ console.warn(e); } return r; })(loadCompanies);
+loadGroupAdminData = (o => async function(){ const r = await o.apply(this, arguments); try{ (groupCompanies || []).forEach(teamTidy); }catch(e){ console.warn(e); } return r; })(loadGroupAdminData);
+enterCompanyApp = (o => async function(){
+  const r = await o.apply(this, arguments), c = currentCompany;
+  try{ if(c){ teamTidy(c); const L = TEAM_LEFT.get(c.id); if(L && !isReadOnlyMode() && !c.frozen && !c.hpOn){ TEAM_LEFT.delete(c.id); (async () => { const s = await db.collection('companies').doc(c.id).get(), d = s.exists ? s.data() : null; if(!d || d.hpOn) return; const left = teamLeft(d).filter(id => L.has(id)); for(const id of left) await teamOut(c, id, false, d); })().catch(e => console.warn('Old team records were not removed', e)); } } }catch(e){ console.warn(e); }
+  return r;
+})(enterCompanyApp);
+/* ---- Administrator: accounts deleted before this version that are still on a team ---- */
+function apGone(){
+  if(apRole()!=='admin' || !apBooks() || !(users || []).length) return []; const known = new Set(users.map(u => u && u.id)), M = new Map(); known.add(currentUser.id);
+  apCos().forEach(c => new Set([...(c.teamMemberIds || []), ...Object.keys(c.teamMembers || {})]).forEach(id => { if(known.has(id)) return; const m = (c.teamMembers || {})[id] || {}, x = M.get(id) || { id, name:m.name || m.username || 'Unknown person', cos:[] }; x.cos.push(c.name || c.id); M.set(id, x); }));
+  return [...M.values()];
+}
+AP_VIEWS.gone = b => { const L = b.done ? [] : apGone(); return { title:'Deleted accounts in a team', sub:'Their account is gone, but a company still lists them', body: b.done ? `<p class="ap-big">${escapeHtml(b.done)}</p>` : L.length ? `<ul class="ap-list">${L.map(x => `<li><div><b>${escapeHtml(x.name)}</b><em>${escapeHtml(x.cos.join(', '))}</em></div></li>`).join('')}</ul><p class="ap-muted">Each account is checked once more first. The books and everything these people entered stay as they are.</p>` : '<p class="ap-muted">Nobody is left over. ✓</p>', foot: L.length ? '<button type="button" class="btn" data-ap="gone-run">Take them off the teams</button>' : '<button type="button" class="btn" data-ap="close">Close</button>' }; };
+async function apGoneRun(){
+  const L = apGone(), list = await teamAllCompanies(); let n = 0;
+  for(const x of L){ const s = await db.collection('users').doc(x.id).get({ source:'server' }); if(s.exists) continue; if(await teamForget(x.id, list)){ n++; await apAudit('team_member_removed', `Took the deleted account "${x.name}" off the team of ${x.cos.join(', ')}`, x.id, x.name); } }
+  apBox.done = n ? `${n} deleted account${n===1 ? '' : 's'} taken off the teams.` : 'Nothing had to be changed.';
+}
+/* h137-end */
 
 </script>
 </body>
