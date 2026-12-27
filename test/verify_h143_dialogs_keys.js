@@ -9,7 +9,7 @@ const { ok, end } = counter(), J = JSON.stringify; const see = (page, f, a) => p
   const { browser, page, errors } = await books(FILE); let r; await page.evaluate(() => { window.__asksReal = 1; });
   await page.evaluate(() => { window.top1 = () => { const V = [...document.querySelectorAll('.modal-overlay,[aria-modal="true"]')].filter(x => x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden'); return V[V.length - 1]; }; window.inTop = () => { const d = top1(); return !!d && !!document.activeElement && d.contains(document.activeElement); }; });
   // Tab stays inside, both ways, in every pop-up that opens from a button of the app
-  const L = await page.evaluate(async () => { await fresh(); const S = [...document.scripts].map(s => s.textContent).join('\n'); return [...new Set([...S.matchAll(/\bmodal ?=== ?'(\w+)'/g)].map(m => m[1]))]; });
+  await page.evaluate(() => fresh()); const L = [...new Set([...sourceOf(FILE).matchAll(/\bmodal ?===? ?['"`](\w+)['"`]|['"`](\w+)['"`]===?modal\b/g)].map(m => m[1] || m[2]))]; // the release keeps the code in files of its own, with the name first
   const bad = [], none = []; let n = 0;
   for (const m of L) {
     const o = await see(page, async m => { document.querySelectorAll('.rb-ask').forEach(x => x.remove()); modal = null; view = 'dashboard'; try { render(); modal = m; render(); } catch (e) { modal = null; render(); return { no: 'needs data' }; } await wait(15); const d = top1(); if (!d) { modal = null; return { no: 'not a pop-up' }; } return { f: d.querySelectorAll('button,input,select,textarea,a[href]').length }; }, m);
