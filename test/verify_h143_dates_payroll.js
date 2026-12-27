@@ -43,8 +43,8 @@ const see = (page, f, a) => page.evaluate(f, a).catch(e => ({ error: e.message.s
   r = await see(page, async () => { await fresh(); const o = {}; currentCompany.booksFrom = '2024-04-01'; state.vouchers.push(V('t1', 10, { date: '2024-05-01' })); await saveVouchers(rbKeep('co:booksFrom')); return { ...(await has('2024-05-01')), from: (await db1()).booksFrom }; });
   ok(() => r.db && r.from === '2024-04-01', 'a move from another program, which also sets an earlier start of the books, is stored', r);
   // more than a year ahead: a question first
-  r = await see(page, async () => { const o = {}; await fresh(); fill('Payment', 500, { date: '2031-01-01' }); hit(); o.q = await answer(false); await wait(200); o.no = await has('2031-01-01'); hit(); await answer(true); await until(async () => (await has('2031-01-01')).db, 2500); o.yes = await has('2031-01-01'); o.box = window.oldBox || 0; return o; });
-  ok(() => /2031/.test(r.q) && !r.no.mem && r.yes.db && !r.box, 'a date more than a year ahead asks first: No keeps it out, Yes saves it', r);
+  r = await see(page, async () => { const o = {}; await fresh(); fill('Payment', 500, { date: '2031-01-01' }); hit(); hit(); hit(); o.boxes = document.querySelectorAll('.rb-ask').length; o.q = await answer(false); await wait(200); o.no = await has('2031-01-01'); hit(); await answer(true); await until(async () => (await has('2031-01-01')).db, 2500); o.yes = await has('2031-01-01'); o.box = window.oldBox || 0; return o; });
+  ok(() => /2031/.test(r.q) && !r.no.mem && r.yes.db && !r.box && r.boxes === 1, 'a date more than a year ahead asks first: No keeps it out, Yes saves it', r);
   r = await see(page, async () => { const o = {}; await fresh(); const d = new Date(); d.setDate(d.getDate() + 20); const ds = d.toISOString().slice(0, 10); fill('Payment', 500, { date: ds }); hit(); await until(async () => (await has(ds)).db, 2500); o.a = await has(ds); o.q = !!document.querySelector('.rb-ask'); return o; });
   ok(() => r.a.db && !r.q, 'a date within the year does not ask', r);
   // ---- RB-26: payroll

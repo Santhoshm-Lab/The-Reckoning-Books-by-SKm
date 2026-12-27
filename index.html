@@ -3066,6 +3066,7 @@
   .modal-overlay{overscroll-behavior:contain;}
   .rb-ask .rb-ask-t{font-size:16px;line-height:1.4;margin:0 0 8px;}
   .rb-ask p{margin:0 0 8px;}
+  .log-pages{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;}
   .rb-ask-i{width:100%;margin:4px 0 0;}
   .rb-ask-b{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap;}
   .rb-ask-b .btn{min-height:44px;}
@@ -12412,14 +12413,14 @@ function phonePopOpen(btn){
 })();
 
 
+const RB_LOGIN_WRONG = 'The username or password is not right.'; // h143: the same words for both, so the page does not tell which user names exist
 function authErrorMessage(err, isSignup){
   const code = (err && err.code) || '';
   if(code==='auth/email-already-in-use') return isSignup ? 'That email is already registered to another account.' : 'That username is already taken.';
   if(code==='auth/weak-password') return 'Password must be at least 6 characters.';
   if(code==='auth/invalid-email') return isSignup ? 'Please enter a valid email address.' : 'Username can only contain letters, numbers, dots, dashes and underscores.';
-  if(code==='auth/user-not-found') return 'No account found with that username.';
-  if(code==='auth/wrong-password') return 'Incorrect password.';
-  if(code==='auth/invalid-credential') return isSignup ? 'Could not create that account.' : 'Incorrect username or password.';
+  if(isSignup && code==='auth/invalid-credential') return 'Could not create that account.';
+  if(/^auth\/(user-not-found|wrong-password|invalid-credential|invalid-login-credentials)$/.test(code)) return RB_LOGIN_WRONG;
   if(code==='auth/too-many-requests') return 'Too many attempts — please wait a moment and try again.';
   if(code==='auth/network-request-failed') return 'Could not reach the server — check your internet connection.';
   if(code==='auth/invalid-action-code' || code==='auth/expired-action-code') return 'That verification link is invalid, expired, or has already been used. Please request a new one.';
@@ -13599,7 +13600,7 @@ let state = {
   // before, after}] -- a permanent, per-voucher edit history, separate from automationLog (which is
   // "what the app's automation did") and from the platform-wide logAudit()/auditLog collection (which
   // is account/security history). before/after are compact snapshots {date,type,narration,total,entries},
-  // never the full voucher object. Newest first, capped at 1000. See logVoucherAudit()/voucherHistoryFor().
+  // never the full voucher object. Newest first. The oldest move to an archive (rbLogStore), nothing is dropped. See logVoucherAudit()/voucherHistoryFor().
   voucherAuditLog: [],
   vNos: [],   // numbers that imported vouchers had in Tally: { id, no }
   loyPts: [], // loyalty points: one record per POS sale or correction
@@ -17899,8 +17900,9 @@ async function rbFarOk(dates){ const far = [...new Set(dates)].filter(rbFarAhead
 // The app's own question box. Gives true or false; with o.input it gives the text, or null.
 function rbAsk(text, o){
   o = o || {}; const [head, ...rest] = String(text).split('\n').map(x => x.trim()).filter(Boolean), back = document.activeElement;
+  if([...document.querySelectorAll('.rb-ask')].some(x => x.dataset.q===String(text))) return Promise.resolve(o.input!==undefined ? null : false); // asked already: a second press does not ask twice
   return new Promise(done => {
-    const b = document.createElement('div'), id = uid('ask'); b.className = 'modal-overlay rb-ask'; b.setAttribute('role', o.input!==undefined ? 'dialog' : 'alertdialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-labelledby', id + 't'); if(rest.length) b.setAttribute('aria-describedby', id + 'd');
+    const b = document.createElement('div'), id = uid('ask'); b.dataset.q = String(text); b.className = 'modal-overlay rb-ask'; b.setAttribute('role', o.input!==undefined ? 'dialog' : 'alertdialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-labelledby', id + 't'); if(rest.length) b.setAttribute('aria-describedby', id + 'd');
     b.innerHTML = `<form class="modal-card ss-card"><div class="panel-body"><h2 class="rb-ask-t" id="${id}t">${escapeHtml(head)}</h2>${rest.length ? `<div id="${id}d">${rest.map(x => `<p class="muted">${escapeHtml(x)}</p>`).join('')}</div>` : ''}${o.input!==undefined ? `<input type="text" class="rb-ask-i" aria-labelledby="${id}t" value="${escapeAttr(o.input || '')}">` : ''}
       <div class="rb-ask-b"><button type="button" class="btn secondary" data-ask="no">${escapeHtml(o.no || 'Cancel')}</button><button type="submit" class="btn${o.danger ? ' danger' : ''}" data-ask="ok">${escapeHtml(o.ok || 'OK')}</button></div></div></form>`;
     document.body.appendChild(b); const f = b.querySelector('form'), inp = b.querySelector('.rb-ask-i'), no = o.input!==undefined ? null : false;
@@ -17995,7 +17997,7 @@ function rbLate(cid, field, entry){
     try{
       const ref = db.collection('companies').doc(cid), d = (await ref.get()).data() || {}, list = Array.isArray(d[field]) ? d[field].slice() : [];
       if(field==='voucherAuditLog'){ const older = list[0]; entry.prev = older ? (older.hash || 'LEGACY') : 'GENESIS'; entry.hash = await auditEntryHash(entry); }
-      list.unshift(entry); await ref.set({ [field]:list.slice(0, field==='automationLog' ? 200 : 1000) }, { merge:true });
+      list.unshift(entry); await ref.set({ [field]:field==='automationLog' ? list.slice(0, 200) : list }, { merge:true });
     }catch(e){ console.error('Not added to', field, e); }
   });
   return auditSealQueue;
@@ -19145,7 +19147,7 @@ async function loadState(saved){
   hpBegin(cid, data); // payroll hidden for this person?
   archivedFYCache = {}; // kept by year only, so never carry it over to another company
   reconFilter='all'; reconQuery=''; reconLimit=RECON_PAGE;
-  fcFlowFilter='all'; fcBucketFilter=0; eclQuery=''; eclFilter='all'; eclLimit=ECL_PAGE; auditTrailFilter='all'; auditTrailQuery=''; auditTrailFrom=''; auditTrailTo=''; moduleTourIdx=0; spendSubTab='claims'; spendFilter='all'; spendForm=null; gst2b=null; gst2bFilter='all'; gstFilingPeriodKey=null; gstFilingFreqLocal=null; gstFilingSettingsDraft=null; groupUserFilter='all'; groupUserLimit=GROUP_PAGE; groupCompanySearch=''; groupCompanyFilter='all'; groupCompanyLimit=GROUP_PAGE; groupAuditLimit=50;
+  fcFlowFilter='all'; fcBucketFilter=0; eclQuery=''; eclFilter='all'; eclLimit=ECL_PAGE; auditTrailFilter='all'; auditTrailQuery=''; auditTrailFrom=''; auditTrailTo=''; auditTrailPage=0; moduleTourIdx=0; spendSubTab='claims'; spendFilter='all'; spendForm=null; gst2b=null; gst2bFilter='all'; gstFilingPeriodKey=null; gstFilingFreqLocal=null; gstFilingSettingsDraft=null; groupUserFilter='all'; groupUserLimit=GROUP_PAGE; groupCompanySearch=''; groupCompanyFilter='all'; groupCompanyLimit=GROUP_PAGE; groupAuditLimit=50;
   ordersFilter='all'; ordersLimit=ORDERS_PAGE; assetFilter='all'; assetQuery=''; calAgendaQuery=''; calAgendaSeverity='all';
   reconcileLedgerId = null; // reset so the Reconcile tab re-picks a bank ledger belonging to this company
   reconcileDraft = { date: new Date().toISOString().slice(0,10), balance: '' }; reconStmtResult = null; abStatus = ''; isPeriod = 'fy'; isCompare = 'ly'; isCC = 'all'; isMonth = null; isDrill = null; isPresentIdx = null; isCache = null; isCustom = null; isHead = null; isAsk = null; isDrill = null; isMemoStore = { key:null, map:new Map() };
@@ -19207,7 +19209,7 @@ async function loadState(saved){
     state.docVaultIter = data.docVaultIter || null;
     state.docVaultCheck = data.docVaultCheck || null;
     state.automationLog = Array.isArray(data.automationLog) ? data.automationLog : [];
-    state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : [];
+    state.voucherAuditLog = Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : []; RBLOG.cid = '';
     state.vNos = Array.isArray(data.vNos) ? data.vNos : [];
     state.loyPts = Array.isArray(data.loyPts) ? data.loyPts : [];
     state.vSeals = Array.isArray(data.vSeals) ? data.vSeals : [];
@@ -19420,6 +19422,51 @@ function logAutomation(icon, text, undo){
 let automationUndoHandlers = {};
 // h142: quiet, but a list that was refused is marked in the side menu and stored again later
 async function saveVoucherAuditLog(){ return rbSaveList(['voucherAuditLog'], '', 'log'); }
+/* ---------- h143: the edit history keeps everything ----------
+   The latest 1,000 changes stay with the books. When 200 more have come, the 200 oldest move to a record of their own next to
+   the archived years (companies/{id}/archives/log_<id of its oldest line>, the same people may read and write it), and the
+   company keeps an entry about it in "auditArc". The archive is written first and the list is shortened only after that. The
+   same 200 lines always get the same name, so two people doing this at once, or a second try, write the same thing twice. */
+const RBLOG = { keep:1000, part:200, cid:'', docs:new Map(), gone:new Set(), run:null, err:false };
+function rbLogArcs(){ const m = currentCompany && !hpActive() && currentCompany.auditArc; return m && typeof m==='object' ? Object.entries(m).filter(([, a]) => a && a.n).map(([id, a]) => ({ id, ...a })).sort((a, b) => a.from < b.from ? 1 : a.from > b.from ? -1 : 0) : []; }
+const rbLogRef = (cid, id) => db.collection('companies').doc(cid).collection('archives').doc(id);
+function rbLogCut(L){ // the 200 oldest lines of a list as an archive record
+  const E = L.slice(-RBLOG.part), old = E[E.length - 1]; return { id:'log_' + String(old.id || old.at).replace(/[^\w-]/g, ''), meta:{ n:E.length, from:old.at || '', to:E[0].at || '' }, entries:E };
+}
+async function rbLogPut(cid, x){
+  const ref = rbLogRef(cid, x.id); let had = null; try{ had = await ref.get(); }catch(e){}
+  const ids = had && had.exists ? new Set((had.data().entries || []).map(e => e.id)) : null; if(ids && x.entries.every(e => ids.has(e.id))) return;
+  await ref.set({ kind:'editlog', id:x.id, ...x.meta, entries:rbCopy(x.entries) });
+}
+async function rbLogStore(cid){
+  while(currentCompany && currentCompany.id===cid && !isReadOnlyMode() && !hpActive() && (state.voucherAuditLog || []).length >= RBLOG.keep + RBLOG.part){
+    const was = state.voucherAuditLog, arc = currentCompany.auditArc, x = rbLogCut(was);
+    try{ await rbLogPut(cid, x); }catch(e){ console.warn('The edit history was not moved to the archive; it stays with the books', e); return; }
+    if(!currentCompany || currentCompany.id!==cid) return;
+    const ids = new Set(x.entries.map(e => e.id)), co = [currentCompany, companies.find(c => c.id===cid)], put = v => co.forEach(c => { if(c){ if(v) c.auditArc = v; else delete c.auditArc; } });
+    state.voucherAuditLog = state.voucherAuditLog.filter(e => !ids.has(e.id)); put({ ...(arc || {}), [x.id]:x.meta });
+    let ok = false; try{ ok = await rbSaveList(['voucherAuditLog', 'auditArc'], '', 'log', () => ({ voucherAuditLog:state.voucherAuditLog, auditArc:currentCompany.auditArc || {} })); }catch(e){ return; }
+    if(!ok){ if(currentCompany && currentCompany.id===cid){ state.voucherAuditLog = state.voucherAuditLog.concat(x.entries); put(arc); rbUnsavedDrop(cid, ['voucherAuditLog', 'auditArc']); } return; }
+    if(RBLOG.cid===cid) RBLOG.docs.set(x.id, x.entries);
+  }
+}
+// Reads what is in the archive. A record that is not there any more is remembered in RBLOG.gone.
+function rbLogLoad(fresh){
+  const cid = currentCompany && currentCompany.id; if(fresh || RBLOG.cid!==cid){ RBLOG.cid = cid; RBLOG.docs = new Map(); RBLOG.gone = new Set(); RBLOG.run = null; RBLOG.err = false; }
+  const need = rbLogArcs().filter(a => !RBLOG.docs.has(a.id) && !RBLOG.gone.has(a.id)); if(!need.length) return RBLOG.run || Promise.resolve(); if(RBLOG.run) return RBLOG.run;
+  const { docs, gone } = RBLOG; RBLOG.err = false;
+  const p = RBLOG.run = (async () => { for(let i = 0; i < need.length; i += 8) await Promise.all(need.slice(i, i + 8).map(async a => { const d = await rbLogRef(cid, a.id).get(); if(d.exists) docs.set(a.id, d.data().entries || []); else gone.add(a.id); })); })();
+  return p.then(() => { if(RBLOG.run===p) RBLOG.run = null; }, e => { if(RBLOG.run===p){ RBLOG.run = null; RBLOG.err = true; } throw e; });
+}
+const rbLogWait = () => rbLogArcs().some(a => RBLOG.cid!==currentCompany.id || (!RBLOG.docs.has(a.id) && !RBLOG.gone.has(a.id)));
+// The whole history, newest first. What is not read yet is fetched, and the screen is drawn again when it is here.
+function rbLogAll(fetch){
+  const live = state.voucherAuditLog || [], arcs = rbLogArcs(); if(!arcs.length) return live;
+  if(fetch!==false && rbLogWait() && !RBLOG.err && !RBLOG.run){ const cid = currentCompany.id, again = () => { const a = document.activeElement; if(currentCompany && currentCompany.id===cid && screen==='app' && !(a && a.matches('input:not([type="date"]),textarea'))) render(); else if(currentCompany && currentCompany.id===cid) setTimeout(again, 1500); }; rbLogLoad().then(again, e => { console.warn('The older edit history could not be read', e); again(); }); }
+  const have = new Set(live.map(e => e.id)), out = live.slice(); if(RBLOG.cid===currentCompany.id) arcs.forEach(a => (RBLOG.docs.get(a.id) || []).forEach(e => { if(!have.has(e.id)){ have.add(e.id); out.push(e); } })); return out;
+}
+// Older versions of the app kept 1,000 lines only: then the first line follows one that is not there any more.
+function rbLogDropped(L){ const f = L[L.length - 1]; return !!(f && f.prev && f.prev!=='GENESIS' && f.prev!=='LEGACY') && !RBLOG.gone.size && !rbLogWait(); }
 // Compact, human-diffable snapshot of a voucher for the audit trail -- never the full object, just
 // enough to show what changed (date/type/narration/entries/total).
 function voucherAuditSnapshot(v){
@@ -19445,14 +19492,13 @@ function rbAuditEntry(action, voucherId, before, after){
 function logVoucherAudit(action, voucherId, before, after){
   const entry = rbAuditEntry(action, voucherId, before, after);
   state.voucherAuditLog.unshift(entry);
-  if(state.voucherAuditLog.length>1000) state.voucherAuditLog.length = 1000;
   sealAuditEntryAndSave(entry); // hash-chains this entry to the one before it, then saves (Nov 2026)
   return entry.id;
 }
 // Every audit-log entry for one voucher id, newest first -- drives the "History" button on each
 // Day Book row.
 function voucherHistoryFor(voucherId){
-  return state.voucherAuditLog.filter(e=>e.voucherId===voucherId);
+  return rbLogAll().filter(e=>e.voucherId===voucherId);
 }
 // ---- Maker-checker approval (currentCompany.approvalSettings: {enabled, threshold, types:[]}) ----
 // Whether a brand-new voucher of this type/amount must be routed to state.pendingVouchers instead of
@@ -19645,7 +19691,7 @@ function voucherHistoryModal(){
       <div class="modal-card" style="width:560px;max-height:80vh;display:flex;flex-direction:column;padding:0;">
         <div class="panel-head" style="padding:16px 20px;"><h2>Voucher History</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
         <div style="padding:0 20px 20px;overflow-y:auto;">
-          <p class="muted" style="font-size:12px;">${v?`${escapeHtml(v.type)} dated ${v.date} — every create/edit/delete recorded against this voucher, newest first.`:`This voucher no longer exists — showing its recorded history.`}</p>
+          <p class="muted" style="font-size:12px;">${v?`${escapeHtml(v.type)} dated ${v.date} — every create/edit/delete recorded against this voucher, newest first.`:`This voucher no longer exists — showing its recorded history.`}</p>${rbLogWait() ? `<p class="muted" data-log-wait>${RBLOG.err ? 'The older changes could not be read.' : 'Reading the older changes…'}</p>` : ''}
           ${v ? vsealLine(v.id) : ''}
           ${history.length ? history.map(e=>`
             <div style="border-left:2px solid var(--accent1,#2CA01C);padding:4px 0 4px 12px;margin-bottom:12px;">
@@ -21202,7 +21248,7 @@ const BOOK_VAULT = ['docVaultSalt','docVaultVerifier','docVaultIter','docVaultCh
 const BOOK_FIELDS = new Set([...BOOK_LISTS, ...BOOK_MAPS, ...BOOK_VAULT]);
 // Who owns the company, who may open it, its passwords and its status are never written to a backup file or changed by a restore.
 const BACKUP_NEVER = new Set(['id','name','ownerId','groupId','createdAt','teamMembers','teamMemberIds','memberPermissions','payrollOverrideHash',
-  'payrollOverridePassword','tw','teamClash','frozen','frozenAt','sharedDemo','demoVersion','__proto__','constructor','prototype']);
+  'payrollOverridePassword','tw','teamClash','auditArc','frozen','frozenAt','sharedDemo','demoVersion','__proto__','constructor','prototype']);
 const isBackupSetting = k => !BACKUP_NEVER.has(k) && !BOOK_FIELDS.has(k) && k!=='zgc' && !/^zs?_/.test(k) && !/[.~*\/\[\]]/.test(k);
 function buildCompanyBackup(){
   const out = { _backupFormat: 'reckoning-books-v1', _backupVersion: 2, _exportedAt: new Date().toISOString(), companyName: currentCompany.name };
@@ -21223,6 +21269,10 @@ async function buildFullCompanyBackup(opts){
     try{ d = await hpRef(cid).collection('archives').doc(fy).get(); }catch(e){ console.error(e); }
     if(!d || !d.exists) throw new Error(`Archived year ${fy} could not be read, so no backup was made. Check your connection and try again.`);
     out.archives.push(HP.cur ? hpArchive(d.data(), HP.cur.X) : d.data());
+  }
+  if(rbLogArcs().length){ // the older part of the edit history
+    try{ await rbLogLoad(); }catch(e){ console.error(e); throw new Error('The older edit history could not be read, so no backup was made. Check your connection and try again.'); }
+    const live = new Set(out.voucherAuditLog.map(e => e.id)); out.auditHistory = rbCopy(rbLogAll(false).filter(e => !live.has(e.id)));
   }
   // what teammates changed in Firm Mode is kept beside the company record until the owner saves it there
   if(firmShared(currentCompany)){
@@ -21470,7 +21520,7 @@ function restoredAuditLog(current, file){
   if(!Array.isArray(file) || !file.length) return current;
   if(!current.length) return file;
   const at = file.findIndex(e => e && e.id===current[current.length-1].id);
-  return at < 0 ? current : current.concat(file.slice(at+1)).slice(0, 1000);
+  return at < 0 ? current : current.concat(file.slice(at+1));
 }
 function restoredSettings(file, current){
   const out = {};
@@ -21497,7 +21547,10 @@ async function restoreCompanyBackup(raw){
   let teamHas = firmShared(currentCompany); if(teamHas) try{ teamHas = !(await db.collection('companies').doc(currentCompany.id).collection('firmwork').get()).empty; }catch(e){ teamHas = !(e && e.code==='permission-denied'); }
   if(teamHas && write.firmx && typeof write.firmx==='object') write.firmx.since = new Date().toISOString(); // older updates from teammates must not come back on top of the restored records
   await auditSealQueue; // let an edit that is still being sealed reach the history first
-  write.voucherAuditLog = restoredAuditLog(state.voucherAuditLog||[], data.voucherAuditLog);
+  try{ await rbLogLoad(); }catch(e){ return { ok:false, error:'The older edit history could not be read, so your current books have not been changed. Check your connection and try again.' }; }
+  const hist = restoredAuditLog(rbLogAll(false), (Array.isArray(data.voucherAuditLog) ? data.voucherAuditLog : []).concat(Array.isArray(data.auditHistory) ? data.auditHistory : [])), arcs = [], inArc = new Set([...(RBLOG.cid===cid ? RBLOG.docs.values() : [])].flatMap(L => L.map(e => e.id)));
+  write.voucherAuditLog = hist.filter(e => !inArc.has(e.id)); while(write.voucherAuditLog.length >= RBLOG.keep + RBLOG.part){ const x = rbLogCut(write.voucherAuditLog); arcs.push(x); write.voucherAuditLog = write.voucherAuditLog.slice(0, -RBLOG.part); }
+  if(arcs.length) write.auditArc = { ...(currentCompany.auditArc || {}), ...Object.fromEntries(arcs.map(x => [x.id, x.meta])) };
   Object.assign(write, restoredSettings(data.companySettings, currentCompany));
   if(write.vouchers) write.vSeals = vsealAll(write.vouchers, data.vSeals); else delete write.vSeals; // sealed as restored; the restore itself is in the edit history
   const archives = (Array.isArray(data.archives) ? data.archives : []).filter(a => a && typeof a.fy==='string' && a.fy && !a.fy.includes('/'));
@@ -21511,6 +21564,7 @@ async function restoreCompanyBackup(raw){
   markSyncSaving();
   try{
     for(const a of archives) await ref.collection('archives').doc(a.fy).set(a);
+    for(const x of arcs) await rbLogPut(cid, x);
     await ref.update(write); // update(), not a merge: a merge would leave old entries behind inside the settings-style fields
     markSyncSaved();
   }catch(e){
@@ -24638,7 +24692,8 @@ function exportRatiosToExcel(){ return rbxRun('ratios', exportRatiosToExcelPlain
 function exportCashFlowToExcel(){ return rbxRun('cf', exportCashFlowToExcelPlain); }
 function exportCostCenterToExcel(){ return rbxRun('cc', exportCostCenterToExcelPlain); }
 function exportBudgetVsActualToExcel(){ return rbxRun('budget', exportBudgetVsActualToExcelPlain); }
-function downloadAuditTrail(){ return rbxRun('audit', downloadAuditTrailPlain); }
+async function rbLogFirst(f){ try{ if(rbLogWait()) toast('Reading the older changes…'); await rbLogLoad(); }catch(e){ toast('The older changes could not be read, so no file was made. Check your connection and try again.', { type:'error', duration:9000 }); return; } return f(); } // a file never leaves out a part without saying so
+function downloadAuditTrail(){ return rbLogFirst(() => rbxRun('audit', downloadAuditTrailPlain)); }
 function printTrialBalanceReport(){ return rbxPdfRun('tb', printTrialBalanceReportPlain); }
 function printIncomeStatementReport(){ return rbxPdfRun('pl', printIncomeStatementReportPlain); }
 function printBalanceSheetReport(){ return rbxPdfRun('bs', printBalanceSheetReportPlain); }
@@ -24646,7 +24701,7 @@ function printCashFlowReport(){ return rbxPdfRun('cf', printCashFlowReportPlain)
 function printRatiosReport(){ return rbxPdfRun('ratios'); }
 function printCostCenterReport(){ return rbxPdfRun('cc'); }
 function printBudgetReport(){ return rbxPdfRun('budget'); }
-function printAuditTrailReport(){ return rbxPdfRun('audit'); }
+function printAuditTrailReport(){ return rbLogFirst(() => rbxPdfRun('audit')); }
 function printReportPack(){ return rbxPdfRun('all'); }
 /* ====== Reports → PowerPoint: Financial Review & Management Report deck (Nov 2026) ======
    "📊 Report Pack (PowerPoint)" on the Reports page builds an editable 16:9 deck from the same figures
@@ -32490,7 +32545,7 @@ function abHFraud(S){
   const tid = {}; (state.ledgers || []).filter(l => abR7IsCust(l) || abR7IsSupp(l)).forEach(l => { const n = String(l.gstin || '').trim().toUpperCase(); if(n.length >= 8) (tid[n] = tid[n] || []).push(l); });
   Object.entries(tid).forEach(([n, ls]) => { if(ls.length >= 2) flag('taxid', 'low', `${ls.map(l => l.name).join(' and ')} have the same tax number (${n}) — a duplicate party?`, [], { lid: ls[0].id }); });
   // 6) entries made at odd hours, and changed after the fact
-  const log = (state.voucherAuditLog || []).filter(x => x.at && x.at.slice(0, 10) >= P.from && x.at.slice(0, 10) <= abAdd(P.to, 1));
+  const log = rbLogAll().filter(x => x.at && x.at.slice(0, 10) >= P.from && x.at.slice(0, 10) <= abAdd(P.to, 1));
   const late = log.filter(x => { const h = new Date(x.at).getHours(); return h >= 23 || h < 5; });
   if(late.length){ const ids = [...new Set(late.map(x => x.voucherId).filter(id => all.some(v => v.id === id)))]; flag('hours', late.length >= 5 ? 'medium' : 'low', `${late.length} entr${late.length === 1 ? 'y was' : 'ies were'} made or changed between 11 pm and 5 am`, ids); }
   const back = log.filter(x => /edit|update|change/i.test(x.action || '') && x.after && x.after.date && x.at.slice(0, 10) > abAdd(x.after.date, 30));
@@ -32556,7 +32611,7 @@ function abHTimeMachine(S){
   const D = abR7TmDate(S), t = abToday(), then = abR7Snapshot(D, false), now = abR7Snapshot(t, false), seen = abR7Snapshot(D, true);
   const hasCreated = (state.vouchers || []).some(v => v.createdAt);
   const later = (state.vouchers || []).filter(v => v.date && v.date <= D && v.createdAt && String(v.createdAt).slice(0, 10) > abAdd(D, 1));
-  const edits = (state.voucherAuditLog || []).filter(x => x.at && x.at.slice(0, 10) > abAdd(D, 1) && ((x.after && x.after.date && x.after.date <= D) || (x.before && x.before.date && x.before.date <= D)));
+  const edits = rbLogAll().filter(x => x.at && x.at.slice(0, 10) > abAdd(D, 1) && ((x.after && x.after.date && x.after.date <= D) || (x.before && x.before.date && x.before.date <= D)));
   const delN = edits.filter(x => /delete|remove/i.test(x.action || '')).length, chgN = edits.length - delN;
   const rows = [['Cash & bank', 'cash'], ['Customers owe you', 'recv'], ['You owe suppliers', 'pay'], ['Stock', 'stock'], ['Fixed assets', 'fa'], ['Loans', 'loans'], [`Sales, FY to that date`, 'rev'], [`Profit, FY to that date`, 'profit'], ['What the business is worth (rough)', 'worth']].filter(([, k]) => Math.abs(then[k]) > 0.5 || Math.abs(now[k]) > 0.5);
   const diff = hasCreated && later.length;
@@ -41005,7 +41060,7 @@ function renderLogin(){
         const lookupDoc = await db.collection('usernames').doc(username.toLowerCase()).get();
         if(!lookupDoc.exists){
           loginThrottleRecordFailure(username);
-          authError = 'No account found with that username.';
+          authError = RB_LOGIN_WRONG;
           submitBtn.disabled = false; renderLogin();
           logAudit('login_failed', `No account found for username "${username}"`, null, username);
           return;
@@ -60376,15 +60431,16 @@ function labourCodePanel(){
 
 /* ====== Audit Trail (edit log) report ======
    Reads state.voucherAuditLog (written by logVoucherAudit(), hash-sealed by the security layer). READ-ONLY. */
-let auditTrailFilter = 'all', auditTrailQuery = '', auditTrailFrom = '', auditTrailTo = '', auditTrailLimit = 100;
+let auditTrailFilter = 'all', auditTrailQuery = '', auditTrailFrom = '', auditTrailTo = '', auditTrailPage = 0;
+const AUDIT_PAGE = 100;
 function auditTrailRows(){
   const q = auditTrailQuery.trim().toLowerCase();
-  return (state.voucherAuditLog||[]).filter(e=>{
+  return rbLogAll().filter(e=>{
     if(auditTrailFilter!=='all' && e.action!==auditTrailFilter) return false;
     const d = (e.at||'').slice(0,10);
     if(auditTrailFrom && d < auditTrailFrom) return false;
     if(auditTrailTo && d > auditTrailTo) return false;
-    if(q){ const s = [e.byName, e.action, e.before&&e.before.narration, e.after&&e.after.narration, e.before&&e.before.type, e.after&&e.after.type].join(' ').toLowerCase(); if(!s.includes(q)) return false; }
+    if(q){ const s = [e.byName, e.action, e.before&&e.before.narration, e.after&&e.after.narration, e.before&&e.before.type, e.after&&e.after.type, ...[e.before, e.after].flatMap(v => v ? [v.date, v.total, ...(v.entries||[]).map(x => x.ledger)] : [])].join(' ').toLowerCase(); if(!s.includes(q)) return false; }
     return true;
   });
 }
@@ -60405,12 +60461,14 @@ function auditTrailChange(e){
   return ch.length ? 'Edited: '+ch.join(', ') : 'Saved with no change';
 }
 function reportAuditTrail(){
-  const all = state.voucherAuditLog||[], rows = auditTrailRows(), shown = rows.slice(0, auditTrailLimit);
+  const all = rbLogAll(), rows = auditTrailRows(), pages = Math.max(1, Math.ceil(rows.length / AUDIT_PAGE)), page = auditTrailPage = Math.min(auditTrailPage, pages - 1), shown = rows.slice(page * AUDIT_PAGE, (page + 1) * AUDIT_PAGE);
+  const N = n => n.toLocaleString(rbIntlOn() ? 'en-US' : 'en-IN'), wait = rbLogWait() && !RBLOG.err, lost = rbLogArcs().filter(a => RBLOG.gone.has(a.id)).reduce((s, a) => s + a.n, 0);
+  const note = hpActive() ? '<div class="vs-line">Payroll is hidden for you, so changes to salary entries and the older changes are not listed.</div>' : RBLOG.err && rbLogWait() ? '<div class="vs-line is-bad">⚠ The older changes could not be read. <button type="button" class="btn small secondary" id="auditLogAgain">Try again</button></div>' : lost ? `<div class="vs-line is-bad">⚠ ${N(lost)} older changes are missing from the archive. They could not be read.</div>` : !wait && all.length && rbLogDropped(all) ? `<div class="vs-line">Older versions of the app kept only the latest 1,000 changes. What came before ${rbDate(all[all.length - 1].at)} was not kept by them and cannot be brought back, except from a backup file made earlier.</div>` : '';
   const cnt = k => all.filter(e=>e.action===k).length;
-  const chip = (k,l,n) => `<button type="button" class="filter-chip ${auditTrailFilter===k?'active':''}" data-audit-filter="${k}">${l} <span class="chip-count">${n}</span></button>`;
+  const chip = (k,l,n) => `<button type="button" class="filter-chip ${auditTrailFilter===k?'active':''}" data-audit-filter="${k}">${l} <span class="chip-count">${N(n)}</span></button>`;
   return `${reportHeader('Audit Trail (Edit Log)')}
     <div class="panel"><div class="panel-body">
-      <div class="gstf-verdict">Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off. The app keeps the latest 1,000 entries — download the Excel copy each month and keep it with your records.</div>
+      <div class="gstf-verdict">Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off and nothing is dropped from it. The older entries are in an archive of this company; this page, the search and the downloads read both.${rbIsIndia() ? ' Companies in India keep their books and this log for eight financial years.' : ''}</div>${note}
       <div class="module-toolbar" style="margin-bottom:10px;">
         <div class="filter-chips">${chip('all','All',all.length)}${chip('create','Created',cnt('create'))}${chip('update','Edited',cnt('update'))}${chip('delete','Deleted',cnt('delete'))}</div>
         ${moduleSearchBox('auditTrailSearch','Search user, voucher type or narration…',auditTrailQuery)}
@@ -60418,7 +60476,7 @@ function reportAuditTrail(){
         <label class="muted" style="font-size:12px;">To <input type="date" id="auditTrailTo" value="${escapeAttr(auditTrailTo)}"></label>
         <button class="btn small" id="auditTrailXlsxBtn" type="button" ${rows.length?'':'disabled'}>⬇ Excel</button><button class="btn small secondary" id="auditTrailPdfBtn" type="button" ${rows.length?'':'disabled'}>🖨 PDF</button>
       </div>
-      <div class="results-line">Showing ${shown.length} of ${rows.length} entr${rows.length===1?'y':'ies'}${rows.length!==all.length?` (${all.length} in the log)`:''}</div>
+      <div class="results-line" role="status">Showing ${shown.length ? `${N(page * AUDIT_PAGE + 1)}–${N(page * AUDIT_PAGE + shown.length)}` : 0} of ${N(rows.length)} entr${rows.length===1?'y':'ies'}${rows.length!==all.length?` (${N(all.length)} in the log)`:''}</div>${wait ? '<div class="muted" data-log-wait>Reading the older changes…</div>' : ''}
       ${rows.length ? `<div class="table-scroll"><table class="rb-card-table" id="auditTrailTable"><tr><th>When</th><th>User</th><th>Action</th><th>Voucher</th><th>What changed</th><th>Sealed</th></tr>
         ${shown.map(e=>{ const v = e.after||e.before||{}; return `<tr ${e.action!=='delete' && state.vouchers.some(x=>x.id===e.voucherId)?`data-edit-voucher="${escapeAttr(e.voucherId)}" style="cursor:pointer;"`:''}>
           <td data-label="When">${escapeHtml(new Date(e.at).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}))}</td>
@@ -60427,7 +60485,7 @@ function reportAuditTrail(){
           <td data-label="Voucher">${escapeHtml(v.type||'')} · ${escapeHtml(v.date||'')}${v.narration?`<div class="muted" style="font-size:12px;">${escapeHtml(v.narration.slice(0,50))}</div>`:''}</td>
           <td data-label="What changed">${escapeHtml(auditTrailChange(e))}</td>
           <td data-label="Sealed">${e.hash?'✓':'<span class="muted">—</span>'}</td></tr>`; }).join('')}
-      </table></div>${rows.length>shown.length?`<div class="table-more"><button class="btn secondary" id="auditTrailMoreBtn" type="button">Show ${Math.min(100, rows.length-shown.length)} more</button></div>`:''}` : emptyState({icon:'🧾', title:'No entries match', text:'Voucher changes appear here as soon as they happen.'})}
+      </table></div>${pages > 1 ? `<div class="table-more log-pages"><button class="btn secondary small" data-log-page="first" type="button" ${page ? '' : 'disabled'}>Newest</button><button class="btn secondary small" data-log-page="prev" type="button" ${page ? '' : 'disabled'}>← Newer</button><span class="muted">Page ${N(page + 1)} of ${N(pages)}</span><button class="btn secondary small" data-log-page="next" type="button" ${page < pages - 1 ? '' : 'disabled'}>Older →</button><button class="btn secondary small" data-log-page="last" type="button" ${page < pages - 1 ? '' : 'disabled'}>Oldest</button></div>` : ''}` : emptyState({icon:'🧾', title:'No entries match', text:'Voucher changes appear here as soon as they happen.'})}
     </div></div>`;
 }
 function downloadAuditTrailPlain(){
@@ -60939,7 +60997,7 @@ function auditChecksInternalControls(ctx){
   // posted or edited behind an already-closed period.
   const lockDate = currentCompany.lockDate;
   if(lockDate && lockDate >= ctx.bounds.start){
-    const overrides = (state.voucherAuditLog||[]).filter(a=>{
+    const overrides = rbLogAll().filter(a=>{
       if(a.action==='delete') return false;
       const snap = a.after || a.before;
       return snap && snap.date>=ctx.bounds.start && snap.date<=ctx.bounds.end && a.at && a.at.slice(0,10) > lockDate;
@@ -64549,14 +64607,15 @@ function sealAuditEntryAndSave(entry){
         entry.hash = await auditEntryHash(entry);
       }
     }catch(e){ console.warn('audit seal failed', e); }
-    try{ await saveVoucherAuditLog(); }catch(e){ if(!e || !e.rbSave) console.error(e); }
+    try{ if(await saveVoucherAuditLog()) await rbLogStore(cid); }catch(e){ if(!e || !e.rbSave) console.error(e); }
   });
   return auditSealQueue;
 }
 async function verifyAuditChain(){
   if(hpActive()) throw new Error('needs the full books');
-  const log = (state.voucherAuditLog || []).slice().reverse(); // oldest first
-  const issues = [];
+  await rbLogLoad(true); // from the database, not from what was read earlier
+  const all = rbLogAll(false), log = all.slice().reverse(), dropped = rbLogDropped(all); // oldest first
+  const issues = rbLogArcs().filter(a => RBLOG.gone.has(a.id)).map(a => ({ id:a.id, at:a.to, reason:`An archive with ${a.n} older entries (${rbDate(a.from)} – ${rbDate(a.to)}) is missing.` }));
   let sealed = 0, legacy = 0, head = null;
   const known = new Set(log.map(e => e.hash).filter(Boolean)), first = log[0] || {};
   for(let i = 0; i < log.length; i++){
@@ -64573,7 +64632,7 @@ async function verifyAuditChain(){
     if(i > 0){
       const p = log[i-1];
       const joined = known.has(e.prev) || e.prev === first.prev; // two people at once can follow the same earlier entry
-      if((e.also||[]).some(h => !known.has(h)) && log.length < 1000) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
+      if((e.also||[]).some(h => !known.has(h)) && !dropped) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
       else if(p.hash){ if(e.prev !== p.hash && !joined) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' }); }
       else if(e.prev !== 'LEGACY' && !joined) issues.push({ id:e.id, at:e.at, reason:'The chain is broken here — an earlier entry was removed or altered.' });
     }
@@ -64739,10 +64798,11 @@ function wireSecurityCentre(){
     try{ await navigator.clipboard.writeText(a.head.slice(0,16)); toast('Fingerprint copied — save it somewhere outside this app.', { type:'success' }); }
     catch(e){ toast('Could not copy: ' + a.head.slice(0,16)); }
   });
-  document.getElementById('checkAuditFingerprintBtn')?.addEventListener('click', ()=>{
+  document.getElementById('checkAuditFingerprintBtn')?.addEventListener('click', async ()=>{
     const v = ((document.getElementById('auditFingerprintInput') || {}).value || '').trim().toLowerCase();
     if(v.length < 12){ toast('Paste the full fingerprint (at least 12 characters).'); return; }
-    const idx = (state.voucherAuditLog || []).findIndex(e=>e.hash && e.hash.startsWith(v));
+    try{ await rbLogLoad(); }catch(e){ toast('The older edit history could not be read. Check your connection and try again.', { type:'error' }); return; }
+    const idx = rbLogAll(false).findIndex(e=>e.hash && e.hash.startsWith(v));
     if(idx < 0) toast('NOT FOUND — that entry is not in the current history. Entries may have been removed or rewritten.');
     else toast('Found — that entry is still in the history, unchanged (' + idx + ' newer entr' + (idx===1?'y':'ies') + ' since).', { type:'success' });
   });
@@ -68007,7 +68067,7 @@ function attachHandlers(){
         return;
       }
       if(rbBeforeBooks(voucherDate)){ toast(rbBeforeSay(voucherDate), { type:'error', duration:9000 }); return; }
-      if(!(await rbFarOk([voucherDate]))) return;
+      if(rbFarAhead(voucherDate) && !(await rbFarOk([voucherDate]))) return;
       const alreadyPaid = new Set(state.salaryVouchers.filter(sv=>sv.month===payrollMonth).map(sv=>sv.employeeId));
       const eligible = state.employees.filter(e=>e.active!==false && !alreadyPaid.has(e.id) && !(typeof giPaidByRuns==='function' && giPaidByRuns(e)));
       if(!eligible.length){ toast('Everyone active has already been paid for this month'); return; }
@@ -69150,7 +69210,7 @@ function attachHandlers(){
         return;
       }
       if(rbBeforeBooks(F.date) && (state.vouchers.find(v => v.id===F.id) || {}).date!==F.date){ toast(rbBeforeSay(F.date), { type:'error', duration:9000 }); return; }
-      if(!(await rbFarOk([F.date]))) return;
+      if(rbFarAhead(F.date) && !(await rbFarOk([F.date]))) return; // no waiting for other dates: the form has to be locked at once
       // Foreign-currency vouchers: every amount entered above (single amount, double-entry rows, or
       // items fed through the GST Calculator into F.entries) was entered in F.currency. Convert
       // to INR once, right here, before validation/posting -- ledgers and every downstream report stay
@@ -70538,13 +70598,14 @@ function attachHandlers(){
     if(reportsSelected==='insightsStudio') wireInsightsStudio();
     document.getElementById('tdsQuarterSelect')?.addEventListener('change', e=>{ tdsQuarterKey = e.target.value; render(); });
     document.getElementById('tds26qXlsxBtn')?.addEventListener('click', downloadTds26qWorkbook);
-    document.querySelectorAll('[data-audit-filter]').forEach(el=>el.addEventListener('click', ()=>{ auditTrailFilter = el.dataset.auditFilter; auditTrailLimit = 100; render(); }));
-    document.getElementById('auditTrailFrom')?.addEventListener('change', e=>{ auditTrailFrom = e.target.value; auditTrailLimit = 100; render(); });
-    document.getElementById('auditTrailTo')?.addEventListener('change', e=>{ auditTrailTo = e.target.value; auditTrailLimit = 100; render(); });
-    document.getElementById('auditTrailMoreBtn')?.addEventListener('click', ()=>{ auditTrailLimit += 100; render(); });
+    document.querySelectorAll('[data-audit-filter]').forEach(el=>el.addEventListener('click', ()=>{ auditTrailFilter = el.dataset.auditFilter; auditTrailPage = 0; render(); }));
+    document.getElementById('auditTrailFrom')?.addEventListener('change', e=>{ auditTrailFrom = e.target.value; auditTrailPage = 0; render(); });
+    document.getElementById('auditTrailTo')?.addEventListener('change', e=>{ auditTrailTo = e.target.value; auditTrailPage = 0; render(); });
+    document.querySelectorAll('[data-log-page]').forEach(el=>el.addEventListener('click', ()=>{ const k = el.dataset.logPage; auditTrailPage = k==='first' ? 0 : k==='last' ? 1e9 : Math.max(0, auditTrailPage + (k==='next' ? 1 : -1)); render(); document.querySelector('.results-line')?.scrollIntoView({ block:'nearest' }); document.querySelector(`[data-log-page="${k}"]:not(:disabled)`)?.focus({ preventScroll:true }); }));
+    document.getElementById('auditLogAgain')?.addEventListener('click', ()=>{ RBLOG.err = false; render(); });
     document.getElementById('auditTrailXlsxBtn')?.addEventListener('click', downloadAuditTrail);
     document.getElementById('auditTrailPdfBtn')?.addEventListener('click', printAuditTrailReport);
-    document.getElementById('auditTrailSearch')?.addEventListener('input', e=>{ auditTrailQuery = e.target.value; auditTrailLimit = 100; const c = e.target.selectionStart; render(); const el = document.getElementById('auditTrailSearch'); if(el){ el.focus(); try{ el.setSelectionRange(c,c); }catch(err){} } });
+    document.getElementById('auditTrailSearch')?.addEventListener('input', e=>{ auditTrailQuery = e.target.value; auditTrailPage = 0; const c = e.target.selectionStart; render(); const el = document.getElementById('auditTrailSearch'); if(el){ el.focus(); try{ el.setSelectionRange(c,c); }catch(err){} } });
     const reportsAskInput = document.getElementById('reportsAskInput');
     const sendReportsAsk = ()=>{ askReportsBooks(reportsAskInput?.value||''); };
     document.getElementById('reportsAskBtn')?.addEventListener('click', sendReportsAsk);
@@ -73568,7 +73629,7 @@ async function aiPostVoucher(type, date, narration, lines, extra){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return null; }
   if(currentCompany.lockDate && date <= currentCompany.lockDate){ toast(`Can't post — vouchers dated on or before ${currentCompany.lockDate} are locked.`); return null; }
   if(rbBeforeBooks(date)){ toast(rbBeforeSay(date), { type:'error', duration:9000 }); return null; }
-  if(!(await rbFarOk([date]))) return null;
+  if(rbFarAhead(date) && !(await rbFarOk([date]))) return null;
   const entries = lines.filter(l => l.ledgerId && (Math.abs(l.dr||0)>0.004 || Math.abs(l.cr||0)>0.004)).map(l => ({ ledgerId:l.ledgerId, dr:r2(l.dr||0), cr:r2(l.cr||0) }));
   const dr = r2(entries.reduce((s,e)=>s+e.dr,0)), cr = r2(entries.reduce((s,e)=>s+e.cr,0));
   if(entries.length<2 || Math.abs(dr-cr)>0.004){ toast('That entry does not balance — check the amounts'); return null; }
@@ -98454,7 +98515,7 @@ function i98FiledOn(r){ return r ? (r.filedOn || (r.at || '').slice(0, 10)) : ''
 // date the annual return is filed, whichever is earlier.
 function i98AmendLimit(iso){ const y = i98FyStartY(iso) + 1; const lim = `${y}-11-30`; const g9 = i98Rec('GSTR-9', i98FyLabel(y - 1)); const f = i98FiledOn(g9); return f && f < lim ? f : lim; }
 function i98AmendSuggestions(){
-  const out = [], seen = new Set(), ctx = i98Ctx(), log = state.voucherAuditLog || [];
+  const out = [], seen = new Set(), ctx = i98Ctx(), log = rbLogAll();
   Object.entries(gstccData().returns).forEach(([k, r]) => {
     if(!/^GSTR-1\|/.test(k) || !r || r.status!=='filed') return;
     const key = k.split('|')[1], per = gstPeriodFromKey(key), filed = i98FiledOn(r); if(!filed) return;
@@ -98613,7 +98674,7 @@ function i98ZrView(per){
 /* ---------------- GSTR-1A (correct or add sales after GSTR-1, before GSTR-3B) ---------------- */
 function i98G1a(key){
   const per = gstPeriodFromKey(key), g1 = i98Rec('GSTR-1', key), g3 = i98Rec('GSTR-3B', key), filed = i98FiledOn(g1);
-  const d = gstReturnData(per), P = i98(), pick = new Set(P.g1a[key] || []), log = state.voucherAuditLog || [];
+  const d = gstReturnData(per), P = i98(), pick = new Set(P.g1a[key] || []), log = rbLogAll();
   const after = new Set();
   if(filed) log.forEach(e => { if(e.at && e.at.slice(0, 10) > filed && (e.action==='create' || e.action==='update')) after.add(e.voucherId); });
   const docs = d.docs.map(x => ({ doc:x, auto:after.has(x.id), on:pick.has(x.id) || after.has(x.id) }));
@@ -102620,7 +102681,7 @@ function vxGridOvHtml(){
 }
 async function vxPostMany(list, label){
   const old = list.find(x => rbBeforeBooks(x.date)); if(old){ toast(rbBeforeSay(old.date), { type:'error', duration:9000 }); return { posted:[], pending:[] }; }
-  if(!(await rbFarOk(list.map(x => x.date)))) return { posted:[], pending:[] };
+  if(list.some(x => rbFarAhead(x.date)) && !(await rbFarOk(list.map(x => x.date)))) return { posted:[], pending:[] };
   const now = new Date().toISOString(), posted = [], pending = [];
   list.forEach(x => {
     const entries = x.entries.map(e => ({ ledgerId: e.ledgerId, dr: r2(e.dr), cr: r2(e.cr) }));
@@ -103430,7 +103491,7 @@ function mxPeekHtml(){
   if(!v) return '<div class="empty">This voucher no longer exists.</div>';
   const no = mxVchNo(v);
   const notes = (() => { try{ return vxNotes(v.id).length; }catch(e){ return 0; } })();
-  const hist = (state.voucherAuditLog || []).filter(a => a.voucherId===v.id).length;
+  const hist = rbLogAll().filter(a => a.voucherId===v.id).length;
   const m = vxMeta(v.id) || {};
   const why = (() => { try{ return vxFiledLock(v); }catch(e){ return ''; } })();
   const payroll = hpLinked(v.id);
@@ -108434,7 +108495,7 @@ function vsealBegin(){
   if(vsealStart()) for(const x of state.vSeals) if(x.id!=='_' && !VSEAL.base.has(x.id)) VSEAL.miss.set(x.id, { t:x.t });
 }
 // Does the edit history (itself sealed) explain it? Only entries made after the voucher was sealed count.
-function vsealLog(){ const m = new Map(); for(const e of state.voucherAuditLog || []) if(e && e.voucherId && e.hash && !m.has(e.voucherId)) m.set(e.voucherId, e); return m; }
+function vsealLog(){ const m = new Map(); for(const e of rbLogAll(false)) if(e && e.voucherId && e.hash && !m.has(e.voucherId)) m.set(e.voucherId, e); return m; }
 const vsealSame = (a, b) => !!a && !!b && a.date===b.date && a.type===b.type && (a.narration || '')===(b.narration || '') && canonicalJSON((a.entries || []).map(e => [r2(+e.dr || 0), r2(+e.cr || 0)]))===canonicalJSON((b.entries || []).map(e => [r2(+e.dr || 0), r2(+e.cr || 0)]));
 function vsealWhy(v, t, log){ const e = log.get(v.id); return !!e && e.action!=='delete' && Date.parse(e.at) / 1000 > t - 600 && vsealSame(e.after, voucherAuditSnapshot(v)); }
 function vsealGone(id, t, log, kept){ const e = log.get(id); return (!!e && e.action==='delete' && Date.parse(e.at) / 1000 > t - 600) || !!(kept && kept.has(id)); }
@@ -110155,7 +110216,7 @@ async function hpSync1(o){
   let S = null; try{ const s = await st.get(); S = s.exists ? s.data() : null; if(!S) await st.set({ h:{}, a:{} }); }catch(e){ if(denied(e)){ HP.no.add(cid); return false; } throw e; } // the database rules do not have this yet: hidden on screen only
   HP.no.delete(cid); if(!full){ const d = await main.get(); if(!d.exists) return false; full = JSON.parse(JSON.stringify(d.data())); } const { X, out } = hpAll(full), D = {};
   Object.keys(out).forEach(k => { if(out[k]!==undefined && !/^(z[sm]?_|zgc$|hpOn$)/.test(k)) D[k] = out[k]; });
-  BOOK_VAULT.forEach(k => { delete D[k]; }); HP_LISTS.forEach(k => { delete D[k]; }); D.vSeals = []; D.teamMemberIds = hid; D.hpCopy = true; delete D.payrollOverrideHash; delete D.payrollOverridePassword;
+  BOOK_VAULT.forEach(k => { delete D[k]; }); HP_LISTS.forEach(k => { delete D[k]; }); D.vSeals = []; D.teamMemberIds = hid; D.hpCopy = true; delete D.payrollOverrideHash; delete D.auditArc; delete D.payrollOverridePassword;
   delete D.tw; const h = {}; Object.keys(D).forEach(k => { h[k] = hpHash(JSON.stringify(D[k])); }); const old = (S && S.h) || {}, there = S && Object.keys(old).length && !o.all ? await RBZ.note(tb) : false;
   const tw = { ...RBZ.team.who(), r:Math.max(((S && S.r) || 0) + 1, Math.floor(Date.now() / 1000)), at:new Date().toISOString(), d:RBZ.team.dev }; let wrote = !there;
   if(!there) await tb.set({ ...D, tw }); else { const w = {}; Object.keys(D).forEach(k => { if(old[k]!==h[k]) w[k] = D[k]; }); Object.keys(old).forEach(k => { if(!(k in h)) w[k] = firebase.firestore.FieldValue.delete(); }); if(Object.keys(w).length){ await tb.update({ ...w, tw }); wrote = true; } }
