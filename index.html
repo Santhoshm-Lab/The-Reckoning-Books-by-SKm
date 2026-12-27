@@ -49543,9 +49543,40 @@ const BANK_NOISE = new Set('cash deposit deposits withdrawal withdrawals clearin
 const BANK_BIZ = new Set('traders trader trading enterprises enterprise stores store services service company corporation corp industries agency agencies associates solutions technologies group sons brothers bros international global suppliers supplier supplies vendors vendor customer debtor creditor llp llc inc plc fze ooo shri shree sri new the mrs'.split(' '));
 function bankWords(t){ return [...new Set(String(t||'').toLowerCase().replace(/@[a-z]+/g,' ').split(/[^\p{L}\p{M}]+/u).filter(w=> w.length>=3 && !AI_STOP.has(w) && !BANK_NOISE.has(w)))]; }
 const bankSameWord = (a, b)=> a===b || (Math.min(a.length, b.length)>=4 && (a.startsWith(b) || b.startsWith(a)));
-function bankNameFit(W, N){ // 2 = the whole name is there, 1 = the part that tells it apart, 0 = no
-  if(!W.length || !N.length) return 0; const key = N.filter(w=>!BANK_BIZ.has(w)), K = key.length ? key : N, in_ = k=>W.some(w=>bankSameWord(w, k)), hit = K.filter(in_).length;
-  return !hit || hit*2 < K.length ? 0 : N.every(in_) ? 2 : 1;
+/* ---- names (h143): is this line about this customer or supplier? ----
+   A name counts as the same only when all of it is on the line and nothing is added to it: "Anand" is not "Anandam", "ABC Traders" is not
+   "ABC Traders 2", "Customer A" is not "Customer B". Numbers, initials and letters of every script count. "Mr", "and" and "Pvt Ltd" do not. */
+const BANK_LEGAL = new Set('pvt private ltd limited llp llc inc incorporated plc pte gmbh fze fzco ooo ooo. ооо зао'.split(' ')), BANK_LINK = new Set('and the mr mrs ms miss messrs shri sri shree smt'.split(' '));
+const BANK_EDGE = new Set('to by of in on at no dr cr rs re inv ref chq utr upi/p2p hdfc sbi axis kotak pnb citi hsbc idbi rbl federal indusind canara barclays lloyds natwest chase mpesa thanks thank ok paid salary rent fees fee charges order goods purchase purchases sale sales settled full part final loan emi mandate autopay collect request jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december'.split(' '));
+function bankFold(t){ return String(t||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').normalize('NFC').toLowerCase().replace(/ß/g,'ss').replace(/ø/g,'o').replace(/æ/g,'ae').replace(/ł/g,'l'); }
+function bankNameKey(name){ // the words of a ledger's name
+  const T = bankFold(String(name).replace(/\((creditor|debtor)\)/i,'')).replace(/(^|\s)m\/s\.?(?=\s)/g,' ').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean), K = T.filter(w=>!BANK_LEGAL.has(w) && !BANK_LINK.has(w)); return K.length ? K : T;
+}
+function bankLineWords(desc){ // the words of a line; x: something stands between this word and the one before it
+  const out = []; let cut = true;
+  const s = bankFold(desc).replace(/@[a-z]+/g,' / ').replace(/(^|\W)m\/s\.?(?=\s)/g,'$1 ').replace(/(^|\W)a\/c(?=\W|$)/g,'$1 / ').replace(/\b\d{1,4}[-\/.]\d{1,2}[-\/.]\d{1,4}\b/g,' / ').replace(/\b\d{1,2}[- ]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*([- ]?\d{2,4})?\b/g,' / ');
+  for(const m of s.matchAll(/[\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+/gu)){ const w = m[0];
+    if(!/[\p{L}\p{M}\p{N}]/u.test(w)){ if(/[^\s.&'’+]|\s{2}/.test(w)) cut = true; continue; }
+    if(BANK_LINK.has(w)) continue; if(BANK_LEGAL.has(w)){ cut = true; continue; }
+    const edge = (w.match(/\p{N}/gu)||[]).length>=4 || BANK_EDGE.has(w) || AI_STOP.has(w) || BANK_NOISE.has(w); out.push({ w, x:cut, edge }); cut = false; }
+  return out;
+}
+// 2 = exactly this name, 1 = alike (a part of it, more than it, or a similar word), 0 = no
+function bankNameFit(W, N){
+  if(!W.length || !N.length) return 0; const n = N.length, key = N.slice().sort().join(' '), one = N.join(''); let like = 0;
+  for(let i = 0; i<W.length; i++){
+    let j = -1; if(i+n<=W.length && W.slice(i, i+n).map(t=>t.w).sort().join(' ')===key) j = i+n; else if(n>1 && one.length>=6 && W[i].w===one) j = i+1;
+    if(j<0) continue; const a = W[i-1], b = W[j]; // the words next to it belong to the name, unless something stands between or they are bank words
+    if((!a || W[i].x || a.edge) && (!b || b.x || b.edge)) return 2; like = 1;
+  }
+  if(like) return 1; const core = N.filter(w=>w.length>=3 && !BANK_BIZ.has(w)), K = core.length ? core : N.filter(w=>w.length>=3), hit = K.filter(k=>W.some(t=>!t.edge && bankSameWord(t.w, k))).length;
+  return hit && hit*2>=K.length ? 1 : 0;
+}
+// every customer and supplier is looked at, also those with nothing open. sure: the only name it can be; like: names that look like it
+function bankWhoIs(desc){
+  const W = bankLineWords(desc), out = { sure:[], like:[] }; if(!W.some(t=>!t.edge)) return out;
+  for(const l of state.ledgers){ if(!aiIsCustomer(l) && !aiIsSupplier(l)) continue; const f = bankNameFit(W, rbMemoGet('bankName|'+l.id+'|'+l.name, ()=>bankNameKey(l.name)) || bankNameKey(l.name)); if(f===2) out.sure.push(l); else if(f) out.like.push(l); }
+  return out;
 }
 // the bank's own number for a transaction (UTR, cheque, receipt number), from the reference column and the narration
 function bankIds(desc, ref, date){
@@ -49570,7 +49601,7 @@ function bankLineMark(l, made, more){ const m = { ...(more||{}) }; if(!made) m.n
 function bankPlan(ledgerId, lines, win){
   const L = ledgerOf(ledgerId), isBank = !!L && bucketOf(L)==='bank', clears = new Map(); state.bankClears.forEach(c=>{ if(c.ledgerId===ledgerId) clears.set(c.voucherId, c); });
   const gap = (a, b)=> Math.round(Math.abs(new Date(a+'T00:00:00') - new Date(b+'T00:00:00'))/86400000), key = (side, amt)=> side + Math.round(amt*100), open = new Map(), past = new Map(), put = (m, k, x)=> m.has(k) ? m.get(k).push(x) : m.set(k, [x]), all = [], groups = new Set();
-  const words = new Map(), nameWords = l=>{ if(!words.has(l.id)) words.set(l.id, bankWords(String(l.name).replace(/\((creditor|debtor)\)/i,''))); return words.get(l.id); };
+  const words = new Map(), nameWords = l=>{ if(!words.has(l.id)) words.set(l.id, bankNameKey(l.name)); return words.get(l.id); }, isParty = l=>aiIsCustomer(l) || aiIsSupplier(l);
   state.vouchers.forEach(v=>{
     const mine = (v.entries||[]).filter(e=>e.ledgerId===ledgerId && (e.dr || e.cr)); if(!mine.length) return;
     const c = clears.get(v.id), made = !!(v.importedFrom || /^(autopilot|recon)$/.test(v.aiSource||'')), others = (v.entries||[]).filter(e=>e.ledgerId!==ledgerId).map(e=>ledgerOf(e.ledgerId)).filter(Boolean);
@@ -49582,14 +49613,19 @@ function bankPlan(ledgerId, lines, win){
       put(past, key(side, a), { b, sure: !!m || made, d: c && c.autoMatched ? c.clearedDate : v.date, exact: !!m || made || !!(c && c.autoMatched), n, r:m ? m.r||'' : '', b2:m && m.b!=null ? m.b : null });
     });
   });
-  const parties = state.ledgers.filter(l=>aiIsCustomer(l) || aiIsSupplier(l)), refs = x=>(String(x).match(/\d{5,}/g)||[]), R = lines.map(()=>null), usedB = new Set(), usedP = new Set();
-  const info = lines.map(l=>{ const W = bankWords(l.desc); let top = null; const rf = refs(l.desc + ' ' + (l.ref||'')); let pin = null; return { W, refs:rf, pinned:()=> pin===null ? (pin = rf.length>0 && all.some(b=>rf.some(x=>b.narration.includes(x)))) : pin, ask:l.ask||[], top:()=> top || (top = W.length ? parties.reduce((t, p)=>{ const f = bankNameFit(W, nameWords(p)); return f > t.f ? { f, p } : t; }, { f:0, p:null }) : { f:0, p:null }) }; });
+  const parties = state.ledgers.filter(isParty), refs = x=>[...new Set(String(x).match(/\d{5,}/g)||[])], R = lines.map(()=>null), usedB = new Set(), usedP = new Set();
+  // a number is a reference when it is on one line only (an account number is on many) and it is not the date
+  const seen = new Map(), dayOf = d=>[d.replace(/-/g,''), d.slice(8)+d.slice(5,7)+d.slice(0,4), d.slice(8)+d.slice(5,7)+d.slice(2,4)]; lines.forEach(l=>refs(l.desc + ' ' + (l.ref||'')).forEach(x=>seen.set(x, (seen.get(x)||0)+1)));
+  all.forEach(b=>{ b.refs = refs(b.narration); b.party = b.others.some(isParty); });
+  const info = lines.map(l=>{ const W = bankLineWords(l.desc), rf = refs(l.desc + ' ' + (l.ref||'')).filter(x=>seen.get(x)===1 && !dayOf(l.date).includes(x)); let pin = null, top = null;
+    return { W, some:W.some(t=>!t.edge && !(BANK_BIZ.has(t.w) && W.filter(o=>!o.edge).length===1)), refs:rf, pinned:()=> pin===null ? (pin = rf.length>0 && all.some(b=>rf.some(x=>b.refs.includes(x)))) : pin, ask:l.ask||[], top:()=>{ if(top) return top; top = { f:0, L:[] }; for(const p of parties){ const f = bankNameFit(W, nameWords(p)); if(f>top.f) top = { f, L:[p] }; else if(f && f===top.f) top.L.push(p); } return top; } }; });
   const sides = (l, i)=> info[i].ask.includes('dir') ? ['in', 'out'] : [l.side];
-  // how a line and an entry fit: ref; name 0–2; clash 2 = the line names another customer or supplier, 1 = a name that is not on the entry
+  // how a line and an entry fit: ref; name 2 = the same name, 1 = alike; clash 2 = the line names another customer or supplier, 1 = a name that is not on the entry
   const fit = (i, b)=>{
-    const I = info[i], ref = I.refs.find(x=>b.narration.includes(x)) || ''; if(!I.W.length) return { ref, name:0, clash:0 };
-    const nar = bankWords(b.narration).filter(w=>!BANK_BIZ.has(w)); let name = Math.max(0, ...b.others.map(o=>bankNameFit(I.W, nameWords(o)))); if(!name && nar.some(w=>I.W.some(x=>bankSameWord(x, w)))) name = 1;
-    const t = I.top(), other = t.f > name || (t.f && !name); return { ref, name:other ? 0 : name, clash: other ? 2 : name ? 0 : b.others.some(o=>aiIsCustomer(o) || aiIsSupplier(o)) && I.W.some(w=>!BANK_BIZ.has(w)) ? 1 : 0, named:other ? t.p : null };
+    const I = info[i], ref = I.refs.find(x=>b.refs.includes(x)) || ''; if(!I.some) return { ref, name:0, clash:0 };
+    let name = 0; for(const o of b.others) if(isParty(o) || !b.party) name = Math.max(name, bankNameFit(I.W, nameWords(o)));
+    if(!name && !b.party && bankWords(b.narration).some(w=>!BANK_BIZ.has(w) && I.W.some(t=>!t.edge && t.w===w))) name = 1;
+    const t = I.top(), other = t.f > name; return { ref, name, clash: other ? 2 : name ? 0 : b.party ? 1 : 0, named:other ? t.L[0] : null, like:!other && name===1 && b.party };
   };
   const order = lines.map((l, i)=>i).sort((x, y)=> (lines[y].done?1:0) - (lines[x].done?1:0));
   const priors = (i, test)=> sides(lines[i], i).flatMap(sd=> past.get(key(sd, lines[i].amount)) || []).filter(p=>!usedP.has(p) && test(p));
@@ -49597,22 +49633,29 @@ function bankPlan(ledgerId, lines, win){
   order.forEach(i=>{ const l = lines[i], p = priors(i, p=> p.sure && gap(p.d, l.date) <= (bankIds(l.desc, l.ref, l.date).all.length ? win : 0) && bankSameLine(l, { n:p.n, r:p.r, d:p.d, b:p.b2 })==='same').sort((x, y)=>gap(x.d, l.date) - gap(y.d, l.date))[0]; if(p){ usedP.add(p); R[i] = { k:'repeat', b:p.b, why:'This bank line was already taken in' }; } });
   // 2. entries that could be it
   const cands = i=>{ const l = lines[i]; let C = sides(l, i).flatMap(sd=> open.get(key(sd, l.amount)) || []).filter(b=>!usedB.has(b) && gap(b.date, l.date)<=win); const I = info[i];
-    if(C.length && I.pinned()) C = C.filter(b=>I.refs.some(x=>b.narration.includes(x))); // a cheque / UTR number written on an entry pins the line to that entry
+    if(C.length && I.pinned()) C = C.filter(b=>I.refs.some(x=>b.refs.includes(x))); // a cheque / UTR number written on an entry pins the line to that entry
     return C.map(b=>({ b, g:gap(b.date, l.date), f:fit(i, b) })); };
   // an entry someone ticked, or an older import that kept no details: it may be this very line
   const maybe = i=>{ const l = lines[i]; return priors(i, p=> gap(p.d, l.date) <= (p.exact ? 0 : win)).map(p=>({ p, f:fit(i, p.b), same:p.sure ? bankSameLine(l, { n:p.n, r:p.r, d:p.d, b:p.b2 }) : 'maybe' })).filter(x=> x.same!=='diff' && !(x.f.clash===2) && (x.p.sure || x.f.ref || x.f.name || !x.f.clash)); };
-  const say = (l, x)=> x.f.ref ? `Reference ${x.f.ref} and amount match` : x.f.name ? (x.g ? `Same name and amount, ${x.g} day(s) apart` : 'Same name, date and amount') : x.g ? `Same amount, ${x.g} day(s) apart` : 'Same date and amount';
-  const conf = x=> x.f.ref ? 100 : x.f.name ? [98, 94][x.g] || 88 : [90, 85][x.g] || 80, take = (i, x)=>{ usedB.add(x.b); R[i] = { k:'match', b:x.b, why:say(lines[i], x), conf:conf(x) }; };
-  const round = pick=>{ const Q = []; lines.forEach((l, i)=>{ if(R[i] || info[i].ask.length) return; const C = cands(i).filter(pick); if(new Set(C.map(x=>x.b.who)).size===1 || C.some(x=>x.f.ref)) C.forEach(x=>Q.push({ i, x })); }); Q.sort((p, q)=> conf(q.x) - conf(p.x) || p.x.g - q.x.g); Q.forEach(({ i, x })=>{ if(!R[i] && !usedB.has(x.b) && !maybe(i).some(m=> x.f.ref ? m.f.ref : x.f.name ? m.f.name : true)) take(i, x); }); };
-  round(x=>x.f.ref); round(x=>x.f.name===2); round(x=>x.f.name);
-  const Q = []; lines.forEach((l, i)=>{ if(R[i] || info[i].ask.length) return; const C = cands(i); if(C.length && new Set(C.map(x=>x.b.who)).size===1 && C.every(x=>!x.f.clash)) C.forEach(x=>Q.push({ i, x })); });
-  Q.sort((p, q)=>p.x.g - q.x.g).forEach(({ i, x })=>{ if(!R[i] && !usedB.has(x.b) && !maybe(i).length) take(i, x); });
+  const say = (l, x)=> x.f.ref ? `Reference ${x.f.ref} and amount match` : x.f.name===2 ? (x.g ? `Same name and amount, ${x.g} day(s) apart` : 'Same name, date and amount') : x.g ? `Same amount, ${x.g} day(s) apart` : 'Same date and amount';
+  const conf = x=> x.f.ref ? 100 : x.f.name===2 ? [98, 94][x.g] || 88 : [90, 85][x.g] || 80, take = (i, x)=>{ usedB.add(x.b); R[i] = { k:'match', b:x.b, why:say(lines[i], x), conf:conf(x) }; };
+  // Only one answer may be possible: one customer, and one entry. Equal entries are paired by date when there is a line for each of them;
+  // when there are fewer lines than entries, the nearest one is taken only if no other is as near.
+  const round = ok=>{
+    const G = new Map(); lines.forEach((l, i)=>{ if(R[i] || info[i].ask.length) return; const all = cands(i), C = all.filter(ok); if(!C.length || (C[0].f.ref ? C.length>1 : new Set(all.filter(x=>C[0].f.name===2 ? x.f.name===2 : true).map(x=>x.b.who)).size>1)) return;
+      if(!C[0].f.ref && C[0].f.name!==2 && all.some(x=>x.f.clash || x.f.like)) return; if(maybe(i).some(m=> C[0].f.ref ? m.f.ref : C[0].f.name===2 ? m.f.name : true)) return; put(G, C[0].f.ref ? 'r'+i : l.side + Math.round(l.amount*100) + '|' + C[0].b.who, { i, C }); });
+    G.forEach(g=>{ const E = new Set(g.flatMap(q=>q.C.map(x=>x.b))), few = g.length < E.size, Q = [];
+      g.forEach(({ i, C })=>{ const near = Math.min(...C.map(x=>x.g)); if(few && C.filter(x=>x.g===near).length>1) return; C.forEach(x=>{ if(!few || x.g===near) Q.push({ i, x }); }); });
+      Q.sort((p, q)=>p.x.g - q.x.g).forEach(({ i, x })=>{ if(!R[i] && !usedB.has(x.b)) take(i, x); }); });
+  };
+  round(x=>x.f.ref && x.f.clash!==2 && !x.f.like); round(x=>x.f.name===2); round(x=>!x.f.clash && !x.f.like);
   // 3. the rest: new, or a person decides
   lines.forEach((l, i)=>{
     if(R[i]) return; const C = cands(i).sort((x, y)=> y.f.name - x.f.name || x.f.clash - y.f.clash || x.g - y.g).slice(0, 6), M = maybe(i).slice(0, 3), ask = info[i].ask; let why = '', pick = '';
     if(ask.includes('dir')) why = 'The file does not say clearly if this money came in or went out'; else if(ask.includes('amt')) why = `“${l.raw}” can be read in two ways`;
     else if(M.length) why = `May be in your books already: ${M[0].p.b.type} of ${aiDateLabel(M[0].p.b.date)}, ticked before`;
-    else if(C.length && C.every(x=>x.f.clash===2)){ why = `The same amount is entered for ${bankWho(C[0].b)}, but this line names ${C[0].f.named.name}`; pick = 'new'; }
+    else if(C.length && C.every(x=>x.f.clash===2)){ why = `The same amount is entered for ${bankWho(C[0].b)}, but this line names ${C[0].f.named.name}`; if(info[i].top().f===2) pick = 'new'; else why = `The same amount is entered for ${bankWho(C[0].b)}, but the name on this line is more like ${C[0].f.named.name}`; }
+    else if(C.length===1 && C[0].f.like) why = `The name on this line is like ${bankWho(C[0].b)}, but not the same`;
     else if(C.length) why = C.length>1 ? `${C.length} entries have this amount` : `The same amount is entered for ${bankWho(C[0].b)}, but this line names someone else`;
     R[i] = why ? { k:'check', why, pick, cands:C, past:M, dir:ask.includes('dir') } : { k:'new' };
   });
@@ -49770,18 +49813,11 @@ function wireBankRulesModal(){
   });
 }
 function importGuessLedgerMatch(desc){
-  const norm = importNormalizeNarration(desc);
-  if(!norm) return '';
-  for(const l of state.ledgers){
-    const lname = importNormalizeNarration(l.name);
-    if(lname && (norm.includes(lname) || lname.includes(norm))) return l.id;
-  }
-  const words = norm.split(' ').filter(w=>w.length>3);
-  for(const l of state.ledgers){
-    const lname = importNormalizeNarration(l.name);
-    if(lname && words.some(w=>lname.includes(w))) return l.id;
-  }
-  return '';
+  const who = bankWhoIs(desc); if(who.sure.length===1) return who.sure[0].id; // the whole name of one customer or supplier
+  if(who.sure.length || who.like.length) return ''; // two of them, or only a name that is like it: a person chooses
+  const W = bankLineWords(desc).map(t=>t.w), L = state.ledgers.filter(l=>!aiIsCustomer(l) && !aiIsSupplier(l)).map(l=>({ l, N:bankNameKey(l.name) }));
+  const whole = L.filter(x=>x.N.every(w=>W.includes(w))).sort((a, b)=>b.N.length - a.N.length)[0]; if(whole) return whole.l.id;
+  const words = W.filter(w=>w.length>3 && !BANK_NOISE.has(w) && !AI_STOP.has(w)), part = L.filter(x=>x.N.some(n=>words.includes(n))); return part.length===1 ? part[0].l.id : '';
 }
 function importRowsToTransactions(){
   const headers = importState.headers, split = importState.colMode==='split', idx = h => h ? headers.indexOf(h) : -1;
@@ -73532,7 +73568,7 @@ function aiPayee(desc){
   best = best.replace(/\b(upi|neft|imps|rtgs|to|by|from|payment|transfer|trf)\b/ig, ' ').replace(/\s+/g,' ').trim();
   return best.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase()).slice(0, 60);
 }
-function aiPayeeKey(p){ return String(p||'').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 40); }
+function aiPayeeKey(p){ return String(p||'').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '').slice(0, 40); }
 // words → ledger counts learned from this company's own past Payment/Receipt vouchers
 function aiHistoryIndex(){
   return aiCache('history', () => {
@@ -73586,11 +73622,9 @@ function aiClassify(desc, dir, bankId){
   try{ const r = applyBankRules(desc); if(r && ledgerOf(r.ledgerId)) return out(r.ledgerId, 99, `Your bank rule “${r.rule.name || r.rule.match.value}”`); }catch(e){}
   if(pk && b.payees[pk] && ledgerOf(b.payees[pk])) return out(b.payees[pk], 96, `You chose this for ${payee} before`);
   // a customer / supplier with this name
-  if(payee && payee.length>=3){
-    const pl = payee.toLowerCase();
-    const party = state.ledgers.find(l => (aiIsCustomer(l) || aiIsSupplier(l)) && (l.name.toLowerCase().replace(/\s*\((creditor|debtor)\)/,'').includes(pl) || pl.includes(l.name.toLowerCase().replace(/\s*\((creditor|debtor)\)/,'').split(' ')[0]) && l.name.split(' ')[0].length>=4));
-    if(party) return out(party.id, 90, `${payee} is one of your ${aiIsCustomer(party) ? 'customers' : 'suppliers'}`);
-  }
+  const who = bankWhoIs(desc), mine = who.sure.length>1 ? who.sure.filter(l=> dir==='in' ? aiIsCustomer(l) : aiIsSupplier(l)) : who.sure;
+  if(mine.length===1) return out(mine[0].id, 90, `${mine[0].name} is one of your ${aiIsCustomer(mine[0]) ? 'customers' : 'suppliers'}`);
+  const askName = who.sure.length ? who.sure : who.like;
   const hist = aiHistoryIndex();
   if(pk && hist.payees[pk] && ledgerOf(hist.payees[pk])) return out(hist.payees[pk], 92, `Past entries for ${payee} went here`);
   // words seen in your past entries (and corrections you made)
@@ -73600,9 +73634,11 @@ function aiClassify(desc, dir, bankId){
   const ranked = Object.entries(score).filter(([id]) => { const l = ledgerOf(id); return l && !aiIsMoney(l) && (dir==='in' ? !aiExpense(l) : !aiIncome(l)); }).sort((x,y) => y[1]-x[1]);
   const total = ranked.reduce((s,[,n]) => s+n, 0);
   if(ranked.length && ranked[0][1]>=2){
-    const share = ranked[0][1] / total;
+    const share = ranked[0][1] / total, L0 = ledgerOf(ranked[0][0]);
+    if(aiIsCustomer(L0) || aiIsSupplier(L0)) return out(L0.id, 55, `Like ${L0.name}, but not the same name — please check`); // shared words are not a name
     return out(ranked[0][0], Math.min(88, Math.round(50 + 40*share)), `Words like “${aiTokens(desc).slice(0,2).join(' ')}” matched your past entries`);
   }
+  if(askName.length) return out(askName[0].id, 50, askName.length>1 ? `Could be ${askName.slice(0, 2).map(l=>l.name).join(' or ')} — please check` : `Like ${askName[0].name}, but not the same name — please check`);
   for(const [re, name, group, d] of AI_HINTS){
     if(d!==dir || !re.test(desc)) continue;
     const l = aiFindLedgerByHint(name);
@@ -75004,19 +75040,15 @@ function aiReconMatch(bankId, lines){
   const plan = bankPlan(bankId, lines, 10), already = lines.map((l, i) => ({ ...l, i })).filter(l => !l.done && plan[l.i].k==='repeat'); // lines taken in before are never posted again (h131)
   const sorted = lines.map((l, i) => ({ ...l, i })).filter(l => !l.done && plan[l.i].k!=='repeat').sort((a,b) => a.date < b.date ? -1 : 1);
   const sure = new Set(plan.filter(p => p.k==='match').map(p => p.b.voucherId)); // entries that belong to another line
-  // pass 1: same amount, ±10 days, scored on reference, payee words and date gap
+  // pass 1: what the plan found (the reasons are the same as in Reconcile and Smart Import); a line to check gets its nearest entry, not chosen
+  const bookOf = new Map(book.map(b => [b.voucherId, b]));
   sorted.forEach(l => {
-    const p = plan[l.i]; let best = null, bestSc = -1e9, why = ''; if(p.k==='check' && p.pick==='new') return; // the line names another customer or supplier
-    book.forEach(b => {
-      if(used.has(b.voucherId) || (sure.has(b.voucherId) && !(p.k==='match' && p.b.voucherId===b.voucherId)) || (p.k==='match' && p.b.voucherId!==b.voucherId) || Math.abs(sideAmt(b, l.side) - l.amount) > 0.005) return;
-      const dd = Math.abs(aiDays(b.date, l.date)); if(dd > 10) return;
-      const ref = refs(l.desc + ' ' + l.ref).some(x => String(b.narration||'').includes(x));
-      const sim = aiSim(l.desc, b.narration || '');
-      const sc = (ref ? 60 : 0) + sim*25 - dd*2.5;
-      if(sc > bestSc){ bestSc = sc; best = b; why = ref ? 'Same reference number and amount' : sim >= 0.5 ? `Same amount, matching words${dd ? `, ${dd} day${dd===1?'':'s'} apart` : ''}` : dd===0 ? 'Same date and amount' : `Same amount, ${dd} day${dd===1?'':'s'} apart`; }
-    });
-    if(best){ used.add(best.voucherId); const unsure = p.k==='check', conf = unsure ? 50 : Math.max(60, Math.min(100, Math.round(92 + bestSc/3))); matched.push({ l, b:best, why: unsure ? 'Check first: ' + p.why : why, conf, sel: conf >= 80 }); l._done = true; }
+    const p = plan[l.i]; let b = null; if(p.k==='check' && p.pick==='new') return; // the line names another customer or supplier
+    if(p.k==='match') b = bookOf.get(p.b.voucherId); else if(p.k==='check') b = (p.cands || []).map(x => bookOf.get(x.b.voucherId)).find(b => b && !used.has(b.voucherId) && !sure.has(b.voucherId));
+    if(!b) return; used.add(b.voucherId); const unsure = p.k==='check', conf = unsure ? 50 : p.conf; matched.push({ l, b, why: unsure ? 'Check first: ' + p.why : p.why, conf, sel: conf >= 80 }); l._done = true;
   });
+  // is this entry for exactly the customer or supplier the line names? (null: the line names nobody)
+  const whoOf = new Map(), named = l => { if(!whoOf.has(l.i)) whoOf.set(l.i, bankWhoIs(l.desc)); return whoOf.get(l.i); }, isFor = (l, b) => { const w = named(l); if(!w.sure.length) return w.like.length ? false : null; const v = state.vouchers.find(v => v.id===b.voucherId); return !!v && (v.entries || []).some(e => w.sure.some(s => s.id===e.ledgerId)); };
   // pass 2: one bank line = 2–3 entries in your books (a deposit of several cheques, a combined transfer)
   sorted.filter(l => !l._done).forEach(l => {
     const pool = book.filter(b => !used.has(b.voucherId) && sideAmt(b, l.side) > 0 && sideAmt(b, l.side) < l.amount && Math.abs(aiDays(b.date, l.date)) <= 7).slice(0, 14);
@@ -75026,13 +75058,13 @@ function aiReconMatch(bankId, lines){
       if(Math.abs(s2 - l.amount) < 0.01) hit = [pool[i], pool[j]];
       else for(let k = j+1; k < pool.length && !hit; k++) if(Math.abs(s2 + sideAmt(pool[k], l.side) - l.amount) < 0.01) hit = [pool[i], pool[j], pool[k]];
     }
-    if(hit){ hit.forEach(b => used.add(b.voucherId)); groups.push({ l, bs:hit, conf:85, why:`One bank line covers ${hit.length} entries in your books`, sel:true }); l._done = true; }
+    if(hit){ hit.forEach(b => used.add(b.voucherId)); const mineAll = hit.every(b => isFor(l, b)); groups.push({ l, bs:hit, conf:mineAll ? 85 : 50, why:mineAll ? `One bank line covers ${hit.length} entries in your books` : `Check first: ${hit.length} entries together have this amount`, sel:mineAll }); l._done = true; }
   });
   // pass 3: nearly the same amount — the bank took a charge or deducted something
   sorted.filter(l => !l._done).forEach(l => {
     let best = null, bd = 1e9;
     book.forEach(b => { if(used.has(b.voucherId)) return; const a = sideAmt(b, l.side); if(!a) return; const diff = Math.abs(a - l.amount); const lim = Math.max(1, Math.min(500, a*0.01)); if(diff > 0.005 && diff <= lim && Math.abs(aiDays(b.date, l.date)) <= 5 && diff < bd){ bd = diff; best = b; } });
-    if(best){ used.add(best.voucherId); const a = sideAmt(best, l.side); near.push({ l, b:best, diff:r2(Math.abs(a - l.amount)), conf:75, why:`Bank amount differs by ${aiMoney(Math.abs(a - l.amount))} — usually a bank charge`, sel:true, postDiff:true }); l._done = true; }
+    if(best){ used.add(best.voucherId); const a = sideAmt(best, l.side); near.push({ l, b:best, diff:r2(Math.abs(a - l.amount)), conf:isFor(l, best) ? 75 : 50, why:`${isFor(l, best) ? '' : 'Check first: '}Bank amount differs by ${aiMoney(Math.abs(a - l.amount))} — usually a bank charge`, sel:!!isFor(l, best), postDiff:true }); l._done = true; }
   });
   // what's left on the statement is new to your books
   sorted.filter(l => !l._done).forEach(l => { const c = aiClassify(l.desc, l.side, bankId); const p = plan[l.i], q = p.k==='check'; fresh.push({ l, ...c, suggested:c.ledgerId, sel: !q && c.conf >= 95, ...(q ? { conf:Math.min(c.conf, 60), reason:'Check first: ' + p.why } : {}) }); });
