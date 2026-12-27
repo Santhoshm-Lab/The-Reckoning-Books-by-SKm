@@ -19209,6 +19209,7 @@ async function loadState(saved){
   if(cid === GI82_IST.id && rbIsIe() && !state.vouchers.length){ giIstDemoFillState(); } // h82
   if(!state.ledgers.length) state.ledgers = rbDefaultLedgersForCompany();
   if(ensureCoreLedgers()) await saveLedgers();
+  if(isSharedDemoId(cid) && state.fixedAssets.length) try{ rbFaSample(); }catch(e){ console.warn(e); }
   setTimeout(()=>{ abOnCompanyOpen().catch(()=>{}); }, 1500); // daily automatic backup, when turned on
 }
 // Shared "open this company" flow — used from the main company-selection screen, right after
@@ -20210,11 +20211,97 @@ function ensureDefaultSalesLedger(){
   if(!l){ l = {id:uid('l'), name:'Sales Account', group:'sales', opening:0}; state.ledgers.push(l); saveLedgers(); }
   return l.id;
 }
+/* ---------- h143: what one asset is worth ----------
+   Several assets may share one ledger, so the balance of the ledger is never the value of one asset. The value of an asset
+   is its own cost, less depreciation from before these books (openingDep), less what was posted for it since: the vouchers
+   marked with its id, and the same amounts of years that were archived (archivedDep). The ledger is then used as a check.
+   When it does not agree, and the reason cannot be known, the register says so and no disposal is posted. */
+const rbFaIsAcc = l => !!l && bucketOf(l)==='fa' && (l.giType==='accdep' || /accumulated|acc\.?\s*dep/i.test(l.name || ''));
+const rbFaFy = v => v.assetFY || fyLabelForDate(v.date);
+const rbFaArchived = fy => (currentCompany.archivedFYs || []).some(a => (a.fy || a)===fy);
+const rbFaSale = a => !a.disposedAt ? null : state.vouchers.find(v => v.fromFixedAsset===a.id && v.isAssetDisposal) || null;
+// depreciation of this year is posted: there is a voucher for it, or the year is archived (or its voucher was made by hand)
+function rbFaPosted(a, fy, S){
+  if(!(a.postedFYs || []).includes(fy)) return false;
+  return rbFaArchived(fy) || !!((S || rbFaPosts()).get(a.id) || { fy:{} }).fy[fy];
+}
+// what was posted for each asset: { led: per ledger, sum, fy: per year, list: vouchers }
+function rbFaPosts(upTo){
+  const M = new Map(), B = new Map(state.ledgers.filter(l => bucketOf(l)==='fa').map(l => [l.id, l]));
+  for(const v of state.vouchers){
+    if(!v.fromFixedAsset || v.isAssetDisposal || (upTo && v.date > upTo)) continue;
+    let o = M.get(v.fromFixedAsset); if(!o) M.set(v.fromFixedAsset, o = { led:{}, sum:0, fy:{}, list:[] });
+    let t = 0; for(const e of v.entries || []) if(B.has(e.ledgerId)){ const x = rbAmt(e.cr) - rbAmt(e.dr); o.led[e.ledgerId] = r2((o.led[e.ledgerId] || 0) + x); t += x; }
+    const fy = rbFaFy(v); o.sum = r2(o.sum + t); o.fy[fy] = r2((o.fy[fy] || 0) + t); o.list.push(v);
+  }
+  return M;
+}
+/* All assets that are still there. row: { a, ledger, cost, opening, posted, value, sure, why, off: what leaves the asset ledger,
+   acc: [ledger, amount] pairs that leave accumulated depreciation }. groups: per ledger the difference to its balance. */
+function rbFaBooks(){
+  const S = rbFaPosts(), A = state.fixedAssets || [], rows = new Map(), groups = [], old = [], gone = [], accLed = state.ledgers.filter(rbFaIsAcc), sum = (l, f) => r2(l.reduce((t, x) => t + f(x), 0)), near = x => Math.abs(x) < 0.05;
+  const arch = (a, own) => r2(Object.entries(a.archivedDep || {}).reduce((t, [id, x]) => t + ((id===a.ledgerId)===own ? +x || 0 : 0), 0));
+  const live = [];
+  A.forEach(a => {
+    const P = S.get(a.id) || { led:{}, sum:0, fy:{}, list:[] }, cost = r2(+a.cost || 0), opening = r2(+a.openingDep || 0), here = r2((P.led[a.ledgerId] || 0) + arch(a, true)), away = r2(P.sum - (P.led[a.ledgerId] || 0) + arch(a, false));
+    const x = { a, P, ledger:ledgerOf(a.ledgerId), cost, opening, here, away, posted:r2(here + away), value:r2(cost - opening - here - away), sure:true, why:'', gross:false };
+    if(!a.disposedAt){ live.push(x); rows.set(a.id, x); if(!x.ledger){ x.sure = false; x.why = 'Its ledger was deleted.'; } return; }
+    // assets sold earlier: was their own value taken out, or the balance of the whole ledger?
+    const shared = A.some(b => b!==a && b.ledgerId===a.ledgerId), took = r2(+a.disposalBookValue || 0);
+    if(took > x.value + 0.05 || (shared && !a.disposalOwn && !near(took - x.value))) old.push({ ...x, took });
+    if(!rbFaSale(a) && !rbFaArchived(fyLabelForDate(a.disposedAt))) gone.push(x);
+  });
+  const by = new Map(); live.forEach(x => { if(x.ledger) by.set(x.ledger.id, [...(by.get(x.ledger.id) || []), x]); });
+  by.forEach((X, id) => {
+    const bal = r2(ledgerBalance(id)), net = sum(X, x => x.cost - x.here - x.opening), full = sum(X, x => x.cost - x.here), open = sum(X, x => x.opening), wrong = old.filter(o => o.a.ledgerId===id), g = { id, ledger:X[0].ledger, X, bal, state:'ok', gap:0 };
+    if(near(bal - net)){ /* the ledger holds the assets at cost less all their depreciation */ }
+    else if(open > 0 && near(bal - full) && accLed.length) X.forEach(x => { x.gross = true; }); // earlier depreciation stands in its own ledger
+    else if(X.length===1 && !wrong.length && !open && bal < net && bal >= 0){ const x = X[0]; x.opening = r2(x.cost - x.here - bal); x.value = r2(bal - x.away); x.guess = true; g.state = 'one'; } // the only asset: what the ledger is lower is its earlier depreciation
+    else { g.gap = r2(bal - net); g.state = g.gap > 0 ? 'more' : 'less'; if(g.gap < 0) X.forEach(x => { x.sure = false; x.why = wrong.length ? `${wrong.map(o => o.a.name).join(', ')} was sold for more than its own book value, so the ledger ${g.ledger.name} is too low. Correct that entry first.` : `The ledger ${g.ledger.name} is ₹${fmt(-g.gap)} lower than its assets together. Fill in the earlier depreciation of each asset first.`; }); }
+    groups.push(g);
+  });
+  // accumulated depreciation in ledgers of its own has to belong to the assets as well
+  let accGap = 0;
+  if(accLed.length && live.length){
+    const held = r2(-sum(accLed, l => ledgerBalance(l.id))); accGap = r2(held - sum(live, x => (x.gross ? x.opening : 0) + x.away));
+    if(near(accGap)) accGap = 0;
+    else if(accGap > 0 && live.length===1 && !old.length && !live[0].opening){ const x = live[0]; x.opening = accGap; x.gross = true; x.value = r2(x.value - accGap); x.guess = true; accGap = 0; }
+    else live.forEach(x => { if(x.sure){ x.sure = false; x.why = accGap > 0 ? `₹${fmt(accGap)} of accumulated depreciation is not divided among the assets. Fill in the earlier depreciation of each asset first.` : `The accumulated depreciation of the assets is ₹${fmt(-accGap)} more than its ledger holds.`; } });
+  }
+  live.forEach(x => { x.off = r2(x.cost - x.here - (x.gross ? 0 : x.opening)); x.acc = []; let left = r2(x.away + (x.gross ? x.opening : 0)); Object.entries(x.P.led).forEach(([id, amt]) => { if(id!==x.a.ledgerId && amt){ x.acc.push([id, amt]); left = r2(left - amt); } }); if(left && accLed.length) x.acc.push([accLed[0].id, left]); });
+  return { rows, groups, accGap, old, gone, posts:S, ledger:r2(sum(groups, g => g.bal) + sum(accLed, l => ledgerBalance(l.id))) };
+}
+// The value of one asset on a date (0 before it was bought and after it was sold), for the notes and the year-end sheets.
+function rbFaAt(a, date, F){
+  if(a.purchaseDate > date || (a.disposedAt && a.disposedAt <= date)) return 0;
+  const x = F.rows.get(a.id); if(x && x.guess && !x.gross) return r2(ledgerBalanceAsOf(a.ledgerId, date));
+  const inArch = Object.keys(a.archivedFY || {}).filter(fy => fyBoundsForLabel(fy).end <= date).reduce((t, fy) => t + (+a.archivedFY[fy] || 0), 0);
+  const o = rbFaPosts(date).get(a.id); return r2((+a.cost || 0) - (x ? x.opening : +a.openingDep || 0) - inArch - (o ? o.sum : 0));
+}
+// What the register says when assets and ledgers do not agree.
+function rbFaCheck(F){
+  const L = [], m = x => '₹' + fmt(x);
+  F.groups.forEach(g => { if(g.state==='less' && !F.old.some(o => o.a.ledgerId===g.id)) L.push(['neg', `${g.ledger.name}: the ledger is ${m(-g.gap)} lower than its ${g.X.length} assets together. This is depreciation from before that was never divided among them. Fill it in with “Change” on each asset. Until then none of them can be sold here.`]); else if(g.state==='more') L.push(['', `${g.ledger.name}: the ledger holds ${m(g.gap)} more than the assets in this register. Something in it is not registered as an asset yet. Each asset keeps its own value.`]); });
+  if(F.accGap) L.push(['neg', F.accGap > 0 ? `${m(F.accGap)} of accumulated depreciation is not divided among the assets yet. Fill it in with “Change” on each asset. Until then none of them can be sold here.` : `The assets have ${m(-F.accGap)} more accumulated depreciation than its ledger holds. Please check the earlier depreciation.`]);
+  F.old.forEach(o => L.push(['neg', `${o.a.name}, sold on ${rbDate(o.a.disposedAt)}: ${m(o.took)} was taken out of the ledger, but its own book value was ${m(o.value)}. The entry was not changed. Please check it with your accountant and correct it in the Day Book.`]));
+  F.gone.forEach(o => L.push(['neg', `${o.a.name}: its sale entry was deleted, so it still stands in the ledger.`, o.a.id]));
+  return L.length ? `<div class="panel" id="faCheck"><div class="panel-head"><h2>Assets and ledgers do not agree</h2></div><div class="panel-body"><ul style="margin:0;padding-inline-start:18px;">${L.map(([c, t, back]) => `<li>${escapeHtml(t)}${back ? ` <button class="btn small secondary" type="button" data-asset-back="${escapeAttr(back)}">Put it back in the register</button>` : ''}</li>`).join('')}</ul><p class="muted">Nothing in your books was changed.</p></div></div>` : '';
+}
+// Sample companies: their old depreciation is divided by the method of each asset, so the register agrees with the ledger.
+function rbFaSample(){
+  let F = rbFaBooks(); const today = new Date().toISOString().slice(0, 10), fyNow = fyLabelForDate(today);
+  const share = (X, gap) => { const w = X.map(x => { let s = 0, f = fyLabelForDate(x.a.purchaseDate), n = 0; while(f <= fyNow && n++ < 60){ s += assetDepreciationForFY(x.a, f); f = nextFYLabel(f); } return Math.min(s, x.value); }), t = w.reduce((a, b) => a + b, 0); if(!(t > 0)) return; let left = gap; X.forEach((x, i) => { const p = i===X.length - 1 ? r2(left) : Math.min(r2(gap * w[i] / t), x.value); x.a.openingDep = r2((+x.a.openingDep || 0) + p); left = r2(left - p); }); };
+  F.groups.forEach(g => { if(g.state==='less') share(g.X, -g.gap); }); if(F.accGap > 0) share([...F.rows.values()], F.accGap);
+}
+
 async function postDepreciationForFY(assetId, fyLabel){
   const asset = state.fixedAssets.find(a=>a.id===assetId), K = rbKeep('fixedAssets');
   if(!asset) return;
-  if((asset.postedFYs||[]).includes(fyLabel)){ toast(`Depreciation for FY ${fyLabel} is already posted for this asset`); return; }
-  const amt = assetDepreciationForFY(asset, fyLabel);
+  if(asset.disposedAt){ toast('This asset has already been disposed'); return; }
+  const books = rbFaBooks(), own = books.rows.get(assetId);
+  if(rbFaPosted(asset, fyLabel, books.posts)){ toast(`Depreciation for FY ${fyLabel} is already posted for this asset`); return; }
+  // never below the value it is kept at in the end, also when more was written off before than the method gives
+  const amt = r2(Math.min(assetDepreciationForFY(asset, fyLabel), Math.max(0, (own ? own.value : 0) - Math.max(Number(asset.salvageValue)||0, 0))));
   if(amt<=0){ toast('Nothing to depreciate — before purchase, or already fully depreciated'); return; }
   const depLedgerId = ensureDepreciationLedger();
   const { end: fyEnd } = fyBoundsForLabel(fyLabel);
@@ -20225,9 +20312,9 @@ async function postDepreciationForFY(assetId, fyLabel){
     narration: `Depreciation (${asset.method}) — ${asset.name} — FY ${fyLabel}`,
     entries: [{ledgerId:depLedgerId, dr:amt, cr:0},{ledgerId:asset.ledgerId, dr:0, cr:amt}],
     createdAt: new Date().toISOString(),
-    fromFixedAsset: asset.id,
+    fromFixedAsset: asset.id, assetFY: fyLabel,
   });
-  asset.postedFYs = [...(asset.postedFYs||[]), fyLabel];
+  asset.postedFYs = [...new Set([...(asset.postedFYs||[]), fyLabel])];
   await saveVouchers(K);
   toast(`Posted ₹${fmt(amt)} depreciation for ${asset.name}`);
 }
@@ -20236,9 +20323,8 @@ async function postDepreciationForFY(assetId, fyLabel){
    Until now the only way to remove an asset was the plain "🗑" delete button, which just drops it
    from the register and explicitly leaves every depreciation voucher already posted untouched --
    there was never a way to record the sale itself (proceeds received, profit/loss booked). This
-   posts that missing accounting entry: retires the asset at its CURRENT book value (read live off
-   its ledger -- see viewAssets()'s own "Book Value is read live off the linked ledger's balance",
-   the same number already shown on screen, not recomputed independently) against whatever was
+   posts that missing accounting entry: retires the asset at its OWN book value (see rbFaBooks(),
+   the same number already shown on screen; never the balance of a ledger it shares with other assets) against whatever was
    actually received for it, with the difference going to a standing Profit/Loss on Sale of Assets
    ledger -- one ledger handles both directions, credited for a profit (like income) or debited for
    a loss (like an expense), the exact same single-ledger-both-signs pattern as
@@ -20253,13 +20339,17 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
   if(!ledger){ toast('This asset\'s ledger no longer exists — cannot compute its book value'); return; }
   const proceeds = r2(Math.max(0, Number(saleProceeds)||0));
   if(proceeds > 0 && !depositToLedgerId){ toast('Select which Bank/Cash ledger received the sale proceeds'); return; }
-  const wdv = r2(ledgerBalance(ledger.id));
+  const own = rbFaBooks().rows.get(assetId);
+  if(!own || !own.sure){ toast('Not posted. ' + (own ? own.why : ''), {type:'error', duration:9000}); return false; }
+  const wdv = own.value;
   const profitLoss = r2(proceeds - wdv);
   const today = new Date().toISOString().slice(0,10);
   const date = (disposalDate && disposalDate <= today) ? disposalDate : today;
+  if(asset.purchaseDate && date < asset.purchaseDate){ toast('Not posted. The disposal date is before the purchase date.', {type:'error'}); return false; }
   const entries = [];
-  if(wdv > 0.005) entries.push({ledgerId: ledger.id, dr:0, cr:wdv});
-  else if(wdv < -0.005) entries.push({ledgerId: ledger.id, dr:-wdv, cr:0});
+  if(own.off > 0.005) entries.push({ledgerId: ledger.id, dr:0, cr:own.off});
+  else if(own.off < -0.005) entries.push({ledgerId: ledger.id, dr:-own.off, cr:0});
+  own.acc.forEach(([id, x]) => entries.push({ledgerId: id, dr:Math.max(x, 0), cr:Math.max(-x, 0)}));
   if(proceeds > 0.005) entries.push({ledgerId: depositToLedgerId, dr:proceeds, cr:0});
   let plLedger = null, plCreated = false;
   if(Math.abs(profitLoss) >= 0.005){ // also a few paise: without its line the two sides would differ
@@ -20275,6 +20365,9 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
   });
   const K = rbKeep('fixedAssets');
   asset.disposedAt = date;
+  asset.disposalDate = date;
+  asset.disposalOwn = true; // taken out at its own value
+  if(own.guess) asset.openingDep = own.opening;
   asset.disposalBookValue = wdv;
   asset.disposalProceeds = proceeds;
   asset.disposalProfitLoss = profitLoss;
@@ -36366,6 +36459,7 @@ function renderPaint(){
     ${modal==='commandPalette' ? commandPaletteModal() : ''}
     ${modal==='cameraScan' ? cameraScanModal() : ''}
     ${modal==='disposeAsset' ? disposeAssetModal() : ''}
+    ${modal==='assetHistory' ? rbFaHistory() : ''}
     ${qaWidget()}
     ${diWidget()}
     ${typeof rbvWidget === 'function' ? rbvWidget() : ''}
@@ -36500,6 +36594,7 @@ function renderPaint(){
     document.getElementById('cameraScanCloseBtn')?.addEventListener('click', closeCameraScanner);
     startCameraScanStream();
   }
+  if(modal==='assetHistory') document.getElementById('faHistClose')?.addEventListener('click', ()=>{ modal = null; render(); });
   if(modal==='disposeAsset'){
     const close = ()=>{ disposeAssetDraft = null; modal = null; render(); };
     document.getElementById('disposeAssetCloseBtn')?.addEventListener('click', close);
@@ -36510,7 +36605,9 @@ function renderPaint(){
     document.getElementById('confirmDisposeAssetBtn')?.addEventListener('click', async ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const d = disposeAssetDraft;
+      const n = state.vouchers.length;
       await postAssetDisposal(d.assetId, d.disposalDate, d.saleProceeds, d.depositToLedgerId);
+      if(state.vouchers.length===n && !(state.fixedAssets.find(a=>a.id===d.assetId)||{}).disposedAt) return; // nothing was posted: the window stays, with the reason in the message
       disposeAssetDraft = null;
       modal = null;
       render();
@@ -48895,7 +48992,7 @@ function monthEndCloseChecklistItems(targetMonth){
   const currentFY = fyLabelForDate(today);
   const items = [];
 
-  const dueAssets = state.fixedAssets.filter(a=>a.active!==false && !(a.postedFYs||[]).includes(currentFY) && assetDepreciationForFY(a,currentFY)>0);
+  const dueAssets = state.fixedAssets.filter(a=>a.active!==false && !rbFaPosted(a, currentFY) && assetDepreciationForFY(a,currentFY)>0);
   items.push({
     id:'depreciation', icon:'📉', title:'Post depreciation for the current year',
     status: dueAssets.length ? 'pending' : 'done',
@@ -52558,7 +52655,7 @@ async function archiveFY(fy){
   // mutated or removed -- archiving oldest-closed-year-first means these are exactly the figures
   // as they stood at the START of this FY (any older FY is either already archived, with its own
   // effect already folded in here, or never existed).
-  const K = rbKeep('ledgers', 'items', 'stockAdjustments', 'co:archivedFYs');
+  const K = rbKeep('ledgers', 'items', 'stockAdjustments', 'fixedAssets', 'co:archivedFYs');
   const ledgerOpeningSnapshot = {};
   state.ledgers.forEach(l=> ledgerOpeningSnapshot[l.id] = l.opening||0);
   const itemOpeningSnapshot = {};
@@ -52574,6 +52671,13 @@ async function archiveFY(fy){
     }
   }
   state.ledgers.forEach(l=>{ if(ledgerDelta[l.id]) l.opening = (l.opening||0) + ledgerDelta[l.id]; });
+
+  // Fixed assets: the depreciation in the vouchers that leave stays with each asset.
+  const faLed = new Set(state.ledgers.filter(l=>bucketOf(l)==='fa').map(l=>l.id));
+  for(const v of toArchive){
+    const a = v.fromFixedAsset && !v.isAssetDisposal ? (state.fixedAssets||[]).find(x=>x.id===v.fromFixedAsset) : null;
+    if(a) for(const e of (v.entries||[])) if(faLed.has(e.ledgerId)){ const x = rbAmt(e.cr) - rbAmt(e.dr); a.archivedDep = { ...a.archivedDep, [e.ledgerId]: r2(((a.archivedDep||{})[e.ledgerId]||0) + x) }; a.archivedFY = { ...a.archivedFY, [fy]: r2(((a.archivedFY||{})[fy]||0) + x) }; }
+  }
 
   // Items: valuation isn't a simple sum (FIFO/weighted-average both depend on sequence), so instead
   // of computing a delta, ask stockValuation() for this item's closing qty/value AS OF this FY's end
@@ -64942,7 +65046,7 @@ function assetDraftForm(){
   const d = fixedAssetDraft;
   const faLedgers = state.ledgers.filter(l=>bucketOf(l)==='fa');
   return `
-    <div class="section-title" style="margin-top:16px;">New Fixed Asset</div>
+    <div class="section-title" style="margin-top:16px;">${d.id ? 'Change Fixed Asset' : 'New Fixed Asset'}</div>
     <div class="row">
       <div class="field"><label>Asset Name</label><input type="text" id="faName" value="${escapeAttr(d.name)}" placeholder="e.g. Delivery Van"></div>
       <div class="field"><label>Linked Ledger (Fixed Assets group)</label>
@@ -64956,7 +65060,9 @@ function assetDraftForm(){
     <div class="row">
       <div class="field"><label>Cost (₹)</label><input type="number" id="faCost" step="0.01" value="${escapeAttr(String(d.cost))}"></div>
       <div class="field"><label>Salvage Value (₹)</label><input type="number" id="faSalvage" step="0.01" value="${escapeAttr(String(d.salvageValue))}" placeholder="0"></div>
+      <div class="field"><label for="faOpenDep">Depreciation before these books (₹)</label><input type="number" id="faOpenDep" step="0.01" min="0" value="${escapeAttr(String(d.openingDep||''))}" placeholder="0" aria-describedby="faOpenDepHint"></div>
     </div>
+    <p class="muted" id="faOpenDepHint" style="font-size:12px;margin-top:-6px;">Only for an asset you already had: what was written off before the vouchers in this company begin. Leave it empty for a new asset.</p>
     <div class="row">
       <div class="field"><label>Purchase Date</label><input type="date" id="faPurchaseDate" value="${d.purchaseDate}"></div>
       <div class="field"><label>Useful Life (years)</label><input type="number" id="faLife" min="1" step="1" value="${escapeAttr(String(d.usefulLifeYears))}"></div>
@@ -64979,7 +65085,9 @@ function disposeAssetModal(){
   const asset = state.fixedAssets.find(a=>a.id===d.assetId);
   if(!asset) return '';
   const ledger = ledgerOf(asset.ledgerId);
-  const wdv = ledger ? r2(ledgerBalance(ledger.id)) : 0;
+  const own = rbFaBooks().rows.get(asset.id), stop = !own || !own.sure;
+  const wdv = own ? own.value : 0;
+  const fyNow = fyLabelForDate(d.disposalDate || new Date().toISOString().slice(0,10)), dueNow = own && !stop && !rbFaPosted(asset, fyNow) ? Math.min(assetDepreciationForFY(asset, fyNow), Math.max(0, wdv - (Number(asset.salvageValue)||0))) : 0;
   const proceeds = r2(Number(d.saleProceeds)||0);
   const profitLoss = r2(proceeds - wdv);
   const depositOptions = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l)));
@@ -64988,6 +65096,7 @@ function disposeAssetModal(){
       <div class="modal-card" style="width:480px;">
         <div class="panel-head"><h2>Dispose Asset — ${escapeHtml(asset.name)}</h2><button class="btn secondary small" id="disposeAssetCloseBtn" type="button" aria-label="Close">✕</button></div>
         <div class="panel-body">
+          ${stop ? `<p class="field-msg warn" role="alert">This asset can't be sold here yet. ${escapeHtml(own ? own.why : '')}</p>` : ''}
           <div class="bento-grid" style="margin-bottom:10px;">
             <div class="stat"><div class="label">Book Value Today</div><div class="val">₹${fmt(wdv)}</div></div>
             <div class="stat"><div class="label">Profit/(Loss) on Sale</div><div class="val ${profitLoss>=0?'pos':'neg'}">${profitLoss>=0?'':'−'}₹${fmt(Math.abs(profitLoss))}</div></div>
@@ -65004,8 +65113,10 @@ function disposeAssetModal(){
             </select>
           </div>
           <p class="muted" style="font-size:12px;">Posts a Journal: removes the asset's book value of ₹${fmt(wdv)}, ${proceeds>0?`records ₹${fmt(proceeds)} received`:'records no proceeds (scrap/write-off)'}, and books the ${profitLoss>=0?'profit':'loss'} of ₹${fmt(Math.abs(profitLoss))} to a standing "Profit/Loss on Sale of Assets" ledger. The asset moves to Disposed Assets below — past depreciation vouchers are untouched.</p>
+          ${own ? `<p class="muted" style="font-size:12px;">Cost ₹${fmt(own.cost)} − depreciation ₹${fmt(own.cost - own.value)} = book value ₹${fmt(wdv)}. Other assets in the same ledger keep their value.</p>` : ''}
+          ${dueNow > 0 ? `<p class="field-msg warn">Depreciation of ₹${fmt(dueNow)} for FY ${escapeHtml(fyNow)} is not posted yet. Post it first if this asset was used this year.</p>` : ''}
           <div style="display:flex;gap:8px;margin-top:6px;">
-            <button class="btn" id="confirmDisposeAssetBtn" type="button" ${isReadOnlyMode()?'disabled':''}>Post Disposal</button>
+            <button class="btn" id="confirmDisposeAssetBtn" type="button" ${isReadOnlyMode()||stop?'disabled':''}>Post Disposal</button>
             <button class="btn secondary" id="cancelDisposeAssetBtn" type="button">Cancel</button>
           </div>
         </div>
@@ -65013,22 +65124,52 @@ function disposeAssetModal(){
     </div>
   `;
 }
+// h143: one line per asset for Excel, with the values of the register
+function rbFaSheet(fy, asOf){
+  const F = rbFaBooks(); return (state.fixedAssets||[]).map(a=>{
+    const l = ledgerOf(a.ledgerId), sold = !!a.disposedAt && a.disposedAt <= asOf, val = sold ? 0 : rbFaAt(a, asOf, F);
+    return [a.name, l ? l.name : '', a.purchaseDate, a.method, +a.cost||0, r2((+a.cost||0) - (sold ? +a.disposalBookValue||0 : val)), val, sold ? 0 : assetDepreciationForFY(a, fy), rbFaPosted(a, fy, F.posts) ? 'Yes' : 'No', sold ? a.disposedAt : '', sold ? +a.disposalProceeds||0 : '', sold ? +a.disposalProfitLoss||0 : ''];
+  });
+}
+async function rbFaExport(){
+  const today = new Date().toISOString().slice(0,10), fy = fyLabelForDate(today), F = rbFaBooks();
+  try{
+    await aiYeLoadXlsx(); const wb = XLSX.utils.book_new();
+    const rows = rbFaSheet(fy, today), tot = i => r2(rows.reduce((t, r)=>t + (+r[i]||0), 0));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[currentCompany.name], ['Fixed Asset Register', today], [], ['Asset','Ledger','Purchase date','Method','Cost','Depreciation so far','Book value','Depreciation this year','Posted?','Sold on','Sold for','Profit or loss'], ...rows, ['Total','','','',tot(4),tot(5),tot(6),tot(7)], [], ['Balance of the asset ledgers','','','','','',F.ledger], ['Difference','','','','','',r2(F.ledger - tot(6))]]), 'Fixed Assets');
+    XLSX.writeFile(wb, `${String(currentCompany.name).replace(/[^\w -]+/g,'').trim() || 'Company'} - Fixed Assets - ${today}.xlsx`);
+  }catch(e){ console.warn(e); toast('Could not make the Excel file. Please check your connection and try again.', {type:'error'}); }
+}
+let rbFaHist = null;
+function rbFaHistory(){
+  const a = state.fixedAssets.find(x=>x.id===rbFaHist); if(!a) return '';
+  const F = rbFaBooks(), x = F.rows.get(a.id), P = F.posts.get(a.id), L = [[a.purchaseDate, 'Bought', +a.cost||0]];
+  const open = x ? x.opening : +a.openingDep||0; if(open) L.push(['', 'Depreciation before these books', -open]);
+  Object.entries(a.archivedFY||{}).sort().forEach(([fy, v])=>L.push([fyBoundsForLabel(fy).end, `Depreciation FY ${fy} (archived year)`, -v]));
+  (P ? P.list.slice().sort((p, q)=>p.date < q.date ? -1 : 1) : []).forEach(v=>L.push([v.date, `Depreciation FY ${rbFaFy(v)}`, -r2((v.entries||[]).reduce((t, e)=>t + (bucketOf(ledgerOf(e.ledgerId))==='fa' ? rbAmt(e.cr) - rbAmt(e.dr) : 0), 0))]));
+  if(a.disposedAt) L.push([a.disposedAt, `Sold for ₹${fmt(a.disposalProceeds||0)}`, -(+a.disposalBookValue||0)]);
+  let bal = 0; const body = L.map(([d, t, v])=>{ bal = r2(bal + v); return `<tr><td>${d ? escapeHtml(rbDate(d)) : '—'}</td><td>${escapeHtml(t)}</td><td class="num">${v < 0 ? '−' : ''}₹${fmt(Math.abs(v))}</td><td class="num">₹${fmt(bal)}</td></tr>`; }).join('');
+  return `<div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true" aria-label="Asset history"><div class="modal-card" style="width:560px;"><div class="panel-head"><h2>${escapeHtml(a.name)}</h2><button class="btn secondary small" id="faHistClose" type="button" aria-label="Close">✕</button></div>
+    <div class="panel-body"><table><tr><th>Date</th><th>What happened</th><th class="num">Amount</th><th class="num">Book Value</th></tr>${body}</table></div></div></div>`;
+}
 function viewAssets(){
   const currentFY = fyLabelForDate(new Date().toISOString().slice(0,10));
   const activeAssets = state.fixedAssets.filter(a=>!a.disposedAt);
   const disposedAssets = state.fixedAssets.filter(a=>a.disposedAt);
   const totalCost = activeAssets.reduce((s,a)=>s+(Number(a.cost)||0),0);
-  const totalBookValue = activeAssets.reduce((s,a)=>{ const l=ledgerOf(a.ledgerId); return s+(l?ledgerBalance(l.id):0); },0);
-  const dueThisFY = activeAssets.filter(a=>!(a.postedFYs||[]).includes(currentFY) && assetDepreciationForFY(a,currentFY)>0).length;
-  // Display-only row model + filters (Module 15, round 3). Figures come from the same functions as before.
+  const FA = rbFaBooks();
+  const dueOf = a=>{ const x = FA.rows.get(a.id); return rbFaPosted(a, currentFY, FA.posts) ? 0 : r2(Math.min(assetDepreciationForFY(a, currentFY), Math.max(0, x.value - Math.max(Number(a.salvageValue)||0, 0)))); };
+  const totalBookValue = activeAssets.reduce((s,a)=>s+(FA.rows.get(a.id).ledger ? FA.rows.get(a.id).value : 0),0);
+  const dueThisFY = activeAssets.filter(a=>dueOf(a)>0).length;
+  // Display-only row model + filters (Module 15, round 3). Values per asset come from rbFaBooks().
   const assetRows = activeAssets.map(a=>{
     const ledger = ledgerOf(a.ledgerId);
-    const bookValue = ledger ? ledgerBalance(ledger.id) : null;
-    const posted = (a.postedFYs||[]).includes(currentFY);
-    const dueDep = assetDepreciationForFY(a, currentFY);
+    const own = FA.rows.get(a.id), bookValue = ledger ? own.value : null;
+    const posted = rbFaPosted(a, currentFY, FA.posts);
+    const dueDep = dueOf(a);
     const cost = Number(a.cost)||0;
     const depPct = (cost>0 && bookValue!=null) ? Math.max(0, Math.min(100, (1 - bookValue/cost)*100)) : null;
-    return { a, ledger, bookValue, posted, dueDep, cost, depPct, due: !posted && dueDep>0, mostly: depPct!=null && depPct>=90, noledger: !ledger };
+    return { a, ledger, own, bookValue, posted, dueDep, cost, depPct, due: !posted && dueDep>0, mostly: depPct!=null && depPct>=90, noledger: !ledger };
   });
   const aCounts = { all: assetRows.length, due: assetRows.filter(r=>r.due).length, mostly: assetRows.filter(r=>r.mostly).length, noledger: assetRows.filter(r=>r.noledger).length };
   if((assetFilter==='mostly' && !aCounts.mostly) || (assetFilter==='noledger' && !aCounts.noledger)) assetFilter = 'all';
@@ -65039,7 +65180,7 @@ function viewAssets(){
     return `${r.a.name} ${r.ledger?r.ledger.name:''} ${r.a.method}`.toLowerCase().includes(aq);
   });
   const aFiltersOn = assetFilter!=='all' || !!aq;
-  const aSum = assetFiltered.reduce((t,r)=>({cost:t.cost+r.cost, book:t.book+(r.bookValue||0), dep:t.dep+(r.due?r.dueDep:0)}),{cost:0,book:0,dep:0});
+  const aSum = assetFiltered.reduce((t,r)=>({cost:t.cost+r.cost, book:t.book+(r.bookValue||0), gone:t.gone+r.own.cost-r.own.value, dep:t.dep+(r.due?r.dueDep:0)}),{cost:0,book:0,gone:0,dep:0});
   const aChip = (k,lab)=>`<button type="button" class="filter-chip ${assetFilter===k?'active':''}" data-asset-filter="${k}">${lab} <span class="chip-count">${aCounts[k]}</span></button>`;
   return `
     ${masthead('Fixed Asset Register',`Track assets and post depreciation for FY ${currentFY}`,'assets')}
@@ -65049,20 +65190,21 @@ function viewAssets(){
       <div class="stat"><div class="label">Total Book Value</div><div class="val">₹${fmt(totalBookValue)}</div></div>
       <div class="stat stat-link" data-asset-filter="due" role="button" tabindex="0" title="Show only assets with depreciation due"><div class="label">Depreciation Due (FY ${currentFY})</div><div class="val ${dueThisFY?'neg':''}">${dueThisFY}</div></div>
     </div>
+    ${rbFaCheck(FA)}
     <div class="panel">
       ${assetRows.length ? `<div class="recon-filters">
         <div class="module-toolbar">
           <div class="filter-chips">${aChip('all','All')}${aChip('due','Depreciation due')}${aCounts.mostly?aChip('mostly','≥ 90% depreciated'):''}${aCounts.noledger?aChip('noledger','Ledger missing'):''}</div>
           ${assetRows.length>6 ? moduleSearchBox('assetSearchInput','Search asset, ledger or method…',assetQuery) : ''}
           ${aFiltersOn ? `<button class="btn small secondary" data-asset-clear type="button">Clear filters</button>` : ''}
-          ${fixedAssetDraft ? '' : `<button class="btn small" id="newAssetBtn" type="button" style="margin-left:auto;">+ Add Fixed Asset</button>`}
+          ${fixedAssetDraft ? '' : `<button class="btn small secondary" id="assetExportBtn" type="button" style="margin-left:auto;">Export</button><button class="btn small" id="newAssetBtn" type="button">+ Add Fixed Asset</button>`}
         </div>
         <div class="results-line" aria-live="polite">Showing ${assetFiltered.length} of ${assetRows.length} asset${assetRows.length===1?'':'s'}${aFiltersOn?' (filtered)':''}</div>
       </div>` : ''}
       <div class="panel-body" style="padding:0;">
         ${assetFiltered.length ? `<table class="rb-card-table">
-          <tr><th>Asset</th><th>Ledger</th><th class="num">Cost</th><th>Method</th><th>Life</th><th class="num">Book Value</th><th class="num">FY ${currentFY} Dep.</th><th></th></tr>
-          ${assetFiltered.map(({a,ledger,bookValue,posted,dueDep,cost,depPct})=>{
+          <tr><th>Asset</th><th>Ledger</th><th class="num">Cost</th><th>Method</th><th>Life</th><th class="num">Depreciation so far</th><th class="num">Book Value</th><th class="num">FY ${currentFY} Dep.</th><th></th></tr>
+          ${assetFiltered.map(({a,ledger,own,bookValue,posted,dueDep,cost,depPct})=>{
             const depBar = depPct!=null ? `<span class="mini-bar" title="${depPct.toFixed(0)}% depreciated"><span class="mini-bar-fill ${depPct>=90?'warn':''}" style="width:${depPct.toFixed(0)}%;"></span></span><span class="mini-bar-label">${depPct.toFixed(0)}% depreciated</span>` : '';
             return `<tr>
               <td class="ccard-title" data-label="Asset">${escapeHtml(a.name)}${depBar}</td>
@@ -65070,25 +65212,28 @@ function viewAssets(){
               <td class="num" data-label="Cost">₹${fmt(Number(a.cost)||0)}</td>
               <td class="muted" data-label="Method">${a.method}</td>
               <td class="muted" data-label="Life">${a.usefulLifeYears} yr</td>
+              <td class="num" data-label="Depreciation so far">₹${fmt(own.cost - own.value)}</td>
               <td class="num" data-label="Book Value">${bookValue==null?'—':'₹'+fmt(bookValue)}</td>
               <td class="num" data-label="FY ${currentFY} Dep.">${posted ? `<span class="muted">✓ Posted</span>` : (dueDep>0 ? '₹'+fmt(dueDep) : '—')}</td>
               <td class="ccard-actions" data-label="Actions">
                 ${!posted && dueDep>0 && ledger ? `<button class="btn small secondary" data-post-depreciation="${a.id}" type="button">Post Dep.</button>` : ''}
                 <details class="row-more"><summary class="btn secondary small">More ▾</summary><div class="row-more-menu">
                   ${ledger ? `<button class="btn small secondary" data-dispose-asset="${a.id}" type="button">Dispose</button>` : ''}
+                  <button class="btn small secondary" data-edit-asset="${a.id}" type="button">Change</button>
+                  <button class="btn small secondary" data-asset-history="${a.id}" type="button">History</button>
                   <button class="btn small secondary" data-delete-asset="${a.id}" type="button">🗑 Delete</button>
                 </div></details>
               </td>
             </tr>`;
           }).join('')}
-          <tr class="totals-row"><td class="ccard-title" data-label="Total" colspan="2">Total · ${assetFiltered.length} asset${assetFiltered.length===1?'':'s'}${aFiltersOn?' (filtered)':''}</td><td class="num" data-label="Cost">₹${fmt(aSum.cost)}</td><td></td><td></td><td class="num" data-label="Book Value">₹${fmt(aSum.book)}</td><td class="num" data-label="FY ${currentFY} Dep. due">${aSum.dep>0?'₹'+fmt(aSum.dep):'—'}</td><td></td></tr>
+          <tr class="totals-row"><td class="ccard-title" data-label="Total" colspan="2">Total · ${assetFiltered.length} asset${assetFiltered.length===1?'':'s'}${aFiltersOn?' (filtered)':''}</td><td class="num" data-label="Cost">₹${fmt(aSum.cost)}</td><td></td><td></td><td class="num" data-label="Depreciation so far">₹${fmt(aSum.gone)}</td><td class="num" data-label="Book Value">₹${fmt(aSum.book)}</td><td class="num" data-label="FY ${currentFY} Dep. due">${aSum.dep>0?'₹'+fmt(aSum.dep):'—'}</td><td></td></tr>
         </table>` : (assetRows.length ? `<div class="empty">No assets match these filters. <button class="btn small secondary" data-asset-clear type="button">Clear filters</button></div>` : emptyStateAct({icon:'🏢', title:'No fixed assets registered yet', text:'Add one to start tracking depreciation and book value.', ctaLabel:'+ Add Fixed Asset', act:'click:newAssetBtn'}))}
       </div>
     </div>
     <div class="panel"><div class="panel-body">
       ${fixedAssetDraft ? assetDraftForm() : (assetRows.length ? `<span class="muted" style="font-size:12px;">Add a new asset with “+ Add Fixed Asset” above.</span>` : `<button class="btn secondary small" id="newAssetBtn" type="button">+ Add Fixed Asset</button>`)}
     </div></div>
-    <p class="muted" style="font-size:12px;">Book Value is read live off the linked ledger's balance. "Post Dep." posts a Journal voucher (Dr Depreciation / Cr the asset's ledger) for the current financial year and can only be posted once per asset per year. "Dispose" retires an asset at its current book value and posts the resulting profit/loss on sale.</p>
+    <p class="muted" style="font-size:12px;">Book Value is the asset's own cost less its own depreciation, also when several assets share a ledger. "Post Dep." posts a Journal voucher (Dr Depreciation / Cr the asset's ledger) for the current financial year and can only be posted once per asset per year. "Dispose" retires an asset at its current book value and posts the resulting profit/loss on sale.</p>
     ${disposedAssets.length ? `
     <div class="section-title" style="margin-top:16px;">Disposed Assets</div>
     <div class="panel"><div class="panel-body" style="padding:0;">
@@ -67043,6 +67188,21 @@ function attachHandlers(){
     document.getElementById('faLedger')?.addEventListener('change', e=> fixedAssetDraft.ledgerId = e.target.value);
     document.getElementById('faCost')?.addEventListener('input', e=> fixedAssetDraft.cost = e.target.value);
     document.getElementById('faSalvage')?.addEventListener('input', e=> fixedAssetDraft.salvageValue = e.target.value);
+    document.getElementById('faOpenDep')?.addEventListener('input', e=> fixedAssetDraft.openingDep = e.target.value);
+    document.getElementById('assetExportBtn')?.addEventListener('click', rbFaExport);
+    document.querySelectorAll('[data-asset-history]').forEach(el=>el.addEventListener('click', ()=>{ rbFaHist = el.dataset.assetHistory; modal = 'assetHistory'; render(); }));
+    document.querySelectorAll('[data-asset-back]').forEach(el=>el.addEventListener('click', async ()=>{
+      if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+      const a = state.fixedAssets.find(x=>x.id===el.dataset.assetBack); if(!a) return;
+      ['disposedAt','disposalDate','disposalOwn','disposalBookValue','disposalProceeds','disposalProfitLoss'].forEach(k=>{ delete a[k]; }); a.active = true;
+      if(await saveFixedAssets()) toast(`${a.name} is back in the register`, {type:'success'}); render();
+    }));
+    document.querySelectorAll('[data-edit-asset]').forEach(el=>el.addEventListener('click', ()=>{
+      if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+      const a = state.fixedAssets.find(x=>x.id===el.dataset.editAsset), x = rbFaBooks().rows.get(a.id); if(!a) return;
+      fixedAssetDraft = { id:a.id, name:a.name, ledgerId:a.ledgerId, cost:a.cost, purchaseDate:a.purchaseDate, usefulLifeYears:a.usefulLifeYears, method:a.method, salvageValue:a.salvageValue||0, openingDep:x && x.opening || '' };
+      render(); const f=document.getElementById('faName'); if(f){ try{ f.scrollIntoView({block:'center'}); f.focus(); }catch(e){} }
+    }));
     document.getElementById('faPurchaseDate')?.addEventListener('change', e=> fixedAssetDraft.purchaseDate = e.target.value);
     document.getElementById('faLife')?.addEventListener('input', e=> fixedAssetDraft.usefulLifeYears = e.target.value);
     document.getElementById('faMethod')?.addEventListener('change', e=> fixedAssetDraft.method = e.target.value);
@@ -67053,8 +67213,16 @@ function attachHandlers(){
       if(!(Number(d.cost)>0)){ toast('Enter a cost greater than zero'); return; }
       if(!d.purchaseDate){ toast('Select a purchase date'); return; }
       if(!(Number(d.usefulLifeYears)>0)){ toast('Enter a useful life of at least 1 year'); return; }
+      const openDep = r2(Number(d.openingDep)||0);
+      if(openDep < 0 || openDep > Number(d.cost)){ toast('Depreciation before these books must be between zero and the cost'); return; }
+      if(d.id){
+        const a = state.fixedAssets.find(x=>x.id===d.id);
+        if(a) Object.assign(a, { name:d.name.trim(), ledgerId:d.ledgerId, cost:Number(d.cost), purchaseDate:d.purchaseDate, usefulLifeYears:Number(d.usefulLifeYears), method:d.method, salvageValue:Number(d.salvageValue)||0, openingDep:openDep });
+        if(a) logAudit('editAsset', `Fixed asset changed — ${a.name}`, null, null);
+        await saveFixedAssets(); fixedAssetDraft = null; toast('Fixed asset changed'); render(); return;
+      }
       state.fixedAssets.push({
-        id: uid('fa'), name: d.name.trim(), ledgerId: d.ledgerId, cost: Number(d.cost),
+        id: uid('fa'), openingDep: openDep, name: d.name.trim(), ledgerId: d.ledgerId, cost: Number(d.cost),
         purchaseDate: d.purchaseDate, usefulLifeYears: Number(d.usefulLifeYears), method: d.method,
         salvageValue: Number(d.salvageValue)||0, postedFYs: [], active: true, createdAt: new Date().toISOString(),
       });
@@ -73996,7 +74164,7 @@ function aiCloseView(){
   if(!opts.includes(mk)) opts.push(mk);
   const acc = aiAccrualSuggestions(mk), rev = aiAccrualReversals(mk);
   let items = []; try{ items = monthEndCloseChecklistItems(mk); }catch(e){}
-  const dep = (state.fixedAssets||[]).filter(a => a.active!==false && !(a.postedFYs||[]).includes(fyLabelForDate(aiMonthEnd(mk)))).map(a => ({ a, amt: assetDepreciationForFY(a, fyLabelForDate(aiMonthEnd(mk))) })).filter(x => x.amt>0);
+  const dep = (state.fixedAssets||[]).filter(a => a.active!==false && !rbFaPosted(a, fyLabelForDate(aiMonthEnd(mk)))).map(a => ({ a, amt: assetDepreciationForFY(a, fyLabelForDate(aiMonthEnd(mk))) })).filter(x => x.amt>0);
   const ro = isReadOnlyMode();
   return `<div class="panel"><div class="panel-head"><h2>🗓 Month-end copilot</h2><label class="ai-inline">Closing<select id="aiCloseMonth">${opts.map(k => `<option value="${k}" ${k===mk?'selected':''}>${aiMonthLabel(k, true)}</option>`).join('')}</select></label></div><div class="panel-body">
     <h3 class="ai-h3">Accruals the AI suggests</h3>
@@ -75142,7 +75310,7 @@ function aiYeChecklist(fy){
   const { end, asOf, open } = aiYeEnd(fy), endMk = aiMonthKey(end), items = [];
   const add = (key, title, status, detail, act) => items.push({ key, title, status, detail, act });
   // 1 depreciation
-  const dep = (state.fixedAssets||[]).filter(a => a.active!==false).map(a => ({ a, amt:assetDepreciationForFY(a, fy) })).filter(x => x.amt > 0 && !(x.a.postedFYs||[]).includes(fy));
+  const dep = (state.fixedAssets||[]).filter(a => a.active!==false).map(a => ({ a, amt:assetDepreciationForFY(a, fy) })).filter(x => x.amt > 0 && !rbFaPosted(x.a, fy));
   add('dep', 'Depreciation posted', dep.length ? 'todo' : 'ok', dep.length ? `${dep.length} asset${dep.length>1?'s':''} still to depreciate — ${aiMoney(dep.reduce((s,x) => s + x.amt, 0))}` : 'All fixed assets are depreciated for the year', dep.length ? { label:'Post depreciation', id:'dep' } : null);
   // 2 March accruals
   let acc = []; try{ acc = aiAccrualSuggestions(endMk) || []; }catch(e){}
@@ -75200,10 +75368,11 @@ function aiYeNotes(fy){
   const methods = [...new Set((state.fixedAssets||[]).map(a => a.method==='WDV' ? 'Written Down Value' : 'Straight Line'))];
   const costing = [...new Set((state.items||[]).map(i => i.costingMethod==='fifo' ? 'First-In-First-Out' : 'weighted average cost'))];
   // PPE
-  const ppe = (state.fixedAssets||[]).filter(a => a.purchaseDate <= end).map(a => {
-    let acc = 0, f = fyLabelForDate(a.purchaseDate), g = 0; while(f < fy && g++ < 60){ acc += assetDepreciationForFY(a, f); f = nextFYLabel(f); }
-    const add = a.purchaseDate >= b.start ? +a.cost : 0, open = add ? 0 : r2(+a.cost - acc), dep = assetDepreciationForFY(a, fy);
-    return [escapeHtml(a.name), M(open), M(add), M(dep), M(open + add - dep)];
+  // own values as posted, so the total is what the ledgers hold (rbFaBooks)
+  const faB = rbFaBooks(), faDay = usAddDays(b.start, -1);
+  const ppe = (state.fixedAssets||[]).filter(a => a.purchaseDate <= end && !(a.disposedAt && a.disposedAt < b.start)).map(a => {
+    const add = a.purchaseDate >= b.start ? +a.cost : 0, open = add ? 0 : rbFaAt(a, faDay, faB), sold = a.disposedAt && a.disposedAt <= asOf ? +a.disposalBookValue || 0 : 0, close = rbFaAt(a, asOf, faB);
+    return [escapeHtml(a.name), M(open), M(add), M(r2(open + add - sold - close)), M(sold), M(close)];
   });
   const sumCol = (rows, i) => M(rows.reduce((s, r) => s + (+String(r[i]).replace(/,/g,'') || 0), 0));
   // receivables / payables
@@ -75230,7 +75399,7 @@ function aiYeNotes(fy){
       <li><b>Trade receivables.</b> Provision for doubtful debts is made on an expected-credit-loss basis using the ageing of each customer.</li>
       <li><b>Taxes on income.</b> Current tax is provided on the taxable profit at the applicable rate.</li>
       <li><b>Provisions & contingencies.</b> A provision is made when there is a present obligation that can be reliably estimated; contingent liabilities are disclosed in the notes.</li></ul>
-    ${H('Property, plant & equipment')}${ppe.length ? T(['Asset','Opening WDV','Additions','Depreciation','Closing WDV'], ppe, ['Total', sumCol(ppe,1), sumCol(ppe,2), sumCol(ppe,3), sumCol(ppe,4)]) : '<p>No fixed assets recorded.</p>'}
+    ${H('Property, plant & equipment')}${ppe.length ? T(['Asset','Opening WDV','Additions','Depreciation','Disposals','Closing WDV'], ppe, ['Total', sumCol(ppe,1), sumCol(ppe,2), sumCol(ppe,3), sumCol(ppe,4), sumCol(ppe,5)]) : '<p>No fixed assets recorded.</p>'}
     ${H('Trade receivables — ageing from due date')}${T(['Particulars'].concat(rec.B.map(x => x[0])).concat(['Total']), recRows.map(r => r.concat([tot(rec.B.map((_, i) => rec.rows.other[i] + rec.rows.msme[i]))])))}
     ${H('Trade payables — ageing from due date')}${T(['Particulars'].concat(pay.B.map(x => x[0])).concat(['Total']), payRows.map((r, k) => r.concat([tot(k ? pay.rows.other : pay.rows.msme)])))}
     <p class="ai-small">Dues to micro and small enterprises (MSMED Act, Sec 22): principal outstanding ${aiMoney(msmeDue)}; interest due — nil unless agreed.</p>
@@ -75262,7 +75431,7 @@ function aiYeLoadXlsx(){
 function aiYeSchedules(fy){
   const { asOf } = aiYeEnd(fy), bal = rbxBalancesAsOf(asOf), b = fyBoundsForLabel(fy);
   const party = kind => { let l = []; try{ l = rbxAgeing(asOf, kind); }catch(e){} return [['Party','GSTIN','Balance','0-30 days','31-90 days','91-180 days','Over 180 days','MSME']].concat(l.map(p => { const bk = [0,0,0,0]; p.ages.forEach(a => { bk[a.days<=30?0:a.days<=90?1:a.days<=180?2:3] += a.amt; }); return [p.l.name, p.l.gstin||'', r2(p.total)].concat(bk.map(r2)).concat([p.msme ? 'Yes' : '']); })); };
-  const fa = [['Asset','Purchase date','Method','Cost','Depreciation this year','Posted?']].concat((state.fixedAssets||[]).map(a => [a.name, a.purchaseDate, a.method, +a.cost||0, assetDepreciationForFY(a, fy), (a.postedFYs||[]).includes(fy) ? 'Yes' : 'No']));
+  const fa = [['Asset','Ledger','Purchase date','Method','Cost','Depreciation so far','Book value','Depreciation this year','Posted?','Sold on','Sold for','Profit or loss']].concat(rbFaSheet(fy, asOf));
   const loans = [['Lender','Group','Balance']].concat(state.ledgers.filter(l => bucketOf(l)==='loan').map(l => [l.name, (groupOf(l.group)||{}).name||'', r2(-(bal.get(l.id)||0))]));
   const bank = [['Account','Book balance','Last reconciled','Statement balance','Difference']].concat(state.ledgers.filter(aiIsMoney).map(l => { const r = (state.reconciliations||[]).filter(x => x.ledgerId===l.id && x.date <= asOf).sort((x, y) => x.date < y.date ? 1 : -1)[0]; return [l.name, r2(bal.get(l.id)||0), r ? r.date : '', r ? r.statementBalance : '', r ? r.difference : '']; }));
   return { Debtors:party('rec'), Creditors:party('pay'), 'Fixed Assets':fa, Loans:loans, Bank:bank, fy, from:b.start, asOf };
@@ -86890,7 +87059,7 @@ function usMqInfo(fy){
 function usAssetDepYear(a, f){
   if(!a.purchaseDate || a.purchaseDate > f.end) return null;
   const c = usAssetTax(a), cost = +a.cost || 0, pf = usFyOf(a.purchaseDate), yr = Math.round((new Date(f.start) - new Date(pf.start)) / (365.25 * 86400000)); if(yr < 0) return null;
-  const dd = a.active===false ? (a.disposalDate || '') : ''; if(a.active===false && (!dd || dd < f.start)) return null;
+  const dd = a.active===false ? (a.disposalDate || a.disposedAt || '') : ''; if(a.active===false && (!dd || dd < f.start)) return null;
   const disposedNow = !!dd && dd <= f.end, same = disposedNow && yr===0;
   const s179 = same ? 0 : Math.min(c.s179, cost), bonusPct = (c.noBonus || same) ? 0 : +((usTax().dep[a.id] || {}).bonus ?? usBonusPct(a.purchaseDate)), bonus = r2((cost - s179) * bonusPct / 100), basis = r2(cost - s179 - bonus);
   let macrs = 0, conv = 'HY';
@@ -86908,7 +87077,7 @@ function usTaxDepForFy(f){
 function usAccTaxDep(a, through){ let acc = 0, fy = usFyOf(a.purchaseDate), n = 0; while(fy.start <= through && n++ < 60){ const r = usAssetDepYear(a, fy); acc += r ? r.total : 0; fy = usFyOf(usAddDays(fy.end, 1)); } return r2(Math.min(acc, +a.cost || 0)); }
 // Form 4797: every disposal in the year with §1245 / §1250 / §291 recapture and §1231 gain or loss
 function usDisposals(f){
-  return (state.fixedAssets || []).filter(a => a.active===false && a.disposalDate && a.disposalDate >= f.start && a.disposalDate <= f.end).map(a => {
+  return (state.fixedAssets || []).filter(a => a.active===false && (a.disposalDate || a.disposedAt)).map(a => a.disposalDate ? a : { ...a, disposalDate:a.disposedAt }).filter(a => a.disposalDate >= f.start && a.disposalDate <= f.end).map(a => {
     const c = usAssetTax(a), cost = +a.cost || 0, acc = usAccTaxDep(a, a.disposalDate), adj = r2(cost - acc), proceeds = r2(+a.disposalProceeds || 0), gain = r2(proceeds - adj), real = ['27.5','39'].includes(c.cls);
     const longHeld = (new Date(a.disposalDate) - new Date(a.purchaseDate)) > 365 * 86400000, corp = usEntity()==='ccorp';
     let ord = 0, s1231 = 0, unrec = 0;
