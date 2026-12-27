@@ -91,7 +91,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     const y5 = keNssf(200000, '2027-03'), y4 = keNssf(200000, '2027-01'), y4dec = keNssf(200000, '2026-12');
     k105().pay.from = '2026-06'; const early = keNssf(200000, '2026-12');
     AF_PAY.tab = 'returns'; render(); const back = !!document.querySelector('[data-afpay-tab="k105"]') && !!document.querySelector('[data-afpay-tab="returns"].active');
-    return { chip, has:/Payslip check — 2026-11/.test(html), bad:C.bad.map(r => r.x.e.name), low:C.low.map(r => r.x.e.name), mw:C.mw.amt, y5:y5.e, y4:y4.e, y4dec:y4dec.e, early:early.e, back, rupee:html.includes('₹') };
+    return { chip, has:/Payslip check — Nov 2026/.test(html), bad:C.bad.map(r => r.x.e.name), low:C.low.map(r => r.x.e.name), mw:C.mw.amt, y5:y5.e, y4:y4.e, y4dec:y4dec.e, early:early.e, back, rupee:html.includes('₹') };
   });
   ok(Q.chip && Q.has && !Q.rupee, 'Payroll → 2026–27 checks opens (no ₹)');
   ok(Q.bad.length === 1 && Q.bad[0] === 'Achieng Wafula', `payslip with old NSSF/levy figures is flagged; the correct one passes (${Q.bad.join()})`);

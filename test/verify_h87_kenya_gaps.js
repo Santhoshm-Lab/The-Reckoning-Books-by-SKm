@@ -127,7 +127,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     const fy = afFyList().find(f => fyBoundsForLabel(f).end < aiToday()), b = fyBoundsForLabel(fy), V = k87Validate(b.start, b.end), e = afCtEstimate(fy);
     view = 'aftax'; afUi.vt = 'rules'; render(); return { miss:V.miss, delta:e.delta, rules:/2026 changes built in/.test(document.getElementById('app').textContent), ver:currentCompany.demoVersion };
   });
-  ok(D.miss === 0 && Math.abs(D.delta) < 1 && D.rules && D.ver === 2, `Kenya demo (version 2): every expense has its eTIMS invoice, tax booked = tax computed; rules page lists the 2026 changes`);
+  ok(D.miss === 0 && Math.abs(D.delta) < 1 && D.rules && D.ver >= 2, `Kenya demo: every expense has its eTIMS invoice, tax booked = tax computed; rules page lists the 2026 changes`);
   const e2 = clean(errors); await browser.close();
   ok(!e1.length && !e2.length, 'no errors ' + [...e1, ...e2].slice(0, 3).join(' | '));
   console.log(`h87 Kenya gaps: ${pass} passed, ${fail} failed`);

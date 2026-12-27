@@ -16,7 +16,7 @@ async function refused(rbz) {
   // 2. trying again: refused once more, then allowed, then stored once
   await press(page); await page.waitForTimeout(900);
   await page.evaluate(() => { __fsDeny = null; }); await press(page); await page.waitForTimeout(rbz ? 2600 : 1700);
-  r = await see(page, () => quiet(async () => { const d = await db1(); await until(async () => (await db1()).voucherAuditLog.length); return { v: d.vouchers.map(v => sums(v).join()), log: (await db1()).voucherAuditLog.map(e => e.action), glad: glad().length, sync: sync(), form: !!vform }; }));
+  r = await see(page, () => quiet(async () => { const d = await db1(); await until(async () => (await db1()).voucherAuditLog.length); return { v: d.vouchers.map(v => sums(v).join()), log: (await db1()).voucherAuditLog.map(e => e.action), glad: glad().length, sync: sync(), form: !!vform && (vform.entries || []).some(e => +e.dr || +e.cr) }; })); // the next empty voucher may be open
   ok(() => J(r.v) === '["1000,1000","5000,5000"]' && J(r.log) === '["create"]' && r.glad >= 1 && !r.form && !/not saved/i.test(r.sync), tag + 'after two failures the third try stores one voucher, with one line in the edit history', r);
   // 3. the amount is corrected after a failure
   r = await see(page, async () => { await fresh(); fill('Sales', 5000); __fsDeny = (op, p) => op === 'write' && p === 'companies/co1'; hit(); await wait(700); __fsDeny = null; vform.entries[0].dr = 6000; vform.entries[1].cr = 6000; render(); const b = btn(); hit(); await until(async () => (await db1()).vouchers.length > 1); return { b, v: (await db1()).vouchers.map(v => sums(v).join()) }; });

@@ -22,14 +22,15 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   });
 
   // ---- 1. compliance score: only what fell due since the company started
-  const n = await page.evaluate(async () => { await __in('co_n'); const L = cosObligations(), S = cosScore(L); view = 'cos'; cosUi.tab = 'cc'; render(); return { L:L.map(o => [o.key, o.title, o.due, o.status]), from:cosTrackFrom(), earlier:cosEarlier, over:S.over.length, score:S.score, bulk:!!document.querySelector('[data-cos="bulkdone"]'), penN:S.pen['₹'] || 0, days:S.over.filter(o => /₹50 a day/.test(o.pen)).reduce((a, o) => a - o.days, 0) }; });
+  const n = await page.evaluate(async () => { await __in('co_n'); const L = cosObligations(), S = cosScore(L); view = 'cos'; cosUi.tab = 'cc'; render(); return { L:L.map(o => [o.key, o.title, o.due, o.status]), from:cosTrackFrom(), earlier:cosEarlier, over:S.over.length, score:S.score, bulk:!!document.querySelector('[data-cos="bulkdone"]'), penN:S.pen['₹'] || 0, days:S.over.filter(o => /₹50 a day/.test(o.pen)).reduce((a, o) => a - o.days, 0), gst:r2(gstccReturns().filter(o => o.status==='overdue').reduce((a, o) => a + (o.fee || 0) + (o.interest || 0), 0)), gst2:r2(S.over.filter(o => /₹50 a day/.test(o.pen)).reduce((a, o) => a + (o.fine || 0), 0)) }; });
   const has = k => n.L.some(o => o[0]===k), due = k => (n.L.find(o => o[0]===k) || [])[2];
   ok(n.from === '2026-10-01' && !n.L.some(o => o[2] && o[2] < '2026-10-01') && !n.L.some(o => /September 2026/.test(o[1]) && /GSTR/.test(o[1])) && n.earlier > 0, `new Indian company: nothing from before its first month (${n.earlier} left out)`);
   ok(new Set(n.L.map(o => o[1] + o[2])).size === n.L.length, 'the same filing is not listed twice');
   // ---- 2. India: TDS, PF, ESI and the bulk button
   ok(due('in|tds|2026-11') === '2026-12-07' && due('in|pf|2026-11') === '2026-12-15' && due('in|esi|2026-11') === '2026-12-15', 'India: TDS 7th, PF and ESI 15th');
   ok(due('in|qs|2026-12') === '2027-01-31' && due('in|qe|2026-12') === '2027-01-31' && /Form 140/.test(JSON.stringify(n.L)) && /Form 138/.test(JSON.stringify(n.L)), 'India: quarterly TDS returns, new form numbers');
-  ok(n.penN >= n.days * 50 && n.days > 4, `a daily late fee grows with the days late (₹${n.penN} for ${n.days} days)`);
+  // since h143 the amount is the one of the GST screen (₹20 a day for a nil return, with its limit), not 50 × days
+  ok(n.gst > 0 && n.gst2 === n.gst && n.penN >= n.gst && n.days > 4, `a daily late fee grows with the days late and is the one of the GST screen (₹${n.gst2} and ₹${n.gst}, ${n.days} days)`);
   const pen = await page.evaluate(() => [cosPenAmt('fines up to KES 200,000 plus KES 20,000 a day').day, cosPenAmt('Late fee ₹50 a day').day, cosPenAmt('Additional fee ₹100 a day (MCA)').day]);
   ok(pen.join() === 'false,true,true', 'a fixed fine is not multiplied by the days');
   const b = await page.evaluate(async () => { const before = cosScore().score; document.querySelector('[data-cos="bulkdone"]').click(); await new Promise(r => setTimeout(r, 250)); const after = cosScore(); document.querySelector('[data-cos="bulkundo"]').click(); await new Promise(r => setTimeout(r, 250)); return { before, after:after.score, over:after.over.length, back:cosScore().score }; });

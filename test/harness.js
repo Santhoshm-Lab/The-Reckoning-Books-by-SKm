@@ -29,6 +29,9 @@ async function open(file, opts = {}) {
   });
   await page.addInitScript(() => { try { navigator.serviceWorker && (navigator.serviceWorker.register = () => Promise.resolve({})); } catch (e) {} });
   if (!opts.coLang) await page.addInitScript(() => { try { if (localStorage.getItem('rb_co_lang') === null) localStorage.setItem('rb_co_lang', 'off'); } catch (e) {} });
+  // The app asks its questions in a box of its own (rbAsk). The answer comes from the same place as for the browser's boxes, page.on('dialog') or a
+  // replaced window.confirm, so tests need not know which kind it is. With opts.asks the box stays open for the test.
+  if (!opts.asks) await page.addInitScript(() => { if (window.top !== window) return; new MutationObserver(() => { const b = document.querySelector('.rb-ask'); if (!b || b.__seen || window.__asksReal) return; b.__seen = 1; const i = b.querySelector('.rb-ask-i'), v = i ? window.prompt(b.dataset.q, i.value) : window.confirm(b.dataset.q); if (i && v !== null) i.value = v; const k = b.querySelector((i ? v !== null : v) ? '[data-ask="ok"]' : '[data-ask="no"]'); if (k) k.click(); }).observe(document, { childList: true, subtree: true }); });
   if (opts.initScript) await page.addInitScript(opts.initScript, opts.initArg);
   await page.goto((opts.secure ? 'https' : 'http') + '://rb.test/index.html'+(opts.query||''), { waitUntil: 'domcontentloaded' });
   // Storage compression (RBZ) is tested on its own (opts.rbz); everywhere else lists are kept plain so tests can read the store directly.

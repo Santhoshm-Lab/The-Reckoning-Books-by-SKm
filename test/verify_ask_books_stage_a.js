@@ -202,7 +202,7 @@ const US = [
   ['What is input tax credit?', a => a.kind === 'kb' && /no input tax credit/.test(a.text), 'US: no input tax credit'],
   ['Who paid me last month?', a => a.intent === 'payers' && /\$/.test(a.value) && /Lone Star Home Builders/.test(a.text), 'US: who paid me'],
   ['Who did I pay last month?', a => a.intent === 'payers' && a.title === 'Who you paid', 'US: whom did I pay'],
-  ['When did Lone Star Home Builders last pay?', a => a.intent === 'partypaid' && /Nov 2026/.test(a.value), 'US: when did a customer last pay'],
+  ['When did Lone Star Home Builders last pay?', a => a.intent === 'partypaid' && /Nov \d+, 2026/.test(a.value), 'US: when did a customer last pay'],
   ['>show me the vouchers', a => a.intent === 'txns' && /Lone Star/.test(a.title), 'US: follow-up vouchers'],
   ['Unpaid invoices for Prairie Retail', a => a.intent === 'partyopen', 'US: unpaid invoices'],
   ['How much have we paid Amazon Web Services this year?', a => a.intent === 'partypaid' && /^You paid Amazon/.test(a.title), 'US: payments to a supplier'],

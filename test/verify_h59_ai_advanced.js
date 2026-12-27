@@ -45,7 +45,7 @@ async function books(o){
   await page.setInputFiles('#aiRcFile', OUT + '/stmt.csv'); await page.waitForTimeout(900);
   const rc = await page.evaluate(() => { const r = aiUi.rc.res; return r && { lines:aiUi.rc.lines.length, m:r.matched.map(x => x.b.voucherId + '|' + x.conf + '|' + x.why), g:r.groups.map(x => x.bs.map(b => b.voucherId).sort().join('+')), n:r.near.map(x => x.b.voucherId + '|' + x.diff), f:r.fresh.map(x => x.l.amount), tr:r.transit.some(b => b.voucherId==='r_tr'), bal:aiUi.rc.stmtBal }; });
   ok(rc && rc.lines === 5 && rc.bal === '531045.35', 'reads a CSV statement and picks the closing balance from the last line: ' + JSON.stringify(rc && { lines:rc.lines, bal:rc.bal }));
-  ok(rc && rc.m.some(x => x.startsWith('r_ref|100|Same reference')), 'exact amount + reference number → matched at 100%: ' + JSON.stringify(rc && rc.m));
+  ok(rc && rc.m.some(x => x.startsWith('r_ref|100|Reference 88812345 and amount match')), 'exact amount + reference number → matched at 100%: ' + JSON.stringify(rc && rc.m));
   ok(rc && rc.g.includes('r_c1+r_c2'), 'one deposit covering two cheques → grouped match');
   ok(rc && rc.n.includes('r_pay|10'), 'amount off by ₹10 → flagged as a bank charge');
   ok(rc && rc.f.includes(35.4) && rc.f.includes(1250), 'lines not in the books are listed to post');
@@ -57,10 +57,12 @@ async function books(o){
   const brs = await page.evaluate(() => { const b = aiReconBrs('l_bank', aiUi.rc.res, aiUi.rc.stmtBal); return { ...b, calc: r2(b.books - b.depNot + b.chqNot + b.bankIn - b.bankOut + b.nearAdj), rows:document.querySelectorAll('.ai-brs-t tr').length }; });
   ok(brs.expected === brs.calc && brs.nearAdj === -10 && brs.bankIn === 1250 && brs.bankOut === 35.4 && brs.rows >= 7, 'bank reconciliation statement adds up: ' + JSON.stringify(brs));
   await page.screenshot({ path: OUT + '/t_recon.png', fullPage:false });
+  // the deposit names nobody, so the two cheques are only a suggestion: the user ticks it
+  ok(await page.evaluate(() => { const g = aiUi.rc.res.groups.find(x => x.bs.length === 2); const w = g && !g.sel && /^Check first/.test(g.why); if(g) g.sel = true; return w; }), 'a grouped match without a name on the line is not ticked by itself');
   // make sure every new line has a ledger, then apply
   await page.evaluate(() => { aiUi.rc.res.fresh.forEach(f => { f.sel = true; if(!f.ledgerId){ f.ledgerId = f.l.side==='in' ? (state.ledgers.find(l => bucketOf(l)==='dinc') || {}).id : 'sk_iexp_tel'; } }); aiUi.rc.stmtBal = String(aiReconBrs('l_bank', aiUi.rc.res, '').expected); render(); });
   const before = await page.evaluate(() => ({ v:state.vouchers.length, rec:(state.reconciliations||[]).length }));
-  await page.evaluate(() => document.getElementById('aiRcApply').click()); await page.waitForTimeout(900);
+  await page.evaluate(() => document.getElementById('aiRcApply').click()); await page.waitForFunction(n => (state.reconciliations||[]).length > n, before.rec, { timeout: 15000 }).catch(() => {}); await page.waitForTimeout(300);
   const after = await page.evaluate(() => { const cl = id => state.bankClears.some(c => c.ledgerId==='l_bank' && c.voucherId===id); const ch = state.vouchers.find(v => /Bank charge on NEFT DR OM/.test(v.narration||'')); return { v:state.vouchers.length, rec:(state.reconciliations||[]).length, ref:cl('r_ref'), c1:cl('r_c1'), c2:cl('r_c2'), pay:cl('r_pay'), tr:cl('r_tr'), charge: ch ? ch.entries.find(e => e.dr).dr : 0, chargeCleared: ch ? cl(ch.id) : false, saved: (__fsStore.companies.c1.bankClears||[]).length }; });
   ok(after.ref && after.c1 && after.c2 && after.pay && !after.tr, 'apply ticks the matched entries in Reconcile (not the cheque still in transit)');
   ok(after.charge === 10 && after.chargeCleared && after.v === before.v + 3, 'posts the ₹10 bank charge and the 2 new lines: ' + JSON.stringify(after));
