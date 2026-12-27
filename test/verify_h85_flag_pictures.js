@@ -14,7 +14,7 @@ async function fontsOf(page, cdp, sel){
   const cdp = await page.context().newCDPSession(page); await cdp.send('DOM.enable'); await cdp.send('CSS.enable');
   await page.evaluate(() => document.fonts.ready); await page.waitForFunction(() => window.RB_FLAGS_READY === true, null, { timeout:10000 }).catch(() => {});
   // the landing page "Books for" switch
-  await page.evaluate(() => { const el = document.querySelector('.lx-switch'); if(el) el.scrollIntoView({ block:'center' }); }); await page.waitForTimeout(300);
+  await page.addStyleTag({ content:'*{content-visibility:visible!important}' }); await page.evaluate(() => { const el = document.querySelector('.lx-switch'); if(el) el.scrollIntoView({ block:'center' }); }); await page.waitForTimeout(500); // both rows of flags are drawn, also the one below the window
   const L = await fontsOf(page, cdp, '.lx-switch .lx-flag'), n = await page.evaluate(() => document.querySelectorAll('.lx-switch .lx-flag').length);
   ok(n >= 8 && L.length >= 8 && L.every(f => /Twemoji|RB Flags/i.test(f) && /\*/.test(f)), `landing "Books for": all ${n} flags drawn from the embedded flag font (${L.slice(0, 3).join(' | ')})`);
   const sw = await page.$('.lx-switch'); if(sw) await sw.screenshot({ path:OUT + '/t_books_for.png' });

@@ -48,6 +48,10 @@ function iconNames(code) {
   const recover = `<script>(function(){if(typeof renderGateway==='function')return;var k='rb_app_retry',n=0;try{n=Number(sessionStorage.getItem(k)||0);sessionStorage.setItem(k,String(Date.now()));}catch(e){n=Date.now();}if(Date.now()-n>30000){location.reload();return;}document.documentElement.classList.remove('rb-first');var m=document.getElementById('rbBootMsg'),b=document.getElementById('rbBootRetry');if(m)m.textContent='The app could not be downloaded. Please check your internet connection.';if(b){b.hidden=false;b.onclick=function(){location.reload();};}})();</script>`;
   let html = src.slice(0, main.index) + `<script src="/${file}"></script>\n${recover}` + src.slice(main.index + main[0].length);
   const once = (a, b, what) => { if (html.split(a).length !== 2) stop(what + ' was not found exactly once in index.html'); html = html.replace(a, () => b); };
+  // The flag pictures (a font inside the page) come after the first screen: they were a third of what had to arrive before any text could show.
+  const flags = (html.match(/<style id="rb-h85">[\s\S]*?<\/style>/) || [])[0], face = flags && (flags.match(/@font-face\{[^}]*\}/) || [])[0];
+  if (!face) stop('The flag font was not found in index.html');
+  once(flags, flags.replace(' id="rb-h85"', '').replace(face, ''), 'the flag style'); once(`<script src="/${file}"></script>`, `<style id="rb-h85">${face}</style>\n<script src="/${file}"></script>`, 'the app file');
   const list = Object.values(where); // read by service-worker.js, which saves the parts a person uses together with the page
   once('<meta charset="UTF-8">', `<meta charset="UTF-8">\n<link rel="preload" as="script" href="/${file}" fetchpriority="low">${list.length ? `\n<meta name="rb-parts" content="${list.join(' ')}">` : ''}`, 'the first line of the page head');
 
