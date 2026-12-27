@@ -426,7 +426,7 @@
   .sidebar-sync-status.saving{color:var(--ink-soft);}
   .sidebar-sync-status.saving .sidebar-sync-dot{background:var(--gold);animation:sidebarSyncPulse 1s ease-in-out infinite;}
   .sidebar-sync-status.saved .sidebar-sync-dot{background:var(--accent1);}
-  .sidebar-sync-status.error{color:#b3261e;}
+  .sidebar-sync-status.error{color:#b3261e;cursor:pointer;}
   .sidebar-sync-status.error .sidebar-sync-dot{background:#b3261e;}
   @media (prefers-reduced-motion: reduce){ .sidebar-sync-status.saving .sidebar-sync-dot{animation:none;} }
   @keyframes sidebarSyncPulse{0%,100%{opacity:1;}50%{opacity:.25;}}
@@ -1207,6 +1207,9 @@
   .toast-item.info{border-left-color:#5f6e66;}
   .toast-item.success{border-left-color:var(--credit);}
   .toast-item.error{border-left-color:var(--debit);}
+  .toast-item.error .toast-msg{white-space:normal;}
+  .toast-host{width:max-content;max-width:calc(100vw - 24px);}
+  .toast-host .toast-item{max-width:100%;}
   @keyframes toastIn{from{opacity:0;transform:translateY(8px);}to{opacity:1;transform:translateY(0);}}
   .toast-msg{max-width:340px;overflow:hidden;text-overflow:ellipsis;}
   .toast-action{background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.28);color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0;}
@@ -7711,6 +7714,7 @@ html.rb-opening body::before{content:"";position:fixed;left:0;top:0;height:3px;w
   .rb-bnav .rb-bnav-plus{flex:0 0 auto;width:54px;height:54px;min-height:0;border-radius:50%;background:var(--accent1);color:#fff;margin:-18px 6px 4px;box-shadow:none;justify-content:center;padding:0;}
   .rb-bnav .rb-bnav-plus svg{width:26px;height:26px;}
   body.rb-has-bnav .main{padding-bottom:84px!important;}
+  body.rb-has-bnav #toastHost{bottom:calc(76px + env(safe-area-inset-bottom,0px));}
   body.rb-has-bnav #qaFab{bottom:calc(80px + env(safe-area-inset-bottom,0px))!important;right:14px!important;}
   body.rb-has-bnav #diFab{bottom:calc(80px + env(safe-area-inset-bottom,0px))!important;}
 }
@@ -17523,10 +17527,10 @@ function diScrollToActiveMatch(){
 let toastStack = [];
 let toastSeq = 0;
 function toast(msg, opts){
-  opts = opts || {};
+  opts = opts || {}; if(rbTooSoon(String(msg), opts.type)) return;
   msg = String(msg).replace(/^✓\s*/, ''); // success is shown by the green edge; no stray tick in some messages only
   const id = 'ts'+(++toastSeq);
-  const item = { id, msg, type: opts.type || 'info', action: opts.action || null };
+  const item = { id, msg, type: opts.type || 'info', action: opts.action || null, keep: !!opts.keep };
   toastStack.push(item);
   renderToastHost();
   const duration = opts.duration || (item.action ? 5200 : 2600);
@@ -17734,52 +17738,404 @@ async function loadCompanies(){
 // around its own Firestore write. syncPendingCount (not a plain boolean) is what lets two saves
 // overlap -- e.g. `await saveLedgers(); await saveVouchers();` back to back -- without the
 // indicator flickering to "saved" between them; it only drops back once every in-flight save has
-// settled. Deliberately a targeted DOM patch (updateSyncStatusDom()), NOT a full render(): render()
+// settled (h142: the state shown is worked out by syncShown()). Deliberately a targeted DOM patch (updateSyncStatusDom()), NOT a full render(): render()
 // fully replaces the sidebar's innerHTML, and calling it from inside a save that's often already
 // sandwiched between the caller's own state-mutation-then-render() would mean redundant extra
 // full-tree re-renders (and a flash) on every single save across the whole app. saveAutomationLog()/
 // saveVoucherAuditLog() deliberately do NOT call these -- they're a silent background audit trail,
 // not something the user is watching for, so they shouldn't move the indicator either.
+/* ---------- h142: one place for "on its way", "waiting", "not saved" and "saved" ----------
+   Every save says which company it belongs to, so a save of the company that was open before never changes what is
+   shown for this one. A list that could not be stored stays marked until it is stored: a later success of another
+   list does not hide it. */
+let rbSlowMs = 6000; // a save that takes longer than this is shown as waiting
+let syncRun = 0;
+const rbPend = new Set(); // saves on their way: { cid, at, run }
+const rbUnsaved = new Map(); // company id -> Map(name of the list, how to store it again)
+const rbNoNet = () => typeof navigator!=='undefined' && navigator.onLine===false;
+function rbUnsavedOf(cid){ return rbUnsaved.get(cid || (currentCompany && currentCompany.id)) || new Map(); }
+function rbUnsavedAdd(cid, keys, again){ if(!rbUnsaved.has(cid)) rbUnsaved.set(cid, new Map()); keys.forEach(k => rbUnsaved.get(cid).set(k, again)); updateSyncStatusDom(); }
+function rbUnsavedDrop(cid, keys){ const m = rbUnsaved.get(cid); if(!m) return; keys.forEach(k => m.delete(k)); if(!m.size) rbUnsaved.delete(cid); updateSyncStatusDom(); }
 let syncStatus = 'saved'; // 'saving' | 'saved' | 'error'
 let syncPendingCount = 0;
-function syncStatusLabel(){
-  return syncStatus==='saving' ? 'Saving…' : syncStatus==='error' ? 'Save failed — will retry' : 'All changes saved';
+function syncShown(){
+  const cid = currentCompany && currentCompany.id, mine = [...rbPend].filter(t => t.cid===cid);
+  if(mine.length || syncStatus==='saving') return rbNoNet() ? 'offline' : mine.some(t => Date.now() - t.at >= rbSlowMs) ? 'waiting' : 'saving';
+  if(rbUnsavedOf(cid).size) return 'failed';
+  return syncStatus==='error' ? 'error' : rbNoNet() ? 'nonet' : 'saved';
 }
+const SYNC_WORDS = { saving:['saving', 'Saving…'], waiting:['saving', 'Waiting to sync…'], offline:['saving', 'Offline — waiting for the connection'], nonet:['saved', 'Offline'], failed:['error', 'Not saved — try again'], error:['error', 'The last change was not saved'], saved:['saved', 'All changes saved'] };
+function syncStatusLabel(){ return SYNC_WORDS[syncShown()][1]; }
 let syncFlashTimer = null, syncPrevShown = 'saved';
 function updateSyncStatusDom(){
   const el = document.getElementById('sidebarSyncStatus');
   if(!el) return;
-  const justSaved = syncPrevShown==='saving' && syncStatus==='saved';
-  syncPrevShown = syncStatus;
-  el.className = 'sidebar-sync-status ' + syncStatus + (justSaved ? ' just-saved' : '');
+  const cls = SYNC_WORDS[syncShown()][0], justSaved = syncPrevShown==='saving' && cls==='saved';
+  syncPrevShown = cls;
+  el.className = 'sidebar-sync-status ' + cls + (justSaved ? ' just-saved' : '');
+  if(cls==='error') el.tabIndex = 0; else el.removeAttribute('tabindex');
   if(justSaved){ clearTimeout(syncFlashTimer); syncFlashTimer = setTimeout(()=>{ const e2 = document.getElementById('sidebarSyncStatus'); if(e2) e2.classList.remove('just-saved'); }, 1400); }
   const label = el.querySelector('.sidebar-sync-label');
   if(label) label.textContent = syncStatusLabel();
 }
+function markSyncReset(){ syncRun++; syncStatus = 'saved'; syncPendingCount = 0; }
 function markSyncSaving(){
   rbDataVersion++; if(rbMemo) rbMemo.clear();
+  const t = { cid:currentCompany ? currentCompany.id : '', at:Date.now(), run:syncRun }; rbPend.add(t);
+  setTimeout(() => { if(rbPend.has(t)) updateSyncStatusDom(); }, rbSlowMs + 20);
   syncPendingCount++;
   syncStatus = 'saving';
   updateSyncStatusDom();
+  return t;
 }
-function markSyncSaved(){
-  syncPendingCount = Math.max(0, syncPendingCount-1);
-  if(syncPendingCount===0) syncStatus = 'saved';
+// t: what markSyncSaving() gave. A save of a company that was left meanwhile only leaves the list of saves on their way.
+function rbSettled(t){
+  if(!t){ const cid = currentCompany && currentCompany.id; t = [...rbPend].find(x => x.cid===cid && x.run===syncRun); }
+  if(t) rbPend.delete(t);
+  return !t || t.run===syncRun;
+}
+function markSyncSaved(t){
+  if(rbSettled(t)){
+    syncPendingCount = Math.max(0, syncPendingCount-1);
+    if(syncPendingCount===0) syncStatus = 'saved';
+  }
   updateSyncStatusDom();
 }
-function markSyncError(){
-  syncPendingCount = Math.max(0, syncPendingCount-1);
-  syncStatus = 'error';
+function markSyncError(t){
+  if(rbSettled(t)){
+    syncPendingCount = Math.max(0, syncPendingCount-1);
+    syncStatus = 'error';
+  }
   updateSyncStatusDom();
 }
+// A second press while the first is still running gets the answer of the first.
+function rbOnce(f){ let run = null; return function(){ if(run) return run; const p = run = Promise.resolve(f.apply(this, arguments)).finally(() => { if(run===p) run = null; }); return p; }; }
+const rbCopy = x => x===undefined ? undefined : JSON.parse(JSON.stringify(x));
+function rbSaveErr(msg, more){ return Object.assign(new Error(msg), { rbSave:true }, more || {}); }
+// Stores one or more lists of the open company. Answers true or false. A list that was refused is kept in memory, stays
+// marked as not saved, and is stored again from the side menu, when the connection is back, or by the next save of that list.
+var rbRefused = 0, rbNotSaved = 'Not saved. Your voucher is still here.'; // when a list was refused last
+// Many screens say "saved" right after storing a list. When that list was just refused, the message is left out.
+function rbTooSoon(msg, type){ return Date.now() - rbRefused < 1000 && type!=='error' && rbUnsavedLists() && (type==='success' || /^✓|\b(saved|added|updated|deleted|removed|created|posted|imported|restored)\b/i.test(msg)) && !/not |n[’']t /i.test(msg); }
+async function rbSaveList(fields, msg, quiet, make){
+  if(isReadOnlyMode()){ if(!quiet) toast(readOnlyToastMessage()); return false; }
+  const cid = currentCompany.id, d = make ? make() : {}; if(!make) fields.forEach(f => { d[f] = state[f]===undefined ? null : state[f]; });
+  const t = quiet==='log' ? null : markSyncSaving(), led = d.ledgers && d.ledgers.map(l => l.id);
+  try{ await db.collection('companies').doc(cid).set(d, { merge:true }); }
+  catch(e){
+    console.warn('Not saved:', fields.join(', '), e);
+    if(currentCompany && currentCompany.id===cid) rbUnsavedAdd(cid, fields, () => rbSaveList(fields, msg, quiet, make));
+    if(t) markSyncError(t); if(!quiet){ rbRefused = Date.now(); if(!toastStack.some(x => x.msg===msg || x.msg===rbNotSaved)) toast(msg, { type:'error', duration:9000, action:{ label:'Try again', run:rbSyncClick } }); } return false;
+  }
+  if(led && rbVB.cur && rbVB.cur.cid===cid) led.forEach(id => rbVB.cur.led.add(id));
+  rbUnsavedDrop(cid, fields); if(t) markSyncSaved(t);
+  // the caller goes on with the books that are open: if that is another company now, it must stop here
+  if(currentCompany && currentCompany.id!==cid) throw rbSaveErr('Another company was opened meanwhile', { moved:true });
+  return true;
+}
+let rbRetrying = null;
+function rbRetryUnsaved(){
+  if(rbRetrying) return rbRetrying;
+  const jobs = [...new Set(rbUnsavedOf().values())].filter(f => !f.form); if(!jobs.length) return Promise.resolve();
+  return rbRetrying = Promise.allSettled(jobs.map(f => f())).then(() => { rbRetrying = null; });
+}
+
+/* ---------- h142: storing vouchers ----------
+   saveVouchers() stores a copy of the vouchers taken at the moment it is called, and checks exactly that copy first. What
+   is typed or changed afterwards cannot reach it. It answers true when the database has it. When the database refuses, or
+   the check finds something wrong, the change is taken back from memory, the person is told once, and an error is thrown,
+   so nothing after "await saveVouchers()" (message, edit history, next step) can run as if it had worked.
+   Other lists that belong to the same change go into the same write:
+     const K = rbKeep('fixedAssets');  // before changing them
+     ...change...
+     await saveVouchers(K);            // both are stored, or both are as before
+*/
+const rbVB = { cur:null }; // cur: { cid, base: what is stored, sent: what was given to the database, jobs, led: ledgers stored, aud }
+let rbVSnap = null, rbVText = null;
+function rbVBase(){
+  const base = new Map(), old = typeof VSEAL!=='undefined' && VSEAL.cid===currentCompany.id ? VSEAL.base : new Map();
+  for(const v of state.vouchers || []) if(v && v.id!=null && !hpSum(v.id) && !base.has(v.id)) base.set(v.id, old.get(v.id) || JSON.stringify(v));
+  rbVB.cur = { cid:currentCompany.id, base, sent:new Map(base), jobs:[], led:new Set((state.ledgers || []).map(l => l.id)), aud:[] };
+}
+const rbKeepGet = f => f.startsWith('co:') ? currentCompany[f.slice(3)] : state[f];
+function rbKeep(...also){ return { also, was:Object.fromEntries(also.map(f => [f, rbCopy(rbKeepGet(f))])) }; }
+// Puts back the rows that changed from "was" to "now", and leaves every other row of "cur" (a teammate's, for example) alone.
+function rbRowsBack(cur, was, now){
+  const key = RBZ.team._.keyList, eq = RBZ.team._.eq, wk = key(was), W = new Map(wk.map((k, i) => [k, was[i]])), N = new Map(key(now).map((k, i) => [k, now[i]])), out = [], ks = [];
+  key(cur).forEach((k, i) => { const w = W.get(k), n = N.get(k); if(n!==undefined && w===undefined) return; ks.push(k); out.push(w!==undefined && n!==undefined && !eq(w, n) ? w : cur[i]); });
+  const have = new Set(ks);
+  wk.forEach((k, i) => { if(N.has(k) || have.has(k)) return; let j = i - 1; while(j >= 0 && !have.has(wk[j])) j--; const p = j < 0 ? 0 : ks.indexOf(wk[j]) + 1; ks.splice(p, 0, k); out.splice(p, 0, was[i]); have.add(k); });
+  return out;
+}
+function rbKeepBack(K, now){
+  (K.also || []).forEach(f => {
+    const w = rbCopy(K.was && K.was[f]), cur = rbKeepGet(f), n = now ? now[f] : rbCopy(cur);
+    const v = Array.isArray(w) && Array.isArray(cur) && Array.isArray(n) ? rbRowsBack(cur, w, n) : w;
+    if(f.startsWith('co:')){ const k = f.slice(3); [currentCompany, companies.find(c => c.id===currentCompany.id)].forEach(c => { if(!c) return; if(v===undefined) delete c[k]; else c[k] = v; }); } else state[f] = v;
+  });
+}
+const rbAmt = x => x==null || x==='' ? 0 : Number(x);
+// Amounts are kept to the decimals of the currency. 0.1 + 0.2 is stored as 0.3, and when several lines are rounded the
+// cent that is left over goes to the largest line of the short side, so equal sides stay equal.
+function rbTidyLines(E, most){
+  const dp = Math.max(2, Number(currentCompany && currentCompany.decimalPlaces) || 0), P = 10 ** dp, sum = k => E.reduce((s, e) => s + rbAmt(e[k]), 0), even = Math.abs(sum('dr') - sum('cr')) < 0.005; let hit = false;
+  for(const e of E) for(const k of ['dr', 'cr']) if(typeof e[k]==='number' && Number.isFinite(e[k])){ const t = Number(e[k].toFixed(dp)); if(t!==e[k]){ e[k] = t; hit = true; } }
+  if(!(hit && even) && !most) return;
+  const units = k => E.reduce((s, e) => s + Math.round(rbAmt(e[k]) * P), 0), d = units('dr') - units('cr'); if(!d || Math.abs(d) > E.length) return;
+  const k = d > 0 ? 'cr' : 'dr', e = E.filter(x => rbAmt(x[k]) > 0).sort((a, b) => rbAmt(b[k]) - rbAmt(a[k]))[0]; if(e) e[k] = Number((rbAmt(e[k]) + Math.abs(d) / P).toFixed(dp));
+}
+const rbRealDate = d => typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10)===d;
+// The last check before writing. '' = fine. A voucher whose lines, date and type were not touched is not looked at again,
+// so an old voucher that does not balance neither changes nor stops other work.
+function rbVoucherWrong(v, wasRaw, L){
+  const was = wasRaw===undefined ? null : JSON.parse(wasRaw), E = v.entries || [], lock = currentCompany.lockDate;
+  if(was && was.date===v.date && was.type===v.type && JSON.stringify(was.entries || [])===JSON.stringify(E)) return '';
+  if(!Array.isArray(E)) return 'it has no lines'; // none at all moves no money: the screens decide about that
+  if(!rbRealDate(v.date)) return 'the date is missing or is not a real date';
+  if(lock && (v.date <= lock || (was && was.date <= lock))) return `entries dated on or before ${lock} are locked`;
+  if(E.some(e => !Number.isFinite(rbAmt(e.dr)) || !Number.isFinite(rbAmt(e.cr)))) return 'an amount is not a valid number';
+  if(!hpActive() && E.some(e => !L.has(e.ledgerId))) return 'one of its ledgers does not exist any more';
+  rbTidyLines(E);
+  const dr = E.reduce((s, e) => s + rbAmt(e.dr), 0), cr = E.reduce((s, e) => s + rbAmt(e.cr), 0);
+  return Math.abs(dr - cr) < 0.005 ? '' : `the two sides are not equal: debit ${fmtN(dr)}, credit ${fmtN(cr)}`;
+}
+function rbVBack(B, job){
+  // a save that is still on its way and was started earlier keeps what it holds
+  const at0 = B.jobs.indexOf(job), before = at0 < 0 ? B.jobs[B.jobs.length - 1] : B.jobs[at0 - 1], base = before && !before.ok ? before.all : B.base;
+  const N = [], ids = job.ids, done = new Set();
+  for(const v of state.vouchers){ if(!v || v.id==null || !ids.has(v.id) || done.has(v.id)){ N.push(v); continue; } done.add(v.id); const b = base.get(v.id); if(b!==undefined) N.push(b===JSON.stringify(v) ? v : JSON.parse(b)); }
+  const gone = job.order.filter(id => ids.has(id) && !done.has(id) && base.has(id));
+  if(gone.length){ const at = new Map(job.order.map((id, i) => [id, i])), pos = new Map(N.map((v, i) => [v && v.id, i])); let shift = 0;
+    gone.forEach(id => { let i = at.get(id) - 1; while(i >= 0 && !pos.has(job.order[i])) i--; const p = i < 0 ? 0 : pos.get(job.order[i]) + 1; N.splice(p + shift, 0, JSON.parse(base.get(id))); shift++; }); }
+  state.vouchers = N;
+  ids.forEach(id => { const b = base.get(id); if(b===undefined) B.sent.delete(id); else B.sent.set(id, b); });
+  B.aud = B.aud.filter(a => !ids.has(a.id));
+}
+// Edit-history line for a voucher that is written by the next save: it is added when the voucher is stored, not before.
+function rbAuditSaved(action, id, before){ const B = rbVB.cur; if(B && B.cid===currentCompany.id) B.aud.push({ action, id, before:before || null }); else logVoucherAudit(action, id, before || null, voucherAuditSnapshot(state.vouchers.find(v => v.id===id))); }
+async function saveVouchers(opts){
+  const o = opts || {};
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
+  const co = currentCompany, cid = co.id, B = rbVB.cur;
+  if(!B || B.cid!==cid) return rbSaveList(['vouchers'], 'Could not save vouchers'); // while a company is being opened
+  const sig = v => JSON.stringify([v.date, v.type, v.narration || '', v.entries]), mine = new Set(), twin = o.twin ? [] : B.jobs.filter(j => !j.ok).flatMap(j => [...j.sig]);
+  const all = new Map(), text = new Map(), snap = [], ids = new Set(), trail = [], L = new Set(state.ledgers.map(l => l.id)); let wrong = '', led = false;
+  for(const v of state.vouchers){
+    if(!v || v.id==null || hpSum(v.id) || all.has(v.id)){ snap.push(v); continue; }
+    let raw = JSON.stringify(v); const was = B.sent.get(v.id); if(raw===was){ all.set(v.id, raw); text.set(v, raw); snap.push(v); continue; }
+    ids.add(v.id); wrong = wrong || rbVoucherWrong(v, was, L); if(was===undefined){ const k = sig(v); mine.add(k); if(!wrong && twin.includes(k)) wrong = 'the same entry is being saved already'; } raw = JSON.stringify(v);
+    const c = JSON.parse(raw); snap.push(c); all.set(v.id, raw); text.set(c, raw); if((c.entries || []).some(e => !B.led.has(e.ledgerId))) led = true;
+    if(trail.length < 200) trail.push([was===undefined ? 'create' : 'update', v.id, was, raw]);
+  }
+  for(const [id, was] of B.sent) if(!all.has(id)){ ids.add(id); if(trail.length < 200) trail.push(['delete', id, was, null]); }
+  const snapOf = raw => raw ? voucherAuditSnapshot(JSON.parse(raw)) : null, lines = trail.map(([a, id, was, now]) => [a, id, snapOf(was), snapOf(now)]);
+  const job = { ids, all, sig:mine, order:[...B.sent.keys()] }, also = {}, data = { vouchers:snap }; let failed = null, t = null; job.done = new Promise(r => { job.end = r; });
+  (o.also || []).forEach(f => { also[f] = rbCopy(rbKeepGet(f)); if(also[f]===undefined && (o.was || {})[f]===undefined) return; data[f.startsWith('co:') ? f.slice(3) : f] = also[f]===undefined ? null : also[f]; });
+  if(led && !data.ledgers) data.ledgers = rbCopy(state.ledgers); // a voucher never reaches the database before the ledgers it uses
+  if(wrong) failed = { wrong };
+  else {
+    B.sent = all; B.jobs.push(job); t = markSyncSaving();
+    try{ let p; rbVSnap = snap; rbVText = text; try{ p = db.collection('companies').doc(cid).set(data, { merge:true }); } finally { rbVSnap = null; rbVText = null; } await p; }
+    catch(e){ console.warn('Vouchers not saved', e); failed = { e }; }
+  }
+  let src = job;
+  // A newer save of the same company holds this change too: what happens to that one decides.
+  if(failed && failed.e){ src = null; for(let i = B.jobs.indexOf(job) + 1; i < B.jobs.length && !src; i++){ const j = B.jobs[i]; if(await j.done) src = j; } if(src) failed = null; }
+  const here = () => rbVB.cur===B && currentCompany && currentCompany.id===cid;
+  if(!failed){
+    ids.forEach(id => { const raw = src.all.get(id); if(raw===undefined) B.base.delete(id); else B.base.set(id, raw); });
+    if(data.ledgers) data.ledgers.forEach(l => B.led.add(l.id));
+    job.ok = true; job.end(true); rbUnsavedDrop(cid, Object.keys(data)); markSyncSaved(t);
+    setTimeout(() => { B.jobs = B.jobs.filter(j => j!==job); }, 0);
+    if(!here()){ for(const x of lines) rbLate(cid, 'voucherAuditLog', rbAuditEntry(...x)); if(!o.quiet) toast(`Saved in ${co.name}`, { type:'success' }); throw rbSaveErr(`Saved in ${co.name}`, { moved:true }); }
+    const due = B.aud.filter(a => ids.has(a.id)); B.aud = B.aud.filter(a => !ids.has(a.id)); due.forEach(a => logVoucherAudit(a.action, a.id, a.before, snapOf(src.all.get(a.id))));
+    return true;
+  }
+  if(here()){
+    rbVBack(B, job); rbKeepBack(o, also); if(o.undo) try{ o.undo(); }catch(e){ console.error(e); }
+    try{ if(typeof RBZ!=='undefined' && RBZ.team.on && VSEAL.cid===cid) vsealTouch(state.vouchers); }catch(e){}
+    rbDataVersion++; if(rbMemo) rbMemo.clear(); U95REV++; perfMemoClear();
+  }
+  B.jobs = B.jobs.filter(j => j!==job); job.end(false); if(t) markSyncError(t);
+  const say = failed.wrong ? `Not saved — ${failed.wrong}` : here() && !rbForm.leaving ? 'Not saved. Nothing was changed in your books.' : `Not saved in ${co.name}`;
+  if(!o.quiet){ toast(say, { type:'error', duration:9000 }); if(here()) setTimeout(() => { if(here() && screen==='app' && !modal && view!=='voucher' && view!=='pos') render(); }, 0); }
+  throw rbSaveErr(say, { wrong:failed.wrong || '' });
+}
+// A line for a company that is not open any more: it goes into that company's own list.
+function rbLate(cid, field, entry){
+  auditSealQueue = auditSealQueue.then(async () => {
+    try{
+      const ref = db.collection('companies').doc(cid), d = (await ref.get()).data() || {}, list = Array.isArray(d[field]) ? d[field].slice() : [];
+      if(field==='voucherAuditLog'){ const older = list[0]; entry.prev = older ? (older.hash || 'LEGACY') : 'GENESIS'; entry.hash = await auditEntryHash(entry); }
+      list.unshift(entry); await ref.set({ [field]:list.slice(0, field==='automationLog' ? 200 : 1000) }, { merge:true });
+    }catch(e){ console.error('Not added to', field, e); }
+  });
+  return auditSealQueue;
+}
+// Hands a voucher in for approval. False: not stored, and it is not in the list either.
+async function rbPendDrop(ids){
+  const cid = currentCompany.id, was = rbCopy(state.pendingVouchers); state.pendingVouchers = state.pendingVouchers.filter(p => !ids.includes(p.id));
+  const now = rbCopy(state.pendingVouchers), ok = await savePendingVouchers();
+  if(!ok && currentCompany && currentCompany.id===cid){ state.pendingVouchers = rbRowsBack(state.pendingVouchers, was, now); rbUnsavedDrop(cid, ['pendingVouchers']); }
+  return ok;
+}
+async function rbPendAdd(list, quiet){
+  const cid = currentCompany.id, was = rbCopy(state.pendingVouchers); list.forEach(pv => { const i = state.pendingVouchers.findIndex(p => p.id===pv.id); if(i > -1) state.pendingVouchers[i] = rbCopy(pv); else state.pendingVouchers.push(rbCopy(pv)); });
+  const now = rbCopy(state.pendingVouchers), ok = await savePendingVouchers(quiet);
+  if(!ok && currentCompany && currentCompany.id===cid){ state.pendingVouchers = rbRowsBack(state.pendingVouchers, was, now); rbUnsavedDrop(cid, ['pendingVouchers']); }
+  return ok;
+}
+
+/* ---------- h142: the voucher form while it is being saved ----------
+   The save works with its own copy of the form. The form is locked until the answer is here, and one form is saved once
+   at a time. When it fails, everything typed stays, also after another company was opened or the page was closed. */
+const rbForm = { busy:new Map(), run:null, failed:new WeakMap(), ids:new WeakMap(), live:new Map(), ctx:null, leaving:false }; // leaving: another company is being opened
+const rbBusy = () => (vform && rbForm.busy.get(vform)) || null;
+const rbFormMine = (e, cid) => !!e && e.cid===cid && e.user===(currentUser ? currentUser.id : '');
+function rbFormAll(){ let a = {}; try{ a = JSON.parse(localStorage.getItem('rb_unsaved') || '{}') || {}; }catch(e){} Object.keys(a).forEach(k => { if(!a[k] || !(Date.now() - a[k].at < 7 * 864e5)) delete a[k]; }); return a; }
+function rbFormPut(a){ try{ if(Object.keys(a).length) localStorage.setItem('rb_unsaved', JSON.stringify(a)); else localStorage.removeItem('rb_unsaved'); }catch(e){} }
+// the vouchers of this person in this company that are typed but not stored, newest first
+function rbFormList(cid){ const a = rbFormAll(), ids = new Set([...Object.keys(a), ...rbForm.live.keys()]); return [...ids].map(id => ({ ...(a[id] || {}), ...(rbForm.live.get(id) || {}), id })).filter(e => rbFormMine(e, cid) && !rbForm.busy.has(e.form)).sort((x, y) => y.at - x.at); }
+function rbFormMark(cid){ if(!rbFormList(cid).length){ rbUnsavedDrop(cid, ['form']); return; } const f = () => rbFormOpen(cid); f.form = true; rbUnsavedAdd(cid, ['form'], f); }
+function rbFormForget(id, cid){ const a = rbFormAll(); if(id in a){ delete a[id]; rbFormPut(a); } rbForm.live.delete(id); rbFormMark(cid); }
+// Clear or Cancel was pressed: this form is not wanted any more
+function rbFormDrop(form){ if(!form || !currentCompany) return; rbForm.live.forEach((e, id) => { if(e.form===form) rbFormForget(id, e.cid); }); }
+function rbFormCopy(form){ return JSON.parse(JSON.stringify(form, (k, v) => k==='pendingAttachments' ? undefined : v)); }
+function rbFormId(form, kind){ const m = rbForm.ids.get(form) || {}; if(!m[kind]) m[kind] = uid(kind); rbForm.ids.set(form, m); return m[kind]; }
+const rbLate2 = s => !s.done && (rbNoNet() || Date.now() - s.at >= rbSlowMs), rbBusyLabel = s => rbLate2(s) ? 'Waiting…' : s.label;
+function rbFormLock(){
+  const s = rbBusy(), b = document.getElementById('saveVoucher'); if(!s || !b) return;
+  b.disabled = true; b.setAttribute('aria-busy', 'true'); const say = rbBusyLabel(s); if(b.textContent!==say) b.textContent = say;
+  const row = b.parentElement; row.querySelectorAll('button').forEach(x => { if(x!==b && !x.disabled){ x.disabled = true; x.dataset.rbLock = 'b'; } });
+  for(let e = row; e.parentElement && e.id!=='mainContent'; e = e.parentElement) for(const x of e.parentElement.children) if(x!==e && x.id!=='vIssues' && e.parentElement.id!=='mainContent' && !x.inert){ x.inert = true; x.dataset.rbLock = 'i'; }
+}
+function rbFormUnlock(){
+  document.querySelectorAll('[data-rb-lock]').forEach(x => { if(x.dataset.rbLock==='b') x.disabled = false; else x.inert = false; delete x.dataset.rbLock; });
+  const b = document.getElementById('saveVoucher'); if(b && vform){ b.disabled = false; b.removeAttribute('aria-busy'); b.textContent = rbFormLabel(); }
+}
+function rbFormLabel(){ return rbForm.failed.has(vform) ? 'Try again' : vform.id ? 'Update Voucher' : 'Save Voucher'; }
+// What stands beside the Save button: '' = nothing special
+function rbFormNote(){
+  const s = rbBusy(); if(s) return rbNoNet() ? 'No connection. The voucher is not saved yet; it is saved by itself when the connection is back. Keep this page open.' : Date.now() - s.at >= rbSlowMs ? 'This takes longer than usual. The voucher is not saved yet; please check your connection and keep this page open.' : 'Saving…';
+  return (vform && rbForm.failed.get(vform)) || '';
+}
+function rbFormOpen(cid){
+  if(!currentCompany || currentCompany.id!==cid){ const c = companies.find(x => x.id===cid); if(c) Promise.resolve(enterCompanyApp(c)).then(() => { if(currentCompany && currentCompany.id===cid) rbFormOpen(cid); }); return; }
+  const e = rbFormList(cid)[0]; if(!e) return; toastStack.slice().forEach(t => { if(t.keep) dismissToast(t.id); });
+  if(!rbForm.live.has(e.id)){ if(!e.form.id) rbForm.ids.set(e.form, { [e.park ? 'pv' : 'v']:e.id }); rbForm.live.set(e.id, { form:e.form, cid, user:e.user, at:e.at }); }
+  rbForm.failed.set(e.form, e.why || rbNotSaved); vform = e.form; modal = null; screen = 'app'; view = 'voucher'; render();
+  if(e.files && !(e.form.pendingAttachments || []).length) toast('Please attach the file again. It was not kept.');
+}
+// After a company was opened: a voucher that was typed here and never stored is offered again.
+function rbFormOffer(){
+  const cid = currentCompany.id; if(isReadOnlyMode()) return;
+  // it may have reached the database after all
+  rbFormList(cid).forEach(e => { const x = e.v && state.vouchers.concat(state.pendingVouchers || []).find(v => v.id===e.id || v.id==='v_' + e.id); if(x && x.date===e.v.date && x.type===e.v.type && (x.narration || '')===(e.v.narration || '') && JSON.stringify(x.entries)===JSON.stringify(e.v.entries)) rbFormForget(e.id, cid); });
+  rbFormMark(cid); if(!rbFormList(cid).length) return;
+  toastStack.slice().forEach(t => { if(t.keep) dismissToast(t.id); });
+  toast('A voucher you typed is not saved yet.', { type:'error', duration:60000, keep:true, action:{ label:'Open it', run:() => rbFormOpen(cid) } });
+}
+window.addEventListener('click', e => { if(rbBusy() && e.target && e.target.closest && e.target.closest('#saveVoucher,#resetVoucher,#printBillBtn,#downloadBillPdfBtn')){ e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+// form: the form on screen (only used to know which one it is). F: the copy that is saved. x: what the checks made of it.
+function rbSaveVoucherForm(form, F, x){ return rbForm.run = rbFormSave(form, F, x); }
+async function rbFormSave(form, F, x){
+  const co = currentCompany, cid = co.id, B = rbVB.cur, park = x.park, now = new Date().toISOString(), old = F.id ? state.vouchers.find(v => v.id===F.id) : null, before = old ? voucherAuditSnapshot(old) : null;
+  const id = F.id || rbFormId(form, park ? 'pv' : 'v'), v = { id, date:F.date, type:x.type, narration:F.narration, entries:x.entries, createdAt:(old && old.createdAt) || now };
+  if(F.id) v.updatedAt = now;
+  if(park) Object.assign(v, { submittedBy:currentUser.id, submittedByName:currentUser.name || currentUser.username, submittedAt:now });
+  if(x.items) v.items = x.items;
+  if(x.foreignTotal!=null){ v.currency = F.currency; v.fxRate = x.fx; v.foreignAmount = x.foreignTotal; }
+  if(F.costCenterId) v.costCenterId = F.costCenterId;
+  if(x.costs) v.costAllocations = x.costs;
+  if(F.type==='Sales' && F.channel) v.channel = F.channel;
+  if(F.vat) v.vat = F.vat;
+  if(old && old.pos===true) v.pos = true;
+  if(old && old.arp) v.arp = old.arp; // keeps its cheque or late interest mark (h128)
+  const files = park ? [] : (form.pendingAttachments || []).slice(), att = files.length ? attachmentsCollection() : null; let attKey = null;
+  const ctx = vxPendingSave && vxPendingSave.form===form ? vxPendingSave : null, extra = ctx && (ctx.note || ctx.autoRev || ctx.noBill || ctx.rateDiffOf);
+  const conv = !F.id && !park && pendingConvertDoc ? rbCopy(pendingConvertDoc) : null, meta = conv && ORDER_DOC_META[conv.docType];
+  const user = currentUser ? currentUser.id : '', at = Date.now(), all = rbFormAll(); all[id] = { at, cid, user, park, v:{ date:v.date, type:v.type, narration:v.narration, entries:v.entries }, files:(form.pendingAttachments || []).length, form:F }; rbFormPut(all); rbForm.live.set(id, { form, cid, user, at });
+  const s = { form, cid, at, label:park ? 'Submitting…' : F.id ? 'Updating…' : 'Saving…' }; rbForm.busy.set(form, s);
+  rbForm.failed.delete(form); rbFormMark(cid); refreshVoucherInlineState(); rbFormLock(); setTimeout(() => { if(rbBusy()===s) refreshVoucherInlineState(); }, rbSlowMs + 20);
+  let ok = false, moved = false, why = '';
+  try{
+    if(park){ if(ctx) ctx.pvId = id; ok = await rbPendAdd([v], true); }
+    else {
+      const K = rbKeep(...(x.tax ? ['taxDeductions'] : []), ...(meta ? [meta.stateKey] : [])), same = state.vouchers.findIndex(y => y.id===id); K.quiet = true; K.twin = true;
+      if(same > -1) state.vouchers[same] = rbCopy(v); else state.vouchers.push(rbCopy(v));
+      if(files.length) attKey = hpAttKey(id);
+      if(x.tax) state.taxDeductions.push({ id:uid('td'), voucherId:id, date:F.date, ...x.tax });
+      const doc = meta && state[meta.stateKey].find(d => d.id===conv.id);
+      if(doc){
+        // Bump each line's convertedQty by what THIS voucher covered (lineQtys, positional — see convertOrderDocToVoucher()),
+        // rather than blanket-marking the whole document converted, so a second, later partial conversion still has the right remaining qty.
+        (doc.items || []).forEach((it, i) => { const q = Number(conv.lineQtys && conv.lineQtys[i]) || 0; if(q > 0) it.convertedQty = r2((Number(it.convertedQty) || 0) + q); });
+        doc.status = orderDocStatus(doc); doc.convertedVoucherIds = [...(doc.convertedVoucherIds || (doc.convertedVoucherId ? [doc.convertedVoucherId] : [])), id]; delete doc.convertedVoucherId;
+      }
+      ok = await saveVouchers(K);
+    }
+  }catch(e){ if(!e || !e.rbSave) console.error('Voucher not saved', e); moved = !!(e && e.moved); ok = moved; why = (e && e.wrong && e.message) || ''; }
+  const here = !moved && !!currentCompany && currentCompany.id===cid && rbVB.cur===B, amount = x.entries.reduce((a, e) => a + (Number(e.dr) || 0), 0);
+  if(!ok){
+    rbForm.busy.delete(form); why = why ? why + '.' : rbNotSaved; rbForm.failed.set(form, why); rbForm.live.set(id, { form, cid, user, at, why }); rbFormMark(cid);
+    const stay = here && !rbForm.leaving, on = stay && vform===form && view==='voucher' && screen==='app';
+    toastStack.filter(t => t.action && t.action.run===rbSyncClick).forEach(t => dismissToast(t.id)); // one message is enough: the status line keeps the other
+    toast(stay ? why : `Not saved in ${co.name}`, { type:'error', duration:on ? 9000 : 60000, keep:!on, action:on ? null : { label:'Open it', run:() => rbFormOpen(cid) } });
+    if(on){ rbFormUnlock(); refreshVoucherInlineState(); document.getElementById('saveVoucher')?.focus({ preventScroll:true }); document.getElementById('vIssues')?.scrollIntoView({ block:'center' }); }
+    return { ok:false };
+  }
+  s.done = true; rbFormForget(id, cid); if(conv && pendingConvertDoc && pendingConvertDoc.id===conv.id) pendingConvertDoc = null;
+  if(!here && extra) toast(`The note, reversal or bill mark of this voucher was not added, because another company was opened. Please add it in ${co.name}.`, { type:'error', duration:15000 });
+  if(park){
+    const text = `${x.type} voucher for ₹${fmt(amount)} submitted for approval by ${currentUser.name || currentUser.username}`;
+    if(here) logAutomation('⏳', text); else rbLate(cid, 'automationLog', { id:uid('al'), at:new Date().toISOString(), icon:'⏳', text });
+    toast(here ? 'Submitted for approval — an approver needs to review this before it posts' : `Submitted for approval in ${co.name}`, { type:'success' });
+    if(here && typeof dxAutoPostApproval==='function') dxAutoPostApproval(v);
+  } else {
+    if(here){ rbForm.ctx = ctx; try{ logVoucherAudit(F.id ? 'update' : 'create', id, before, voucherAuditSnapshot(v)); } finally { rbForm.ctx = null; } }
+    toast(!here ? `Saved in ${co.name}` : F.id ? '✓ Voucher updated' : rbSavedAs(id, x.type), { type:'success' });
+    if(files.length){
+      // Attachments staged during entry get written now, once the voucher is stored
+      let bad = 0; for(const pa of files) try{ await att.add({ ...attKey, filename:pa.filename, mimeType:pa.mimeType, size:pa.size, dataUrl:pa.dataUrl, uploadedAt:new Date().toISOString(), uploadedBy:(currentUser && currentUser.name) || '' }); }catch(e){ bad++; }
+      const good = files.length - bad;
+      if(good) toast(`${good} attachment${good===1 ? '' : 's'} saved with this voucher${bad ? ` — ${bad} failed (check your connection)` : ''}`, { type:'success' });
+      else toast('Could not save the attachment — check your connection and try again from Day Book');
+    }
+    x.entries.forEach(e => trackLedgerUsage(x.type, e.ledgerId)); // sharpens "Recently Used" for this voucher type
+  }
+  const on = () => currentCompany && currentCompany.id===cid && vform===form && view==='voucher' && screen==='app';
+  if(on() && !park){
+    // a brief "saved" on the button and the balance bar before Day Book opens; everything is stored already
+    const b = document.getElementById('saveVoucher'); s.label = '✓ ' + rbSavedAs(id, x.type); if(b){ b.textContent = s.label; b.classList.add('save-success-pulse'); }
+    document.querySelector('.totals-line.sticky-balance')?.classList.add('just-saved'); await new Promise(r => setTimeout(r, 420));
+  }
+  rbForm.busy.delete(form);
+  if(on()){ vform = null; view = 'daybook'; render(); } else { if(vform===form) vform = null; if(here && screen==='app') teamRedraw(); }
+  return { ok:true, id, park, edited:!!F.id };
+}
+function rbUnsavedLists(){ return [...rbUnsavedOf().values()].some(f => !f.form); }
+// Before the open books are left: store what is still waiting to be stored again, or ask.
+async function rbLeaveOk(ask){
+  if(!currentCompany || !rbUnsavedLists()) return true;
+  await Promise.race([rbRetryUnsaved(), new Promise(r => setTimeout(r, 4000))]); if(!rbUnsavedLists()) return true;
+  return !ask || window.confirm(`Some changes in ${currentCompany.name} are not saved yet, and leaving now loses them.\n\nLeave anyway?`);
+}
+document.addEventListener('click', e => { const el = e.target && e.target.closest && e.target.closest('#sidebarSyncStatus'); if(el) rbSyncClick(); });
+document.addEventListener('keydown', e => { if((e.key==='Enter' || e.key===' ') && e.target && e.target.id==='sidebarSyncStatus'){ e.preventDefault(); rbSyncClick(); } });
+function rbSyncClick(){
+  const s = syncShown(); if(s==='error'){ toast('The last change was refused and is not in your books. Please do it again.'); syncStatus = 'saved'; updateSyncStatusDom(); return; }
+  if(s!=='failed') return; if(rbUnsavedLists()){ rbRetryUnsaved().then(() => { if(!rbUnsavedLists()) toast('✓ Saved', { type:'success' }); }); return; }
+  const f = rbUnsavedOf().get('form'); if(f) f();
+}
+['online', 'offline'].forEach(k => window.addEventListener(k, () => { updateSyncStatusDom(); if(rbBusy()) refreshVoucherInlineState(); if(k==='online') rbRetryUnsaved(); }));
 async function saveCompanyMeta(company){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
-  markSyncSaving();
+  const t = markSyncSaving();
   // The open company's record also carries the books as they were when it was opened. They are saved by their own
   // functions, so leave them out here: writing them back would undo every entry made since.
   const data = currentCompany && company.id===currentCompany.id ? Object.fromEntries(Object.entries(company).filter(([k]) => !BOOK_FIELDS.has(k))) : company;
-  try{ await db.collection('companies').doc(company.id).set(data, {merge:true}); markSyncSaved(); return true; }
-  catch(e){ console.error('saveCompanyMeta failed:', e); toast('Could not save company — ' + (e && (e.code || e.message) || 'unknown error')); markSyncError(); return false; }
+  try{ await db.collection('companies').doc(company.id).set(data, {merge:true}); rbUnsavedDrop(company.id, ['co']); markSyncSaved(t); return true; }
+  catch(e){ if(currentCompany && currentCompany.id===company.id) rbUnsavedAdd(company.id, ['co'], () => saveCompanyMeta(currentCompany)); console.error('saveCompanyMeta failed:', e); toast('Could not save company — ' + (e && (e.code || e.message) || 'unknown error')); markSyncError(t); return false; }
 }
 /* Deletes a company and all of its stored books (ledgers, vouchers, items, stock adjustments —
    all embedded on the same Firestore document, so one delete removes everything). Shared by the
@@ -18933,8 +19289,7 @@ async function enterCompanyApp(company, opts={}){
   currentCompany = company;
   // Round 7 -- a fresh company gets a fresh save-status indicator; don't carry a stale "Saving…"/
   // "Save failed" over from whatever company (or none) was open before.
-  syncStatus = 'saved';
-  syncPendingCount = 0;
+  markSyncReset();
   if(opts.adminViewOnly) adminViewOnlyCompanyId = company.id;
   else recordCompanyOpened(company.id); // Gateway's "recently opened" ordering -- a read-only admin peek doesn't count as genuine usage
   try{ await loadState(books); }
@@ -18944,7 +19299,7 @@ async function enterCompanyApp(company, opts={}){
   // runAutoPostDueTemplates()). A silent no-op unless both are on, so this is a no-op for the vast
   // majority of companies that have never touched the feature.
   const autoPostedCount = runAutoPostDueTemplates();
-  if(autoPostedCount && !opts.adminViewOnly) toast(`🤖 Auto-posted ${autoPostedCount} recurring voucher${autoPostedCount===1?'':'s'} — see Automation Activity to review or undo`, {type:'success'});
+  if(autoPostedCount && !opts.adminViewOnly) rbAutoPost.then(ok => { if(ok) toast(`🤖 Auto-posted ${autoPostedCount} recurring voucher${autoPostedCount===1?'':'s'} — see Automation Activity to review or undo`, {type:'success'}); });
   if(pendingSharedReceiptFile && !opts.adminViewOnly && !isReadOnlyMode()){
     pendingSharedReceiptFile = false;
     openSharedReceiptIntoScan(); // best-effort, see its own comment -- not awaited so it doesn't delay opening the company
@@ -19006,74 +19361,17 @@ function ensureCoreLedgers(){
   }
   return changed;
 }
-async function saveLedgers(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ ledgers: state.ledgers }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save ledgers'); markSyncError(); }
-}
-async function saveVouchers(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ vouchers: state.vouchers }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save vouchers'); markSyncError(); }
-}
-async function saveItems(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ items: state.items }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save items'); markSyncError(); }
-}
-async function saveStockAdjustments(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ stockAdjustments: state.stockAdjustments }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save stock adjustments'); markSyncError(); }
-}
-async function saveWarehouses(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ warehouses: state.warehouses }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save locations'); markSyncError(); }
-}
-async function saveStockTransfers(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ stockTransfers: state.stockTransfers }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save stock transfer'); markSyncError(); }
-}
-async function saveCycleCounts(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ cycleCounts: state.cycleCounts }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the cycle count'); markSyncError(); }
-}
-async function saveLandedCostAllocations(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ landedCostAllocations: state.landedCostAllocations }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the landed cost allocation'); markSyncError(); }
-}
-async function saveCustomerPriceOverrides(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ customerPriceOverrides: state.customerPriceOverrides }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the customer price'); markSyncError(); }
-}
-async function saveBankClears(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ bankClears: state.bankClears }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save reconciliation status'); markSyncError(); }
-}
-async function saveAutomationLog(){
-  // Best-effort like the other save*() helpers, but deliberately silent on failure (no toast) -- this
-  // is a secondary "what did the automation do" trail, not something a user action is waiting on, so
-  // a hiccup here shouldn't interrupt whatever they were actually doing.
-  if(isReadOnlyMode()) return;
-  try{ await db.collection('companies').doc(currentCompany.id).set({ automationLog: state.automationLog }, {merge:true}); }
-  catch(e){ /* logging is best-effort */ }
-}
+async function saveLedgers(){ return rbSaveList(['ledgers'], 'Could not save ledgers'); }
+async function saveItems(){ return rbSaveList(['items'], 'Could not save items'); }
+async function saveStockAdjustments(){ return rbSaveList(['stockAdjustments'], 'Could not save stock adjustments'); }
+async function saveWarehouses(){ return rbSaveList(['warehouses'], 'Could not save locations'); }
+async function saveStockTransfers(){ return rbSaveList(['stockTransfers'], 'Could not save stock transfer'); }
+async function saveCycleCounts(){ return rbSaveList(['cycleCounts'], 'Could not save the cycle count'); }
+async function saveLandedCostAllocations(){ return rbSaveList(['landedCostAllocations'], 'Could not save the landed cost allocation'); }
+async function saveCustomerPriceOverrides(){ return rbSaveList(['customerPriceOverrides'], 'Could not save the customer price'); }
+async function saveBankClears(){ return rbSaveList(['bankClears'], 'Could not save reconciliation status'); }
+// h142: quiet, but a list that was refused is marked in the side menu and stored again later
+async function saveAutomationLog(){ return rbSaveList(['automationLog'], '', 'log'); }
 // Appends one entry to the automation activity feed (see state.automationLog's comment) and persists
 // it. `undo`, if given, is a same-session-only async function -- never serialized/stored -- so the
 // feed still shows history correctly after a reload, it just can't offer Undo on an entry from a
@@ -19090,13 +19388,8 @@ function logAutomation(icon, text, undo){
 // not persisted or put on `state` -- a function can't survive a save/reload, and pretending it could
 // (e.g. by disabling the button silently) would be worse than just not offering Undo after a reload.
 let automationUndoHandlers = {};
-async function saveVoucherAuditLog(){
-  // Best-effort like saveAutomationLog() -- an edit-history hiccup shouldn't block the voucher save
-  // it's recording, so this is deliberately silent on failure.
-  if(isReadOnlyMode()) return;
-  try{ await db.collection('companies').doc(currentCompany.id).set({ voucherAuditLog: state.voucherAuditLog }, {merge:true}); }
-  catch(e){ /* logging is best-effort */ }
-}
+// h142: quiet, but a list that was refused is marked in the side menu and stored again later
+async function saveVoucherAuditLog(){ return rbSaveList(['voucherAuditLog'], '', 'log'); }
 // Compact, human-diffable snapshot of a voucher for the audit trail -- never the full object, just
 // enough to show what changed (date/type/narration/entries/total).
 function voucherAuditSnapshot(v){
@@ -19110,13 +19403,17 @@ function voucherAuditSnapshot(v){
 // Records one create/update/delete against a voucher. `before`/`after` are already-built snapshots
 // (voucherAuditSnapshot()) or null -- callers capture `before` from the voucher as it stood immediately
 // before mutating it, since the update path replaces state.vouchers[idx] wholesale rather than merging.
-function logVoucherAudit(action, voucherId, before, after){
+function rbAuditEntry(action, voucherId, before, after){
   const entry = {
     id: uid('va'), at: new Date().toISOString(), action, voucherId,
     by: currentUser ? currentUser.id : null, byName: currentUser ? (currentUser.name||currentUser.username) : 'Unknown',
     before: before||null, after: after||null,
   };
   try{ const via = typeof rbvViaTake === 'function' ? rbvViaTake() : ''; if(via) entry.via = via; }catch(e){} // 🎙️ saved by the voice assistant
+  return entry;
+}
+function logVoucherAudit(action, voucherId, before, after){
+  const entry = rbAuditEntry(action, voucherId, before, after);
   state.voucherAuditLog.unshift(entry);
   if(state.voucherAuditLog.length>1000) state.voucherAuditLog.length = 1000;
   sealAuditEntryAndSave(entry); // hash-chains this entry to the one before it, then saves (Nov 2026)
@@ -19153,18 +19450,21 @@ async function approvePendingVoucher(pvId){
     toast(`Can't post — vouchers dated on or before ${currentCompany.lockDate} are locked.`);
     return;
   }
-  const v = { id: 'v_' + pv.id, date: pv.date, type: pv.type, narration: pv.narration, entries: pv.entries, createdAt: new Date().toISOString(), approvedBy: currentUser.id, approvedByName: currentUser.name||currentUser.username, submittedBy: pv.submittedBy, submittedByName: pv.submittedByName };
-  if(pv.items) v.items = pv.items;
-  if(pv.currency){ v.currency = pv.currency; v.fxRate = pv.fxRate; v.foreignAmount = pv.foreignAmount; }
-  if(pv.costCenterId) v.costCenterId = pv.costCenterId;
-  if(pv.channel) v.channel = pv.channel;
-  if(pv.arp) v.arp = pv.arp;
-  state.vouchers.push(v);
+  const c = rbCopy(pv), K = rbKeep('pendingVouchers'); // its own copy: what happens to the waiting one no longer matters
+  const v = { id: 'v_' + c.id, date: c.date, type: c.type, narration: c.narration, entries: c.entries, createdAt: new Date().toISOString(), approvedBy: currentUser.id, approvedByName: currentUser.name||currentUser.username, submittedBy: c.submittedBy, submittedByName: c.submittedByName };
+  if(c.items) v.items = c.items;
+  if(c.currency){ v.currency = c.currency; v.fxRate = c.fxRate; v.foreignAmount = c.foreignAmount; }
+  if(c.costCenterId) v.costCenterId = c.costCenterId;
+  if(c.channel) v.channel = c.channel;
+  if(c.arp) v.arp = c.arp;
+  // posted and taken off the waiting list in one write: both happen or neither
+  if(!state.vouchers.some(x=>x.id===v.id)) state.vouchers.push(v);
   state.pendingVouchers.splice(idx,1);
-  await saveVouchers();
-  await savePendingVouchers();
+  try{ if(!(await saveVouchers(K))) return; }
+  catch(e){ if(!e || !e.rbSave) throw e; if(!e.moved) renderCurrentScreen(); return; }
+  if(typeof vxApprovingPv!=='undefined') vxApprovingPv = pvId;
   logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
-  logAutomation('✅', `Approved ${pv.type} voucher for ₹${fmt(v.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${pv.submittedByName||'a user'})`);
+  logAutomation('✅', `Approved ${c.type} voucher for ₹${fmt(c.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${c.submittedByName||'a user'})`);
   toast('✓ Voucher approved and posted', {type:'success'});
   renderCurrentScreen();
 }
@@ -19175,138 +19475,32 @@ async function rejectPendingVoucher(pvId){
   if(idx<0) return;
   const pv = state.pendingVouchers[idx];
   if(!confirm(`Reject this ${pv.type} voucher for ₹${fmt(pv.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))}? It will not be posted.`)) return;
-  state.pendingVouchers.splice(idx,1);
-  await savePendingVouchers();
+  if(!(await rbPendDrop([pvId]))){ renderCurrentScreen(); return; }
   logAutomation('🚫', `Rejected ${pv.type} voucher for ₹${fmt(pv.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${pv.submittedByName||'a user'}) by ${currentUser.name||currentUser.username}`);
   toast('Voucher rejected', {type:'success'});
   renderCurrentScreen();
 }
-async function saveReconciliations(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ reconciliations: state.reconciliations }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save reconciliation history'); markSyncError(); }
-}
-async function saveRecurringTemplates(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ recurringTemplates: state.recurringTemplates }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save recurring templates'); markSyncError(); }
-}
-async function savePendingVouchers(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ pendingVouchers: state.pendingVouchers }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the pending approval'); markSyncError(); }
-}
-async function saveFixedAssets(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ fixedAssets: state.fixedAssets }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save fixed asset register'); markSyncError(); }
-}
-async function saveCostCenters(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ costCenters: state.costCenters }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save cost centers'); markSyncError(); }
-}
-async function saveCostCategories(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ costCategories: state.costCategories }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save cost categories'); markSyncError(); }
-}
-async function saveCostCenterClasses(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ costCenterClasses: state.costCenterClasses }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save cost center classes'); markSyncError(); }
-}
-async function saveBankRules(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ bankRules: state.bankRules }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save bank rules'); markSyncError(); }
-}
-async function saveScenarios(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ scenarios: state.scenarios }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save scenarios'); markSyncError(); }
-}
-async function saveCurrencies(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ currencies: state.currencies }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save currencies'); markSyncError(); }
-}
-async function saveBudgets(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ budgets: state.budgets }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save budgets'); markSyncError(); }
-}
-async function saveEmployees(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ employees: state.employees }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save employees'); markSyncError(); }
-}
-async function saveSalaryVouchers(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ salaryVouchers: state.salaryVouchers }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save salary vouchers'); markSyncError(); }
-}
-async function saveEmployeeLoans(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ employeeLoans: state.employeeLoans }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save employee loans'); markSyncError(); }
-}
-async function saveFnfSettlements(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ fnfSettlements: state.fnfSettlements }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save settlements'); markSyncError(); }
-}
-async function saveQuotations(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ quotations: state.quotations }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save quotations'); markSyncError(); }
-}
-async function saveSalesOrders(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ salesOrders: state.salesOrders }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save sales orders'); markSyncError(); }
-}
-async function savePurchaseOrders(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ purchaseOrders: state.purchaseOrders }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save purchase orders'); markSyncError(); }
-}
-async function saveDeliveryChallans(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ deliveryChallans: state.deliveryChallans }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save delivery challans'); markSyncError(); }
-}
-async function saveTaxDeductions(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ taxDeductions: state.taxDeductions }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save TDS/TCS records'); markSyncError(); }
-}
-async function saveDocVault(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ docVaultSalt: state.docVaultSalt, docVaultVerifier: state.docVaultVerifier||null, docVaultIter: state.docVaultIter||null, docVaultCheck: state.docVaultCheck||null }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the document vault setup'); markSyncError(); }
-}
+async function saveReconciliations(){ return rbSaveList(['reconciliations'], 'Could not save reconciliation history'); }
+async function saveRecurringTemplates(){ return rbSaveList(['recurringTemplates'], 'Could not save recurring templates'); }
+async function savePendingVouchers(quiet){ return rbSaveList(['pendingVouchers'], 'Could not save the pending approval', quiet===true); }
+async function saveFixedAssets(){ return rbSaveList(['fixedAssets'], 'Could not save fixed asset register'); }
+async function saveCostCenters(){ return rbSaveList(['costCenters'], 'Could not save cost centers'); }
+async function saveCostCategories(){ return rbSaveList(['costCategories'], 'Could not save cost categories'); }
+async function saveCostCenterClasses(){ return rbSaveList(['costCenterClasses'], 'Could not save cost center classes'); }
+async function saveBankRules(){ return rbSaveList(['bankRules'], 'Could not save bank rules'); }
+async function saveScenarios(){ return rbSaveList(['scenarios'], 'Could not save scenarios'); }
+async function saveCurrencies(){ return rbSaveList(['currencies'], 'Could not save currencies'); }
+async function saveBudgets(){ return rbSaveList(['budgets'], 'Could not save budgets'); }
+async function saveEmployees(){ return rbSaveList(['employees'], 'Could not save employees'); }
+async function saveSalaryVouchers(){ return rbSaveList(['salaryVouchers'], 'Could not save salary vouchers'); }
+async function saveEmployeeLoans(){ return rbSaveList(['employeeLoans'], 'Could not save employee loans'); }
+async function saveFnfSettlements(){ return rbSaveList(['fnfSettlements'], 'Could not save settlements'); }
+async function saveQuotations(){ return rbSaveList(['quotations'], 'Could not save quotations'); }
+async function saveSalesOrders(){ return rbSaveList(['salesOrders'], 'Could not save sales orders'); }
+async function savePurchaseOrders(){ return rbSaveList(['purchaseOrders'], 'Could not save purchase orders'); }
+async function saveDeliveryChallans(){ return rbSaveList(['deliveryChallans'], 'Could not save delivery challans'); }
+async function saveTaxDeductions(){ return rbSaveList(['taxDeductions'], 'Could not save TDS/TCS records'); }
+async function saveDocVault(){ return rbSaveList(['docVaultSalt', 'docVaultVerifier', 'docVaultIter', 'docVaultCheck'], 'Could not save the document vault setup'); }
 
 /* ---------------- Voucher Attachments (bill/receipt upload) ----------------
    Unlike every other data array in this app, attachments do NOT live as a field on the single
@@ -20017,7 +20211,7 @@ function ensureDefaultSalesLedger(){
   return l.id;
 }
 async function postDepreciationForFY(assetId, fyLabel){
-  const asset = state.fixedAssets.find(a=>a.id===assetId);
+  const asset = state.fixedAssets.find(a=>a.id===assetId), K = rbKeep('fixedAssets');
   if(!asset) return;
   if((asset.postedFYs||[]).includes(fyLabel)){ toast(`Depreciation for FY ${fyLabel} is already posted for this asset`); return; }
   const amt = assetDepreciationForFY(asset, fyLabel);
@@ -20034,8 +20228,7 @@ async function postDepreciationForFY(assetId, fyLabel){
     fromFixedAsset: asset.id,
   });
   asset.postedFYs = [...(asset.postedFYs||[]), fyLabel];
-  await saveVouchers();
-  await saveFixedAssets();
+  await saveVouchers(K);
   toast(`Posted ₹${fmt(amt)} depreciation for ${asset.name}`);
 }
 
@@ -20069,7 +20262,7 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
   else if(wdv < -0.005) entries.push({ledgerId: ledger.id, dr:-wdv, cr:0});
   if(proceeds > 0.005) entries.push({ledgerId: depositToLedgerId, dr:proceeds, cr:0});
   let plLedger = null, plCreated = false;
-  if(Math.abs(profitLoss) >= 0.5){
+  if(Math.abs(profitLoss) >= 0.005){ // also a few paise: without its line the two sides would differ
     const ensured = ensureLedgerByName('Profit/Loss on Sale of Assets', 'dinc');
     plLedger = ensured.ledger; plCreated = ensured.created;
     if(profitLoss > 0) entries.push({ledgerId: plLedger.id, dr:0, cr:profitLoss});
@@ -20080,14 +20273,13 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
     narration: `Disposal of asset — ${asset.name} (book value ₹${fmt(wdv)}, proceeds ₹${fmt(proceeds)})`,
     entries, createdAt: new Date().toISOString(), fromFixedAsset: asset.id, isAssetDisposal: true,
   });
+  const K = rbKeep('fixedAssets');
   asset.disposedAt = date;
   asset.disposalBookValue = wdv;
   asset.disposalProceeds = proceeds;
   asset.disposalProfitLoss = profitLoss;
   asset.active = false;
-  if(plCreated) await saveLedgers();
-  await saveVouchers();
-  await saveFixedAssets();
+  await saveVouchers(K);
   toast(`Disposed ${asset.name} — ${profitLoss>=0?'profit':'loss'} of ₹${fmt(Math.abs(profitLoss))} on sale`, {type:'success'});
 }
 
@@ -21567,19 +21759,19 @@ async function createReconciliationAdjustment(ledgerId, asOfDate, statementBalan
     id: uid('v'), date: asOfDate, type: 'Journal', narration: pv.narration,
     entries, createdAt: new Date().toISOString(), fromReconciliation: true,
   };
+  const K = rbKeep('bankClears');
   state.vouchers.push(v);
   toggleBankClear(ledgerId, v.id, asOfDate, {
     autoMatched: true, matchConfidence: 90,
     matchReason: `AI-proposed adjustment to clear the reconciliation difference — ${explanation.headline}`,
   });
-  await saveLedgers();
-  await saveVouchers();
+  await saveVouchers(K);
   logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
   const bankName = ledgerOf(ledgerId).name;
   logAutomation('🤖', `AI posted a ₹${fmt(pv.amount)} reconciliation adjustment (${pv.ledgerName}) on ${bankName} and marked it Cleared`, async ()=>{
-    state.vouchers = state.vouchers.filter(x=>x.id!==v.id);
+    const K = rbKeep('bankClears'); state.vouchers = state.vouchers.filter(x=>x.id!==v.id);
     toggleBankClear(ledgerId, v.id, asOfDate);
-    await saveVouchers();
+    await saveVouchers(K);
   });
   toast('✓ Adjustment entry posted and cleared', {type:'success'});
 }
@@ -21634,7 +21826,9 @@ function entriesForRecurringSales(t){
 // Generates a voucher for every elapsed due date of every active template, up to today — so if the
 // books haven't been opened in a while, catching up creates one voucher per missed period rather
 // than just one. Returns how many vouchers were created.
-function generateDueVouchers(){
+// h142: the vouchers and the new due dates are stored together; the edit history follows once they are stored.
+async function generateDueVouchers(){
+  const K = rbKeep('recurringTemplates');
   const today = new Date().toISOString().slice(0,10);
   const now = new Date().toISOString();
   let count = 0;
@@ -21642,6 +21836,7 @@ function generateDueVouchers(){
     if(!t.active) continue;
     let guard = 0;
     while(t.nextDueDate && t.nextDueDate<=today && guard<60){
+      if(currentCompany.lockDate && t.nextDueDate<=currentCompany.lockDate){ toast(`${t.name}: ${rbDate(t.nextDueDate)} is in the locked period, so it was left out`); break; }
       if(t.type==='Sales' && t.items && t.items.length){
         if(t.partyLedgerId && t.taxableLedger){
           const v = {
@@ -21650,7 +21845,7 @@ function generateDueVouchers(){
             items: t.items.map(it=>({...it})), createdAt: now, fromRecurring: t.id,
           };
           state.vouchers.push(v);
-          logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
+          rbAuditSaved('create', v.id);
           count++;
         }
       } else {
@@ -21662,7 +21857,7 @@ function generateDueVouchers(){
             createdAt: now, fromRecurring: t.id,
           };
           state.vouchers.push(v);
-          logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
+          rbAuditSaved('create', v.id);
           count++;
         }
       }
@@ -21671,8 +21866,7 @@ function generateDueVouchers(){
       guard++;
     }
   }
-  if(count){ saveVouchers(); }
-  saveRecurringTemplates();
+  if(count) await saveVouchers(K); else await saveRecurringTemplates();
   return count;
 }
 
@@ -21697,6 +21891,7 @@ function autoPostEligibleAmount(t){
 // to 🔁 Automation Activity with its own one-click Undo, on top of the normal voucher audit trail, and
 // it still defers to the company's Approval Rules and Year-End lock date -- opting in to auto-post never
 // lets a voucher skip a control the owner has separately turned on. Returns how many it posted.
+let rbAutoPost = Promise.resolve(true); // the save of the last auto-post: true when it was stored
 function runAutoPostDueTemplates(){
   if(isReadOnlyMode()) return 0;
   const s = currentCompany && currentCompany.autoPostSettings;
@@ -21704,7 +21899,7 @@ function runAutoPostDueTemplates(){
   const ceiling = Number(s.ceiling)||0;
   const today = new Date().toISOString().slice(0,10);
   const now = new Date().toISOString();
-  let count = 0;
+  let count = 0; const K = rbKeep('recurringTemplates'), after = [];
   for(const t of state.recurringTemplates){
     if(!t.active || !t.autoPost) continue;
     let guard = 0;
@@ -21725,20 +21920,21 @@ function runAutoPostDueTemplates(){
       // the id comes from the template and the date: when two people open the company together, it is still one entry
       const v = { id: `v_${t.id}_${dueDate}`, date: dueDate, type, narration: t.narration || t.name, entries, ...extra, createdAt: now, fromRecurring: t.id, autoPosted: true };
       state.vouchers.push(v);
-      logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
+      rbAuditSaved('create', v.id);
       const prevNextDue = t.nextDueDate, prevLastGen = t.lastGeneratedDate;
       t.lastGeneratedDate = t.nextDueDate;
       t.nextDueDate = advanceDate(t.nextDueDate, t.frequency);
-      logAutomation('🤖', `Auto-posted "${t.name}" — ₹${fmt(amt)} ${type} for ${dueDate} (under your ₹${fmt(ceiling)} auto-post ceiling)`, async ()=>{
+      after.push(() => logAutomation('🤖', `Auto-posted "${t.name}" — ₹${fmt(amt)} ${type} for ${dueDate} (under your ₹${fmt(ceiling)} auto-post ceiling)`, async ()=>{
+        const K = rbKeep('recurringTemplates'), t2 = state.recurringTemplates.find(x=>x.id===t.id) || t;
         state.vouchers = state.vouchers.filter(x=>x.id!==v.id);
-        t.nextDueDate = prevNextDue; t.lastGeneratedDate = prevLastGen;
-        await saveVouchers(); await saveRecurringTemplates();
-      });
+        t2.nextDueDate = prevNextDue; t2.lastGeneratedDate = prevLastGen;
+        await saveVouchers(K);
+      }));
       count++;
       guard++;
     }
   }
-  if(count){ saveVouchers(); saveRecurringTemplates(); }
+  if(count) rbAutoPost = saveVouchers(K).then(ok => { if(ok) after.forEach(f => f()); return !!ok; }, e => { if(!e || !e.rbSave) console.error(e); return false; });
   return count;
 }
 
@@ -25371,6 +25567,7 @@ async function saveLandedCostAllocation({ purchaseVoucherId, charges, basis, pai
     charges: charges.map(c=>({label:c.label||'Charge', amount:Number(c.amount)||0})),
     totalCharge: r2(totalCharge), basis, allocations, paymentVoucherId: null, createdAt: new Date().toISOString(),
   };
+  const K = rbKeep('landedCostAllocations');
   if(paidFromLedgerId){
     const landedLedgerId = ensureLandedCostLedger();
     const pv = { id: uid('v'), date: lc.date, type:'Payment', narration:`Landed cost on ${v.narration||'Purchase'} (${charges.map(c=>c.label).filter(Boolean).join(', ')||'freight/customs'})`,
@@ -25379,7 +25576,7 @@ async function saveLandedCostAllocation({ purchaseVoucherId, charges, basis, pai
     lc.paymentVoucherId = pv.id;
   }
   state.landedCostAllocations.push(lc);
-  await Promise.all([saveLandedCostAllocations(), paidFromLedgerId ? saveVouchers() : Promise.resolve()]);
+  if(paidFromLedgerId) await saveVouchers(K); else await saveLandedCostAllocations();
   return lc;
 }
 // FIFO / Weighted-Average costing engine (round: Inventory Advanced Update, Oct 2026) -- replaces
@@ -26168,10 +26365,7 @@ function einvDecodeJwtPayload(tok){
 }
 function einvRegister(){ return state.einvoiceRegister || (state.einvoiceRegister = {}); }
 async function saveEinvoiceRegister(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ einvoiceRegister: einvRegister() }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save the e-invoice register'); markSyncError(); }
+  return rbSaveList(['einvoiceRegister'], 'Could not save the e-invoice register', false, () => ({ einvoiceRegister:einvRegister() }));
 }
 // Accepts one response object, an array of them, or {data:...}/{results:[...]} wrappers.
 function einvImportResponses(json){
@@ -33274,17 +33468,20 @@ function rbvReadback(){
   return `${s}, dated ${abFmtD(vform.date)}${vform.narration ? `, for “${vform.narration}”` : ''}.${w.length ? ` Careful: ${w.join('; ')}. Shall I still save it?` : ' Shall I save it?'}`;
 }
 function rbvDoSave(){
-  const ids = new Set((state.vouchers || []).map(v => v.id)), editId = vform && vform.id, snap = editId ? JSON.stringify((state.vouchers || []).find(v => v.id === editId) || null) : '';
+  const editId = vform && vform.id, was = rbForm.run;
   rbvViaMark(); try{ voucherTrySave(); }catch(e){}
   rbvSet({ st: 'thinking' });
-  setTimeout(() => { if(!rbv.on) return;
-    const nv = (state.vouchers || []).find(v => !ids.has(v.id)), edited = editId && JSON.stringify((state.vouchers || []).find(v => v.id === editId) || null) !== snap;
-    const ok = !!nv || !!edited;
+  // "Saved" is said only when the database has it
+  const run = rbForm.run!==was ? rbForm.run : null;
+  Promise.all([run, new Promise(r => setTimeout(r, 900))]).then(([r]) => { if(!rbv.on) return;
+    if(r && !r.ok){ rbvSay('It could not be saved. Everything you said is still on the form. Say “save it” to try again.', 'en'); return; }
+    if(r && r.park){ rbv.draft = false; rbv.invQ = ''; rbv.restore = null; if(!rbvNextQueued('Sent for approval.')) rbvSay('Sent for approval. An approver has to look at it before it is in the books. What next?', 'en'); return; }
+    const ok = !!r, edited = ok && r.edited, nv = ok && !edited ? (state.vouchers || []).find(v => v.id === r.id) : null;
     if(ok){ rbv.draft = false; rbv.invQ = ''; rbv.lastSaved = nv ? nv.id : editId; rbv.restore = null; }
     if(ok && rbvNextQueued(edited && !nv ? 'Changes saved.' : 'Saved.')) return;
     const im = ok && nv ? rbvInvoiceMsg(nv) : null;
     if(im){ rbv.msgGen = rbv.gen; rbv.msg = { text: im.text, phone: im.phone, email: im.email, subject: im.subject }; rbvSay(`Saved. Say “send it on WhatsApp” or “open email” to share the invoice with ${im.name} — nothing is sent until you press send yourself. Or say “undo that” if it was a mistake.`, 'en'); return; }
-    rbvSay(ok ? (edited && !nv ? 'Changes saved. What next?' : 'Saved. Say “undo that” if it was a mistake. What next?') : 'It isn’t saved yet — something on the form still needs filling in. I’ve put the cursor there.', 'en'); }, 900);
+    rbvSay(ok ? (edited && !nv ? 'Changes saved. What next?' : 'Saved. Say “undo that” if it was a mistake. What next?') : 'It isn’t saved yet — something on the form still needs filling in. I’ve put the cursor there.', 'en'); });
 }
 // Changes to the voucher form that is open on screen. Returns what to say, '' when already handled, or null when it isn't about the form.
 function rbvFormEdit(t, raw){
@@ -33766,18 +33963,20 @@ async function rbvDeleteVoucher(id){
   if(hpSum(id)) return HP_SAY;
   if((state.salaryVouchers || []).some(sv => sv.voucherId === id)) return 'That is a payroll entry — remove it from the Payroll screen so the payslip stays in step.';
   const idx = state.vouchers.findIndex(x => x.id === id), removed = state.vouchers[idx], snap = voucherAuditSnapshot(removed);
-  const cancelledInv = removed.type === 'Sales' ? recordCancelledInvoice(removed) : null;
-  state.vouchers = state.vouchers.filter(x => x.id !== id); await saveVouchers();
+  const K = removed.type === 'Sales' ? rbKeep('co:cancelledInvoices') : undefined, cancelledInv = removed.type === 'Sales' ? recordCancelledInvoice(removed) : null;
+  state.vouchers = state.vouchers.filter(x => x.id !== id);
+  try{ await saveVouchers(K); }catch(e){ if(!e || !e.rbSave) throw e; return 'It could not be deleted, because the change was not saved. The entry is still in your books.'; }
   if(cancelledInv) await saveCompanyMeta(currentCompany);
   try{ logVoucherAudit('delete', id, snap, null); }catch(e){}
   let removedTax = [];
   if((state.taxDeductions || []).some(t => t.voucherId === id)){ removedTax = state.taxDeductions.filter(t => t.voucherId === id); state.taxDeductions = state.taxDeductions.filter(t => t.voucherId !== id); await saveTaxDeductions(); }
   rbv.restore = async () => {
     if((state.vouchers || []).some(x => x.id === id)) return 'It’s already back.';
+    const K = rbKeep(...(cancelledInv ? ['co:cancelledInvoices'] : []), ...(removedTax.length ? ['taxDeductions'] : []));
     state.vouchers.splice(Math.min(idx, state.vouchers.length), 0, removed);
-    if(cancelledInv){ currentCompany.cancelledInvoices = (currentCompany.cancelledInvoices || []).filter(c => c.voucherId !== removed.id); await saveCompanyMeta(currentCompany); }
-    if(removedTax.length){ state.taxDeductions = state.taxDeductions.concat(removedTax); await saveTaxDeductions(); }
-    await saveVouchers(); try{ logVoucherAudit('create', id, null, snap); }catch(e){} render(); return 'Restored — the entry is back.';
+    if(cancelledInv) currentCompany.cancelledInvoices = (currentCompany.cancelledInvoices || []).filter(c => c.voucherId !== removed.id);
+    if(removedTax.length) state.taxDeductions = state.taxDeductions.concat(removedTax);
+    try{ await saveVouchers(K); }catch(e){ if(!e || !e.rbSave) throw e; return 'It could not be brought back, because the change was not saved. Please try again.'; } try{ logVoucherAudit('create', id, null, snap); }catch(e){} render(); return 'Restored — the entry is back.';
   };
   rbv.lastSaved = null; render();
   return `Deleted ${rbvVoucherSay(removed)}.${cancelledInv ? ` Its invoice number is kept as cancelled for tax records.` : ''} Say “bring it back” if that was a mistake.`;
@@ -37164,7 +37363,8 @@ function sidebarNotificationBell(){
 // element's class/text in place.
 function sidebarSyncStatusIndicator(){
   if(!currentCompany) return '';
-  return `<div class="sidebar-sync-status ${syncStatus}" id="sidebarSyncStatus" role="status" aria-live="polite">
+  const cls = SYNC_WORDS[syncShown()][0];
+  return `<div class="sidebar-sync-status ${cls}" id="sidebarSyncStatus" role="status" aria-live="polite" ${cls==='error' ? 'tabindex="0"' : ''}>
     <span class="sidebar-sync-dot" aria-hidden="true"></span>
     <span class="sidebar-sync-label">${escapeHtml(syncStatusLabel())}</span>
   </div>`;
@@ -37371,6 +37571,7 @@ function sidebarUserMenu(){
 // here so both triggers land on the exact same full teardown rather than two copies drifting apart.
 async function performFullLogout(){
   const wasDemo = isDemoUser;
+  await rbLeaveOk(); // lists that were refused get one more try
   try{ localStorage.removeItem(IDLE_STORE_KEY); }catch(e){}
   idleHideWarning();
   stopForceLogoutPoll();
@@ -37397,8 +37598,7 @@ async function performFullLogout(){
   diReplyTo = null; diFilesOpen = false; diReceipts = {}; diReceiptsSentFor = new Set();
   currentCompany = null;
   sidebarPopoverOpen = false;
-  syncStatus = 'saved';
-  syncPendingCount = 0;
+  markSyncReset();
   if(wasDemo){
     screen = 'landing';
     renderLanding();
@@ -49481,7 +49681,7 @@ async function importCommit(){
   // carry the answer chosen on the preview. A new voucher is marked Cleared too, because the statement itself confirms it.
   // Cash ledgers have no "cleared" concept, so nothing is matched or ticked there.
   const isBankLedger = !!ledgerOf(primaryId) && bucketOf(ledgerOf(primaryId))==='bank';
-  const now = new Date().toISOString();
+  const now = new Date().toISOString(), K = rbKeep('bankClears'), after = []; // after: lines for the automation log, once everything is stored
   let created = 0, matched = 0, left = 0;
   importState.transactions.forEach((t, i)=>{
     const p = plan[i], act = importAct(i);
@@ -49490,10 +49690,10 @@ async function importCommit(){
       const id = act.slice(6), auto = p.k==='match' && p.b.voucherId===id;
       if(!isBankLedger || isBankClear(primaryId, id) || !state.vouchers.some(v=>v.id===id)){ left++; return; }
       toggleBankClear(primaryId, id, t.date, {autoMatched:true, matchConfidence:auto ? p.conf : 100, matchReason:auto ? p.why : 'You chose this entry for the bank line', line:bankLineMark(t)});
-      logAutomation('🔗', `Matched an imported bank row (₹${fmt(t.amount)}, ${t.date}) to an existing voucher and marked it Cleared on Reconcile`, async ()=>{
+      after.push(() => logAutomation('🔗', `Matched an imported bank row (₹${fmt(t.amount)}, ${t.date}) to an existing voucher and marked it Cleared on Reconcile`, async ()=>{
         if(isBankClear(primaryId, id)) toggleBankClear(primaryId, id, t.date);
         await saveBankClears();
-      });
+      }));
       matched++;
       return;
     }
@@ -49515,19 +49715,18 @@ async function importCommit(){
     });
     if(isBankLedger){
       toggleBankClear(primaryId, newVoucherId, t.date, {autoMatched:true, matchConfidence:100, matchReason:'Created directly from the imported bank statement row', line});
-      logAutomation('📥', `Created a new ${type} voucher (₹${fmt(t.amount)}, ${t.date}) from an imported bank row and marked it Cleared`, async ()=>{
-        state.vouchers = state.vouchers.filter(v=>v.id!==newVoucherId);
+      after.push(() => logAutomation('📥', `Created a new ${type} voucher (₹${fmt(t.amount)}, ${t.date}) from an imported bank row and marked it Cleared`, async ()=>{
+        const K = rbKeep('bankClears'); state.vouchers = state.vouchers.filter(v=>v.id!==newVoucherId);
         if(isBankClear(primaryId, newVoucherId)) toggleBankClear(primaryId, newVoucherId, t.date);
-        await saveVouchers();
-        await saveBankClears();
-      });
+        await saveVouchers(K);
+      }));
     }
     created++;
   });
 
   await saveLedgers();
-  await saveVouchers();
-  if(isBankLedger) await saveBankClears();
+  if(!(await saveVouchers(K))) return;
+  after.reverse().forEach(f => f());
   const matchNote = matched ? ` — ${matched} already in your books were matched to the statement and marked Cleared instead of duplicated` : '';
   toast(`Imported ${created} voucher${created===1?'':'s'}${matchNote}${left ? ` — ${left} left out` : ''}`);
   modal = null;
@@ -50536,12 +50735,14 @@ function voucherExplainBlocked(){
   voucherFocusIssue(b[0]);
 }
 function voucherTrySave(){
+  if(rbBusy()) return; // it is being saved
   const btn = document.getElementById('saveVoucher');
   if(btn && !btn.disabled && !voucherBlockingIssues().length) btn.click();
   else voucherExplainBlocked();
 }
 function voucherIssuesHtml(issues){
   if(isReadOnlyMode()) return '';
+  const note = rbFormNote(); if(rbBusy()) return '<span class="v-issues-lead">' + escapeHtml(note) + '</span>';
   const blocking = issues.filter(x=>x.blocking), warns = issues.filter(x=>!x.blocking);
   const chip = (x, i) => '<button type="button" class="v-issue ' + x.tone + '" data-v-issue="' + i + '"><span class="vi-ico" aria-hidden="true">' + (x.tone === 'error' ? '✕' : x.tone === 'warn' ? '!' : '○') + '</span>' + escapeHtml(x.msg) + '</button>';
   let html = '';
@@ -50551,6 +50752,7 @@ function voucherIssuesHtml(issues){
     html += '<span class="v-issues-ok">✓ Ready to save</span><span class="v-issues-keys"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>';
   }
   if(warns.length) html += issues.map((x, i)=> x.blocking ? '' : chip(x, i)).join('');
+  if(note) html = '<span class="field-msg error">' + escapeHtml(note) + '</span>' + html;
   return html;
 }
 function voucherTotalsInnerHtml(dr, cr, justBalanced){
@@ -50591,7 +50793,8 @@ function refreshVoucherInlineState(){
   const holder = document.getElementById('vIssues');
   if(holder){ holder.innerHTML = voucherIssuesHtml(issues); holder._issues = issues; }
   const saveBtn = document.getElementById('saveVoucher');
-  if(saveBtn && !/…$/.test(saveBtn.textContent) && !/Saved/.test(saveBtn.textContent)){
+  if(rbBusy()) rbFormLock();
+  else if(saveBtn && !/…$/.test(saveBtn.textContent) && !/Saved/.test(saveBtn.textContent)){
     saveBtn.disabled = blocking.length > 0 || isReadOnlyMode();
   }
   const dateEl = document.getElementById('vdate');
@@ -50979,7 +51182,7 @@ function viewVoucher(){
 
         <div class="v-issues" id="vIssues" role="status" aria-live="polite">${voucherIssuesHtml(vIssues)}</div>
         <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn" id="saveVoucher" title="Shortcut: Ctrl+Enter or Alt+S" ${canSave?'':'disabled'}>${editing?'Update Voucher':'Save Voucher'}</button>
+          <button class="btn" id="saveVoucher" title="Shortcut: Ctrl+Enter or Alt+S" ${canSave && !rbBusy()?'':'disabled'}>${rbBusy() ? escapeHtml(rbBusyLabel(rbBusy())) : rbForm.failed.has(vform) ? 'Try again' : editing?'Update Voucher':'Save Voucher'}</button>
           ${isReadOnlyMode() ? `<div class="muted" style="font-size:12px;width:100%;margin-top:2px;">${escapeHtml(readOnlyToastMessage())}</div>` : ''}
           <button class="btn secondary" id="resetVoucher" type="button" title="Shortcut: Alt+R">${editing?'Cancel Edit':'Clear'}</button>
           ${vform.type==='Sales' ? `<button class="btn secondary" id="printBillBtn" type="button">🖨️ Generate &amp; Print Bill</button>
@@ -52355,6 +52558,7 @@ async function archiveFY(fy){
   // mutated or removed -- archiving oldest-closed-year-first means these are exactly the figures
   // as they stood at the START of this FY (any older FY is either already archived, with its own
   // effect already folded in here, or never existed).
+  const K = rbKeep('ledgers', 'items', 'stockAdjustments', 'co:archivedFYs');
   const ledgerOpeningSnapshot = {};
   state.ledgers.forEach(l=> ledgerOpeningSnapshot[l.id] = l.opening||0);
   const itemOpeningSnapshot = {};
@@ -52394,7 +52598,7 @@ async function archiveFY(fy){
   try{
     await db.collection('companies').doc(currentCompany.id).collection('archives').doc(fy).set(archiveDoc);
   }catch(e){
-    toast('Could not save the archive — nothing was changed.');
+    rbKeepBack(K); toast('Could not save the archive — nothing was changed.');
     return;
   }
 
@@ -52408,7 +52612,7 @@ async function archiveFY(fy){
   const idx = companies.findIndex(c=>c.id===currentCompany.id);
   if(idx>-1) companies[idx] = currentCompany;
 
-  await Promise.all([saveLedgers(), saveItems(), saveVouchers(), saveStockAdjustments(), saveCompanyMeta(currentCompany)]);
+  await saveVouchers(K); // one write: the year leaves the open books and its totals go into the openings, or nothing changes
   archivedFYCache[fy] = archiveDoc;
   if(activeFY === fy) activeFY = null; // don't leave the user stranded viewing an FY that no longer has live data
   logAudit('archiveFY', `Archived FY ${fy} for ${currentCompany.name} — ${toArchive.length} vouchers`, null, null);
@@ -52681,11 +52885,8 @@ function rocNormalize(s){
 }
 function rocData(){ return state.secretarial = rocNormalize(state.secretarial); }
 async function saveSecretarial(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
   rocObsCache.key = '';
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ secretarial: rocData() }, {merge:true}); markSyncSaved(); return true; }
-  catch(e){ toast('Could not save ROC records'); markSyncError(); return false; }
+  return rbSaveList(['secretarial'], 'Could not save ROC records', false, () => ({ secretarial:rocData() }));
 }
 
 function rocEntityFromConstitution(c){
@@ -53602,10 +53803,7 @@ function spendData(){
   return s;
 }
 async function saveSpendControl(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ spendControl: spendData() }, {merge:true}); markSyncSaved(); }
-  catch(e){ toast('Could not save Spend Control records'); markSyncError(); }
+  return rbSaveList(['spendControl'], 'Could not save Spend Control records', false, () => ({ spendControl:spendData() }));
 }
 function spendNextNo(prefix, list){ const n = list.reduce((m,x)=>Math.max(m, Number(String(x.no||'').split('-')[1])||0), 0) + 1; return `${prefix}-${String(n).padStart(4,'0')}`; }
 function spendClaimStatus(c){
@@ -60222,6 +60420,7 @@ function reportDataIntegrity(){
         </tr>`).join('')}
       </table>
     </div></div>`}
+    ${rbUnevenPanel()}
     <p class="muted" style="font-size:12px;">Checked ${state.vouchers.length} vouchers, ${state.ledgers.length} ledgers, ${state.budgets.length} budgets, ${state.fixedAssets.length} fixed assets, ${state.employees.length} employees and ${state.taxDeductions.length} TDS/TCS records. This scan only catches cross-reference and balance problems — it can't tell you if an amount is simply wrong.</p>
   `;
 }
@@ -61611,11 +61810,8 @@ function gstccToday(){ return (typeof window!=='undefined' && window.__gstToday)
 function gstccNorm(s){ s = (s && typeof s==='object') ? s : {}; if(!s.returns || typeof s.returns!=='object') s.returns = {}; if(!s.settings || typeof s.settings!=='object') s.settings = {}; return s; }
 function gstccData(){ return state.gstCompliance = gstccNorm(state.gstCompliance); }
 async function saveGstCompliance(){
-  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
   gstccCache.key = '';
-  markSyncSaving();
-  try{ await db.collection('companies').doc(currentCompany.id).set({ gstCompliance: gstccData() }, {merge:true}); markSyncSaved(); return true; }
-  catch(e){ toast('Could not save GST compliance records'); markSyncError(); return false; }
+  return rbSaveList(['gstCompliance'], 'Could not save GST compliance records', false, () => ({ gstCompliance:gstccData() }));
 }
 function gstccIso(y,m,d){ const dt = new Date(y, m-1, d); return `${dt.getFullYear()}-${gstPad2(dt.getMonth()+1)}-${gstPad2(dt.getDate())}`; }
 function gstccDays(a,b){ return Math.round((new Date(b+'T00:00:00') - new Date(a+'T00:00:00'))/86400000); }
@@ -64048,7 +64244,9 @@ function auditEntryHash(e){
 }
 let auditSealQueue = Promise.resolve();
 function sealAuditEntryAndSave(entry){
+  const cid = currentCompany && currentCompany.id;
   auditSealQueue = auditSealQueue.then(async ()=>{
+    if(!currentCompany || currentCompany.id!==cid){ if(cid && currentUser) rbLate(cid, 'voucherAuditLog', entry); return; } // the company was left meanwhile
     try{
       const log = state.voucherAuditLog || [];
       const idx = log.indexOf(entry);
@@ -64063,7 +64261,7 @@ function sealAuditEntryAndSave(entry){
         entry.hash = await auditEntryHash(entry);
       }
     }catch(e){ console.warn('audit seal failed', e); }
-    await saveVoucherAuditLog();
+    try{ await saveVoucherAuditLog(); }catch(e){ if(!e || !e.rbSave) console.error(e); }
   });
   return auditSealQueue;
 }
@@ -67422,7 +67620,8 @@ function attachHandlers(){
       const {ledger: salariesLedger, created: salaryLedgerJustCreated} = ensureLedgerByName(EMPLOYEE_SALARY_LEDGER_NAME, 'iexp');
       let anyLedgerCreated = salaryLedgerJustCreated;
       let anyLoanTouched = false;
-      const now = new Date().toISOString();
+      const now = new Date().toISOString(), K = rbKeep('salaryVouchers', 'employeeLoans');
+      const gb = document.getElementById('generatePayrollBtn'); if(gb) gb.disabled = true;
       eligible.forEach(e=>{
         const lopDays = Math.max(0, Number(payrollLopDays[e.id])||0);
         const payableDays = Math.max(0, totalDaysThisMonth-lopDays);
@@ -67467,11 +67666,8 @@ function attachHandlers(){
           payFromLedgerId: payrollPayFromLedgerId,
         });
       });
+      await saveVouchers(K); // the payslips, the loan recoveries and any new ledger are in the same write
       payrollLopDays = {};
-      if(anyLedgerCreated) await saveLedgers();
-      await saveVouchers();
-      await saveSalaryVouchers();
-      if(anyLoanTouched) await saveEmployeeLoans();
       toast(`Payroll generated for ${eligible.length} employee${eligible.length===1?'':'s'} — ${payrollMonth}`);
       if(salaryLedgerJustCreated){
         // First payroll run ever for this company — open the newly-created Employee Salary ledger
@@ -67592,8 +67788,9 @@ function attachHandlers(){
         render();
       });
     });
-    document.getElementById('generateDueBtn')?.addEventListener('click', ()=>{
-      const n = generateDueVouchers();
+    document.getElementById('generateDueBtn')?.addEventListener('click', async e=>{
+      const b = e.currentTarget; if(b.disabled) return; b.disabled = true; let n;
+      try{ n = await generateDueVouchers(); }catch(x){ if(!x || !x.rbSave) throw x; if(!x.moved) render(); return; }
       toast(n ? `Generated ${n} voucher${n===1?'':'s'}` : 'Nothing due right now');
       render();
     });
@@ -67836,9 +68033,9 @@ function attachHandlers(){
       const idx = state.vouchers.findIndex(x=>x.id===id);
       const removed = state.vouchers[idx];
       const removedSnap = voucherAuditSnapshot(removed);
-      const cancelledInv = removed.type==='Sales' ? recordCancelledInvoice(removed) : null;
+      const K = removed.type==='Sales' ? rbKeep('co:cancelledInvoices') : undefined, cancelledInv = removed.type==='Sales' ? recordCancelledInvoice(removed) : null;
       state.vouchers = state.vouchers.filter(x=>x.id!==id);
-      await saveVouchers();
+      await saveVouchers(K);
       if(cancelledInv && !isReadOnlyMode()) await saveCompanyMeta(currentCompany);
       logVoucherAudit('delete', id, removedSnap, null);
       let removedTax = [];
@@ -67849,10 +68046,11 @@ function attachHandlers(){
       }
       render();
       toast(cancelledInv ? `Invoice ${cancelledInv.no} deleted — its number is kept as cancelled for GST (Table 13)` : `${v.type} voucher deleted`, {type:'success', action:{ label:'Undo', run: async ()=>{
+        const K = rbKeep(...(cancelledInv ? ['co:cancelledInvoices'] : []), ...(removedTax.length ? ['taxDeductions'] : []));
         state.vouchers.splice(Math.min(idx, state.vouchers.length), 0, removed);
-        if(cancelledInv){ currentCompany.cancelledInvoices = (currentCompany.cancelledInvoices||[]).filter(c=>c.voucherId!==removed.id); if(!isReadOnlyMode()) await saveCompanyMeta(currentCompany); }
-        if(removedTax.length){ state.taxDeductions = state.taxDeductions.concat(removedTax); await saveTaxDeductions(); }
-        await saveVouchers();
+        if(cancelledInv) currentCompany.cancelledInvoices = (currentCompany.cancelledInvoices||[]).filter(c=>c.voucherId!==removed.id);
+        if(removedTax.length) state.taxDeductions = state.taxDeductions.concat(removedTax);
+        await saveVouchers(K);
         logVoucherAudit('create', id, null, removedSnap);
         toast('Voucher restored', {type:'success'});
         render();
@@ -68162,7 +68360,7 @@ function attachHandlers(){
       b.addEventListener('click', ()=> addEntrySideRow(b.dataset.addSide));
     });
     document.getElementById('resetVoucher').addEventListener('click',()=>{
-      vform = null; render();
+      rbFormDrop(vform); vform = null; render();
     });
     document.getElementById('printBillBtn')?.addEventListener('click', ()=>{ generateAndPrintBill(); });
     document.getElementById('downloadBillPdfBtn')?.addEventListener('click', ()=>{ downloadDraftInvoicePDF(); });
@@ -68503,31 +68701,33 @@ function attachHandlers(){
       // blocking issue -- notably a missing date, or a line with an amount but no ledger (which the
       // filter just below would otherwise drop silently, saving a voucher whose sides don't match).
       if(voucherBlockingIssues().length){ voucherExplainBlocked(); return; }
-      const singleEligible = ['Payment','Receipt','Contra'].includes(vform.type);
-      const effectiveMode = singleEligible ? vform.mode : 'double';
+      // h142: from here on only this copy of the form is used. What is typed after the press can't reach the voucher.
+      const form = vform, F = rbFormCopy(form); if(rbForm.busy.has(form)) return;
+      const singleEligible = ['Payment','Receipt','Contra'].includes(F.type);
+      const effectiveMode = singleEligible ? F.mode : 'double';
       let entries;
       if(effectiveMode==='single'){
-        const s = vform.single;
+        const s = F.single;
         const amt = Number(s.amount)||0;
         if(!s.ledgerA || !s.ledgerB || !amt){ toast('Fill both ledgers and an amount'); return; }
         if(s.ledgerA===s.ledgerB){ toast('The two ledgers must be different'); return; }
-        if(vform.type==='Payment') entries = [{ledgerId:s.ledgerB,dr:amt,cr:0},{ledgerId:s.ledgerA,dr:0,cr:amt}];
-        else if(vform.type==='Receipt') entries = [{ledgerId:s.ledgerA,dr:amt,cr:0},{ledgerId:s.ledgerB,dr:0,cr:amt}];
+        if(F.type==='Payment') entries = [{ledgerId:s.ledgerB,dr:amt,cr:0},{ledgerId:s.ledgerA,dr:0,cr:amt}];
+        else if(F.type==='Receipt') entries = [{ledgerId:s.ledgerA,dr:amt,cr:0},{ledgerId:s.ledgerB,dr:0,cr:amt}];
         else entries = [{ledgerId:s.ledgerB,dr:amt,cr:0},{ledgerId:s.ledgerA,dr:0,cr:amt}];
       } else {
-        entries = vform.entries.filter(e=>e.ledgerId && (e.dr||e.cr));
+        entries = F.entries.filter(e=>e.ledgerId && (e.dr||e.cr));
         if(entries.length<2){ toast('Add at least two ledger entries'); return; }
       }
       // TDS (Payment) / TCS (Receipt): re-split the two-line single entry above into three lines —
       // see taxDeductionPanel()'s comment and the TDS_TCS accounting design note. Only offered (and
       // only ever applied) in Single Entry mode, so this never touches a Double Entry save.
       let pendingTaxRecord = null;
-      if(effectiveMode==='single' && ['Payment','Receipt'].includes(vform.type) && vform.tax.enabled){
-        const kind = vform.type==='Payment' ? 'TDS' : 'TCS';
-        const rate = Number(vform.tax.rate)||0;
-        const sectionMeta = TDS_TCS_SECTIONS.find(x=>x.code===vform.tax.sectionCode);
+      if(effectiveMode==='single' && ['Payment','Receipt'].includes(F.type) && F.tax.enabled){
+        const kind = F.type==='Payment' ? 'TDS' : 'TCS';
+        const rate = Number(F.tax.rate)||0;
+        const sectionMeta = TDS_TCS_SECTIONS.find(x=>x.code===F.tax.sectionCode);
         if(!sectionMeta || rate<=0){ toast('Choose a TDS/TCS section and a rate above zero, or turn TDS/TCS off'); return; }
-        const s = vform.single;
+        const s = F.single;
         const base = Number(s.amount)||0;
         const taxAmt = r2(base*rate/100);
         if(taxAmt<=0){ toast('That TDS/TCS rate comes to ₹0 on this amount — check the rate'); return; }
@@ -68548,42 +68748,43 @@ function attachHandlers(){
           ];
         }
         pendingTaxRecord = {
-          kind, sectionCode: sectionMeta.code, sectionLabel: tdsSectionLabel(sectionMeta.code, vform.date), rate,
+          kind, sectionCode: sectionMeta.code, sectionLabel: tdsSectionLabel(sectionMeta.code, F.date), rate,
           baseAmount: base, taxAmount: taxAmt, partyLedgerId: s.ledgerB, taxLedgerId,
         };
       }
-      if(currentCompany.lockDate && vform.date <= currentCompany.lockDate){
+      if(currentCompany.lockDate && F.date <= currentCompany.lockDate){
         toast(`Vouchers dated on or before ${currentCompany.lockDate} are locked. Change the date, or clear the lock from Edit Company.`);
         return;
       }
       // Foreign-currency vouchers: every amount entered above (single amount, double-entry rows, or
-      // items fed through the GST Calculator into vform.entries) was entered in vform.currency. Convert
+      // items fed through the GST Calculator into F.entries) was entered in F.currency. Convert
       // to INR once, right here, before validation/posting -- ledgers and every downstream report stay
       // INR-only, and the original foreign figures are kept on the voucher (currency/fxRate/foreignAmount)
       // purely for redisplay.
-      const fx = Number(vform.fxRate)||1;
+      const fx = Number(F.fxRate)||1;
       let foreignTotal = null;
-      if(vform.currency && vform.currency!=='inr' && fx>0){
+      if(F.currency && F.currency!=='inr' && fx>0){
         foreignTotal = entries.reduce((s,e)=>s+(Number(e.dr)||0),0);
         entries = entries.map(e=>({ ledgerId:e.ledgerId, dr:r2((Number(e.dr)||0)*fx), cr:r2((Number(e.cr)||0)*fx) }));
         if(pendingTaxRecord){
           pendingTaxRecord.baseAmount = r2(pendingTaxRecord.baseAmount*fx);
           pendingTaxRecord.taxAmount = r2(pendingTaxRecord.taxAmount*fx);
         }
+        rbTidyLines(entries, true); // each line is rounded on its own: a cent that is left over goes to the largest line
       }
-      const creditWarning = creditLimitWarningFor(vform.type, entries, vform.id);
+      const creditWarning = creditLimitWarningFor(F.type, entries, F.id);
       if(creditWarning && !confirm(creditWarning + '\n\nSave anyway?')) return;
-      const appliedItems = (vform.appliedItems && vform.appliedItems.length)
-        ? (foreignTotal!=null ? vform.appliedItems.map(it=>({...it, rate:r2((Number(it.rate)||0)*fx)})) : vform.appliedItems)
+      const appliedItems = (F.appliedItems && F.appliedItems.length)
+        ? (foreignTotal!=null ? F.appliedItems.map(it=>({...it, rate:r2((Number(it.rate)||0)*fx)})) : F.appliedItems)
         : null;
-      const stockWarning = stockWarningFor(vform.type, appliedItems, vform.id);
+      const stockWarning = stockWarningFor(F.type, appliedItems, F.id);
       if(stockWarning && !confirm(stockWarning + '\n\nSave anyway?')) return;
       // Cost-center split validation -- same "balanced before it can save" spirit as the Dr/Cr check,
       // just for the optional split-allocation editor (see voucherCostSplitEditor()). Only enforced
       // when the split UI is actually in use; the plain single Cost Center tag needs no such check.
       let costAllocationsToSave = null;
-      if(vform.splitCostCenters && vform.costAllocations && vform.costAllocations.length){
-        const cleanSplits = vform.costAllocations.filter(sp=>sp.costCenterId && Number(sp.amount)>0).map(sp=>({ costCenterId: sp.costCenterId, amount: r2(Number(sp.amount)) }));
+      if(F.splitCostCenters && F.costAllocations && F.costAllocations.length){
+        const cleanSplits = F.costAllocations.filter(sp=>sp.costCenterId && Number(sp.amount)>0).map(sp=>({ costCenterId: sp.costCenterId, amount: r2(Number(sp.amount)) }));
         if(!cleanSplits.length){ toast('Add at least one cost center split line, or turn off "split across several"'); return; }
         const voucherTotal = r2(entries.reduce((s,e)=>s+(Number(e.dr)||0),0));
         const allocTotal = r2(cleanSplits.reduce((s,sp)=>s+sp.amount,0));
@@ -68599,137 +68800,14 @@ function attachHandlers(){
       // voucher does; those all filter strictly on v.type==='Purchase'. The Credit row (whichever
       // Cash/Bank ledger was picked) still gets credited directly -- no separate Payment voucher needed,
       // since "paid immediately" is inherent to this flow.
-      const hasPaymentItems = vform.type==='Payment' && vform.appliedItems && vform.appliedItems.length>0;
-      const effectiveType = hasPaymentItems ? 'Purchase' : vform.type;
-      const dupWarning = duplicatePaymentWarningFor(effectiveType, entries, vform.date, vform.id);
+      const hasPaymentItems = F.type==='Payment' && F.appliedItems && F.appliedItems.length>0;
+      const effectiveType = hasPaymentItems ? 'Purchase' : F.type;
+      const dupWarning = duplicatePaymentWarningFor(effectiveType, entries, F.date, F.id);
       if(dupWarning && !confirm(dupWarning + '\n\nSave anyway?')) return;
-      // Maker-checker: a new voucher that meets the company's approval threshold/type rules, entered
-      // by a plain 'user' account, gets parked in state.pendingVouchers instead of posted -- see
-      // voucherNeedsApproval()/state.pendingVouchers' comment. Edits to an already-posted voucher
-      // (vform.id set) are deliberately out of scope, so this only intercepts brand-new vouchers.
-      if(!vform.id && voucherNeedsApproval(effectiveType, entries)){
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Submitting…';
-        const now = new Date().toISOString();
-        const pv = { id: uid('pv'), date: vform.date, type: effectiveType, narration: vform.narration, entries, createdAt: now, submittedBy: currentUser.id, submittedByName: currentUser.name||currentUser.username, submittedAt: now };
-        if(appliedItems) pv.items = appliedItems;
-        if(foreignTotal!=null){ pv.currency = vform.currency; pv.fxRate = fx; pv.foreignAmount = foreignTotal; }
-        if(vform.costCenterId) pv.costCenterId = vform.costCenterId;
-        if(costAllocationsToSave) pv.costAllocations = costAllocationsToSave;
-        if(vform.type==='Sales' && vform.channel) pv.channel = vform.channel;
-        if(vform.vat) pv.vat = vform.vat;
-        state.pendingVouchers.push(pv);
-        await savePendingVouchers();
-        logAutomation('⏳', `${effectiveType} voucher for ₹${fmt(entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} submitted for approval by ${currentUser.name||currentUser.username}`);
-        toast('Submitted for approval — an approver needs to review this before it posts', {type:'success'});
-        if(typeof dxAutoPostApproval==='function') dxAutoPostApproval(pv);
-        vform = null;
-        view = 'daybook';
-        render();
-        return;
-      }
-      let savedVoucherId = vform.id || null;
-      // Micro-interaction: every validation check above this point can still bail out with an early
-      // return, so the button only flips to its "in flight" state once the save is actually
-      // guaranteed to happen -- disable + relabel for the Firestore round trip itself, the same
-      // feedback the Refresh button already gives (see refreshCurrentSession). render() at the end
-      // of this handler replaces the button outright once the save lands, so nothing needs to
-      // explicitly reset it back.
-      saveBtn.disabled = true;
-      saveBtn.setAttribute('aria-busy','true');
-      saveBtn.textContent = vform.id ? 'Updating…' : 'Saving…';
-      if(vform.id){
-        const idx = state.vouchers.findIndex(v=>v.id===vform.id);
-        // Captured BEFORE the wholesale replacement below -- state.vouchers[idx] is swapped for a
-        // brand-new object, not merged, so this is the only chance to snapshot the "before" state.
-        const beforeSnap = idx>-1 ? voucherAuditSnapshot(state.vouchers[idx]) : null;
-        if(idx>-1){
-          const createdAt = state.vouchers[idx].createdAt || new Date().toISOString(), wasPos = state.vouchers[idx].pos===true, arp = state.vouchers[idx].arp;
-          state.vouchers[idx] = { id: vform.id, date: vform.date, type: effectiveType, narration: vform.narration, entries, createdAt, updatedAt: new Date().toISOString() };
-          if(appliedItems) state.vouchers[idx].items = appliedItems;
-          if(foreignTotal!=null){ state.vouchers[idx].currency = vform.currency; state.vouchers[idx].fxRate = fx; state.vouchers[idx].foreignAmount = foreignTotal; }
-          if(vform.costCenterId) state.vouchers[idx].costCenterId = vform.costCenterId;
-          if(costAllocationsToSave) state.vouchers[idx].costAllocations = costAllocationsToSave;
-          if(vform.type==='Sales' && vform.channel) state.vouchers[idx].channel = vform.channel;
-          if(vform.vat) state.vouchers[idx].vat = vform.vat;
-          if(wasPos) state.vouchers[idx].pos = true;
-          if(arp) state.vouchers[idx].arp = arp; // keeps its cheque or late interest mark (h128)
-        }
-        await saveVouchers();
-        if(idx>-1) logVoucherAudit('update', vform.id, beforeSnap, voucherAuditSnapshot(state.vouchers[idx]));
-        toast('✓ Voucher updated', {type:'success'});
-      } else {
-        const now = new Date().toISOString();
-        const v = { id: uid('v'), date: vform.date, type: effectiveType, narration: vform.narration, entries, createdAt: now };
-        if(appliedItems) v.items = appliedItems;
-        if(foreignTotal!=null){ v.currency = vform.currency; v.fxRate = fx; v.foreignAmount = foreignTotal; }
-        if(vform.costCenterId) v.costCenterId = vform.costCenterId;
-        if(costAllocationsToSave) v.costAllocations = costAllocationsToSave;
-        if(vform.type==='Sales' && vform.channel) v.channel = vform.channel;
-        if(vform.vat) v.vat = vform.vat;
-        state.vouchers.push(v);
-        savedVoucherId = v.id;
-        saveBtn.textContent = 'Saving…'; await saveVouchers();
-        logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
-        toast(rbSavedAs(v.id, v.type), {type:'success'});
-        if(pendingConvertDoc){
-          const meta = ORDER_DOC_META[pendingConvertDoc.docType];
-          const doc = meta && state[meta.stateKey].find(d=>d.id===pendingConvertDoc.id);
-          if(doc){
-            // Bump each line's convertedQty by what THIS voucher covered (lineQtys, positional —
-            // see convertOrderDocToVoucher()), rather than blanket-marking the whole document
-            // converted, so a second, later partial conversion still has the right remaining qty.
-            (doc.items||[]).forEach((it,i)=>{
-              const q = Number(pendingConvertDoc.lineQtys && pendingConvertDoc.lineQtys[i])||0;
-              if(q>0) it.convertedQty = r2((Number(it.convertedQty)||0) + q);
-            });
-            doc.status = orderDocStatus(doc);
-            doc.convertedVoucherIds = [...(doc.convertedVoucherIds||(doc.convertedVoucherId?[doc.convertedVoucherId]:[])), v.id];
-            delete doc.convertedVoucherId;
-            await meta.save();
-          }
-          pendingConvertDoc = null;
-        }
-      }
-      if(pendingTaxRecord && savedVoucherId){
-        state.taxDeductions.push({
-          id: uid('td'), voucherId: savedVoucherId, date: vform.date, ...pendingTaxRecord,
-        });
-        await saveTaxDeductions();
-      }
-      // Attachments staged during entry (see the vPendingAttachmentInput handler above) only get
-      // written to Firestore now, once the voucher actually has a real id to key them by -- same
-      // write shape as uploadAttachment(), just skipping the re-read since we already have the
-      // dataURL from when the file was picked.
-      if(vform.pendingAttachments && vform.pendingAttachments.length && savedVoucherId){
-        let attachFailures = 0;
-        for(const pa of vform.pendingAttachments){
-          try{
-            await attachmentsCollection().add({
-              ...hpAttKey(savedVoucherId), filename: pa.filename, mimeType: pa.mimeType,
-              size: pa.size, dataUrl: pa.dataUrl, uploadedAt: new Date().toISOString(),
-              uploadedBy: (currentUser && currentUser.name) || '',
-            });
-          }catch(e){ attachFailures++; }
-        }
-        const okCount = vform.pendingAttachments.length - attachFailures;
-        if(okCount) toast(`${okCount} attachment${okCount===1?'':'s'} saved with this voucher${attachFailures?` — ${attachFailures} failed (check your connection)`:''}`, {type:'success'});
-        else toast('Could not save the attachment — check your connection and try again from Day Book');
-      }
-      // A voucher actually saved -- remember which ledgers were used for this voucher type, so its
-      // "Recently Used" optgroup (see ledgerSelectOptionsHtml) gets sharper the more the app is used.
-      entries.forEach(e=> trackLedgerUsage(effectiveType, e.ledgerId));
-      // Micro-interaction: a brief "saved" pulse on the Save button and the balance bar before
-      // handing off to Day Book, instead of jumping away the instant the write lands. Every write
-      // above this point already completed, so this can't block or fail the save itself -- it's
-      // purely a felt moment instead of an instant teleport away from the voucher you just posted.
-      saveBtn.textContent = '✓ ' + (savedVoucherId ? rbSavedAs(savedVoucherId, effectiveType) : 'Saved');
-      saveBtn.classList.add('save-success-pulse');
-      document.querySelector('.totals-line.sticky-balance')?.classList.add('just-saved');
-      await new Promise(r=>setTimeout(r, 420));
-      vform = null;
-      view = 'daybook';
-      render();
+      // Maker-checker: a new voucher that meets the company's approval threshold/type rules, entered by a plain 'user'
+      // account, waits in state.pendingVouchers instead of being posted -- see voucherNeedsApproval(). Edits to a voucher
+      // that is already posted (F.id set) are deliberately out of scope.
+      await rbSaveVoucherForm(form, F, { park: !F.id && voucherNeedsApproval(effectiveType, entries), type: effectiveType, entries, items: appliedItems, fx, foreignTotal, costs: costAllocationsToSave, tax: pendingTaxRecord });
     });
     // The iframe above is freshly created by this render() with no content yet (and every full
     // render(), e.g. switching voucher type/mode, replaces it the same way) -- fill it in now rather
@@ -69406,9 +69484,10 @@ function attachHandlers(){
         bulkVoucherSelection.clear();
         render();
         toast(`${eligible.length} voucher${eligible.length===1?'':'s'} deleted${skipped?` (${skipped} skipped — payroll-linked or locked)`:''}`, {type:'success', action:{ label:'Undo', run: async ()=>{
+          const K = rbKeep(...(removedTax.length ? ['taxDeductions'] : []));
           state.vouchers = state.vouchers.concat(eligible);
-          if(removedTax.length){ state.taxDeductions = state.taxDeductions.concat(removedTax); await saveTaxDeductions(); }
-          await saveVouchers();
+          if(removedTax.length) state.taxDeductions = state.taxDeductions.concat(removedTax);
+          await saveVouchers(K);
           snapshots.forEach(s=>logVoucherAudit('create', s.id, null, s.before));
           toast('Vouchers restored', {type:'success'});
           render();
@@ -70210,9 +70289,9 @@ function attachHandlers(){
         if(!v) return;
         if(!window.confirm(`Post "${v.narration||v.type}" as a real voucher? This removes it from the scenario and adds it to your actual books.`)) return;
         const real = { id: uid('v'), date: v.date, type: v.type||'Journal', narration: (v.narration||'')+' (converted from What-If scenario)', entries: v.entries.map(e=>({...e})), createdAt: new Date().toISOString() };
-        state.vouchers.push(real);
+        const K = rbKeep('scenarios'); state.vouchers.push(real);
         scenario.vouchers = scenario.vouchers.filter(x=>x.id!==v.id);
-        await Promise.all([saveVouchers(), saveScenarios()]);
+        await saveVouchers(K);
         logVoucherAudit('create', real.id, null, voucherAuditSnapshot(real));
         logAutomation('🔀', `Converted a What-If scenario voucher ("${scenario.name}") into a real ${real.type} voucher`);
         toast('Converted to a real voucher — it now posts to your books', {type:'success'});
@@ -70682,7 +70761,7 @@ function updateSingleEntryPreview(){
   const amt = Number(s.amount)||0;
   const ok = !!(s.ledgerA && s.ledgerB && amt>0 && s.ledgerA!==s.ledgerB);
   const saveBtn = document.getElementById('saveVoucher');
-  if(saveBtn) saveBtn.disabled = !ok || isReadOnlyMode();
+  if(saveBtn) saveBtn.disabled = !ok || isReadOnlyMode() || !!rbBusy();
   updateAmountGhostSuggestion();
   refreshVoucherInlineState();
 }
@@ -70708,7 +70787,7 @@ function renderTotalsOnly(){
     el.innerHTML = voucherTotalsInnerHtml(dr, cr, justBalanced);
   }
   const saveBtn = document.getElementById('saveVoucher');
-  if(saveBtn) saveBtn.disabled = !balanced || isReadOnlyMode();
+  if(saveBtn) saveBtn.disabled = !balanced || isReadOnlyMode() || !!rbBusy();
   refreshVoucherInlineState(); // checklist beside Save, line messages, balancing hint
 }
 
@@ -70724,6 +70803,7 @@ window.addEventListener('error', (e)=>{
   try{ logClientError(e.message, e.error && e.error.stack); }catch(err){}
 });
 window.addEventListener('unhandledrejection', (e)=>{
+  if(e.reason && e.reason.rbSave){ e.preventDefault(); return; } // a save that failed: the person was told already
   try{ logClientError('Unhandled promise rejection: ' + (e.reason && e.reason.message || e.reason), e.reason && e.reason.stack); }catch(err){}
 });
 
@@ -72804,7 +72884,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h141 · 26 Dec 2026';
+const RB_BUILD = 'h142 · 27 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -73053,8 +73133,7 @@ async function aiSaveBook(){
   if(words.length > 1500){ words.map(w => [w, Object.values(b.memory[w]).reduce((s,n)=>s+n,0)]).sort((x,y)=>x[1]-y[1]).slice(0, words.length-1500).forEach(([w]) => delete b.memory[w]); }
   Object.keys(b.memory).forEach(w => { const e = Object.entries(b.memory[w]).sort((x,y)=>y[1]-x[1]).slice(0,3); b.memory[w] = Object.fromEntries(e); });
   const pk = Object.keys(b.payees); if(pk.length > 1500) pk.slice(0, pk.length-1500).forEach(k => delete b.payees[k]);
-  try{ markSyncSaving(); await db.collection('companies').doc(currentCompany.id).set({ aiBook: JSON.parse(JSON.stringify(b)) }, { merge:true }); markSyncSaved(); }
-  catch(e){ markSyncError(); toast('Could not save what the AI learned'); }
+  return rbSaveList(['aiBook'], 'Could not save what the AI learned', false, () => ({ aiBook:rbCopy(aiBook()) }));
 }
 function aiLearn(text, payee, ledgerId, weight){
   if(!ledgerId) return; const b = aiBook(); const w = weight || 3;
@@ -73095,21 +73174,21 @@ async function aiPostVoucher(type, date, narration, lines, extra){
   if(currentCompany.lockDate && date <= currentCompany.lockDate){ toast(`Can't post — vouchers dated on or before ${currentCompany.lockDate} are locked.`); return null; }
   const entries = lines.filter(l => l.ledgerId && (Math.abs(l.dr||0)>0.004 || Math.abs(l.cr||0)>0.004)).map(l => ({ ledgerId:l.ledgerId, dr:r2(l.dr||0), cr:r2(l.cr||0) }));
   const dr = r2(entries.reduce((s,e)=>s+e.dr,0)), cr = r2(entries.reduce((s,e)=>s+e.cr,0));
-  if(entries.length<2 || Math.abs(dr-cr)>0.01){ toast('That entry does not balance — check the amounts'); return null; }
+  if(entries.length<2 || Math.abs(dr-cr)>0.004){ toast('That entry does not balance — check the amounts'); return null; }
   const now = new Date().toISOString();
   if(voucherNeedsApproval(type, entries)){
     const pv = { id:uid('pv'), date, type, narration, entries, createdAt:now, submittedBy:currentUser.id, submittedByName:currentUser.name||currentUser.username, submittedAt:now, aiPosted:true, ...(extra||{}) };
-    state.pendingVouchers.push(pv); await savePendingVouchers();
+    if(!(await rbPendAdd([pv]))) return null;
     logAutomation('⏳', `AI ${type} voucher for ₹${fmt(dr)} submitted for approval`);
     return { pending:true, ...pv };
   }
   const v = { id:uid('v'), date, type, narration, entries, createdAt:now, aiPosted:true, ...(extra||{}) };
   state.vouchers.push(v);
-  logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
+  rbAuditSaved('create', v.id); // written with the save that follows
   return v;
 }
 function aiUndoVouchers(ids, label){
-  return async () => { const set = new Set(ids); state.vouchers = state.vouchers.filter(v => !set.has(v.id)); state.bankClears = (state.bankClears||[]).filter(c => !set.has(c.voucherId)); await saveVouchers(); try{ saveBankClears(); }catch(e){} toast(label || 'Undone'); renderCurrentScreen(); };
+  return async () => { const set = new Set(ids), K = rbKeep('bankClears'); state.vouchers = state.vouchers.filter(v => !set.has(v.id)); state.bankClears = (state.bankClears||[]).filter(c => !set.has(c.voucherId)); await saveVouchers(K); toast(label || 'Undone'); renderCurrentScreen(); };
 }
 function aiEnsureLedger(nl){
   if(!nl || !nl.name) return null;
@@ -73291,7 +73370,7 @@ async function aiApApprove(){
   if(!bank){ toast('Pick the bank account first'); return; }
   const picks = ap.drafts.filter(d => d.sel && (d.ledgerId || d.newLedger));
   if(!picks.length){ toast('Tick the lines to post — each one needs a ledger'); return; }
-  const ids = [], pending = []; let made = 0, learned = 0;
+  const ids = [], pending = [], K = rbKeep('bankClears'), mine = []; let made = 0, learned = 0; K.undo = () => mine.forEach(d => { d.posted = false; });
   for(const d of picks){
     let lid = d.ledgerId;
     if(!lid && d.newLedger){ const r = aiEnsureLedger(d.newLedger); lid = r.id; if(r.created) made++; d.ledgerId = lid; }
@@ -73299,15 +73378,15 @@ async function aiApApprove(){
     const lines = d.dir==='out' ? [{ ledgerId:lid, dr:d.amount }, { ledgerId:bank.id, cr:d.amount }] : [{ ledgerId:bank.id, dr:d.amount }, { ledgerId:lid, cr:d.amount }];
     const v = await aiPostVoucher(type, d.date, (d.payee ? d.payee + ' — ' : '') + String(d.desc).slice(0, 160), lines, { aiSource:'autopilot' });
     if(!v) continue;
-    if(v.pending) pending.push(v.id); else { ids.push(v.id); state.bankClears.push({ ledgerId:bank.id, voucherId:v.id, clearedDate:d.date, autoMatched:true, matchConfidence:100, matchReason:'Created from the imported bank statement line (AI Autopilot)', line:bankLineMark(d) }); }
+    if(v.pending) pending.push(v.id); else { ids.push(v.id); mine.push(d); state.bankClears.push({ ledgerId:bank.id, voucherId:v.id, clearedDate:d.date, autoMatched:true, matchConfidence:100, matchReason:'Created from the imported bank statement line (AI Autopilot)', line:bankLineMark(d) }); }
     if(d.userSet || d.conf<96){ aiLearn(d.desc, d.payee, lid, d.userSet ? 5 : 2); learned++; }
     d.posted = true;
   }
   if(made) await saveLedgers();
-  if(ids.length){ await saveVouchers(); try{ saveBankClears(); }catch(e){} }
+  if(ids.length) await saveVouchers(K);
   await aiSaveBook();
   if(ids.length) logAutomation('🤖', `AI Autopilot posted ${ids.length} bank line${ids.length===1?'':'s'} from ${bank.name}`, aiUndoVouchers(ids, 'Autopilot entries removed'));
-  ap.drafts = ap.drafts.filter(d => !d.posted);
+  ap.drafts = ap.drafts.filter(d => !d.posted); if(!ids.length && !pending.length){ render(); return; } // none could be stored, and that was said already
   toast(`✓ ${ids.length} posted${pending.length ? `, ${pending.length} sent for approval` : ''}${made ? ` · ${made} new ledger${made===1?'':'s'}` : ''}${learned ? ` · learned from ${learned}` : ''}`, { type:'success' });
   render();
 }
@@ -74681,7 +74760,7 @@ function aiReconBrs(bankId, res, stmtBal){
 async function aiReconApply(opts){
   const rc = aiUi.rc, res = rc.res, bankId = rc.bankId, bank = ledgerOf(bankId); if(!res || !bank) return;
   const auto = !!(opts && opts.auto);
-  const clears = [], posted = [], done = [];
+  const clears = [], posted = [], done = [], K = rbKeep('bankClears'); K.undo = () => done.forEach(i => { if(rc.lines[i]) rc.lines[i].done = false; });
   const brs0 = aiReconBrs(bankId, res, rc.stmtBal);
   const mark = l => { const x = rc.lines[l.i]; if(x && !x.done){ x.done = true; done.push(l.i); } };
   const clear = (voucherId, date, conf, why, line) => { if(!state.bankClears.some(c => c.ledgerId===bankId && c.voucherId===voucherId)){ state.bankClears.push({ ledgerId:bankId, voucherId, clearedDate:date, autoMatched:true, matchConfidence:conf, matchReason:'AI reconciliation — ' + why, ...(line ? { line } : {}) }); clears.push(voucherId); } };
@@ -74707,11 +74786,10 @@ async function aiReconApply(opts){
     if(v && !v.pending){ posted.push(v.id); clear(v.id, f.l.date, 100, 'created from the statement line', bankLineMark(f.l)); mark(f.l); aiLearn(f.l.desc, f.payee, lid, f.userSet ? 5 : 1); }
   }
   if(made) await saveLedgers();
-  if(posted.length) await saveVouchers();
-  if(clears.length) await saveBankClears();
+  if(posted.length) await saveVouchers(K); else if(clears.length) await saveBankClears();
   await aiSaveBook();
   const all = clears.concat(posted);
-  if(all.length) logAutomation('🏦', `AI reconciliation on ${bank.name}: ${clears.length - posted.length} matched, ${posted.length} posted${auto ? ' (autopilot, 95%+ only)' : ''}`, async () => { const ids = new Set(all); state.bankClears = state.bankClears.filter(c => !(c.ledgerId===bankId && ids.has(c.voucherId))); const pv = new Set(posted); state.vouchers = state.vouchers.filter(v => !pv.has(v.id)); done.forEach(i => { if(rc.lines[i]) rc.lines[i].done = false; }); if(rc.res) rc.res = aiReconMatch(bankId, rc.lines); await saveVouchers(); await saveBankClears(); toast('AI reconciliation undone'); renderCurrentScreen(); });
+  if(all.length) logAutomation('🏦', `AI reconciliation on ${bank.name}: ${clears.length - posted.length} matched, ${posted.length} posted${auto ? ' (autopilot, 95%+ only)' : ''}`, async () => { const ids = new Set(all), K = rbKeep('bankClears'); state.bankClears = state.bankClears.filter(c => !(c.ledgerId===bankId && ids.has(c.voucherId))); const pv = new Set(posted); state.vouchers = state.vouchers.filter(v => !pv.has(v.id)); done.forEach(i => { if(rc.lines[i]) rc.lines[i].done = false; }); if(rc.res) rc.res = aiReconMatch(bankId, rc.lines); await saveVouchers(K); toast('AI reconciliation undone'); renderCurrentScreen(); });
   if(brs0 && brs0.stmt!=null && Math.abs(brs0.diff) < 0.01 && rc.lines.every(l => l.done)){ try{ saveReconciliationRecord(bankId, res.end, brs0.stmt); }catch(e){} }
   toast(`✓ ${clears.length - posted.length} ticked, ${posted.length} posted`, { type:'success' });
   rc.res = aiReconMatch(bankId, rc.lines); aiCache.m = {}; render();
@@ -75499,8 +75577,7 @@ function uaeCorp(){
 }
 async function uaeSaveField(key){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
-  try{ markSyncSaving(); await db.collection('companies').doc(currentCompany.id).set({ [key]: state[key] }, { merge:true }); markSyncSaved(); return true; }
-  catch(e){ markSyncError(); toast('Could not save — check your connection'); return false; }
+  return rbSaveList([key], 'Could not save — check your connection');
 }
 const uaeSaveTax = () => uaeSaveField('uaeTax');
 const uaeSaveCorp = () => uaeSaveField('uaeCorp');
@@ -75508,8 +75585,7 @@ async function uaeSaveCompanyFields(fields){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
   Object.assign(currentCompany, fields);
   const c = (typeof companies!=='undefined') && companies.find(x => x.id===currentCompany.id); if(c) Object.assign(c, fields);
-  try{ markSyncSaving(); await db.collection('companies').doc(currentCompany.id).set(fields, { merge:true }); markSyncSaved(); return true; }
-  catch(e){ markSyncError(); toast('Could not save — check your connection'); return false; }
+  return rbSaveList(Object.keys(fields), 'Could not save — check your connection', false, () => Object.fromEntries(Object.keys(fields).map(k => [k, currentCompany[k]===undefined ? null : currentCompany[k]])));
 }
 
 /* ---------- UAE VAT engine: periods, classification, VAT 201, checks ---------- */
@@ -76600,9 +76676,9 @@ async function uaeSettleGratuity(){
   const v = await aiPostVoucher('Journal', exit, `Final settlement — ${e.name}${e.code ? ' (' + e.code + ')' : ''}: gratuity ${fmt(g.amt)} for ${g.yrs} years + leave salary ${fmt(leave)}`, lines, { uaeFnf:e.id });
   if(!v) return;
   if(!v.pending){
-    if(loanRec > 0) applyLoanRecovery(e.id, loanRec);
+    const K = rbKeep('fnfSettlements', 'employeeLoans'); if(loanRec > 0) applyLoanRecovery(e.id, loanRec);
     state.fnfSettlements.push({ id:uid('fnf'), employeeId:e.id, date:exit, leaveEncashment:leave, otherDues:g.amt, gratuity:g.amt, gratuityDays:g.entDays, loanRecovered:loanRec, netPayable:net, voucherId:v.id, generatedAt:new Date().toISOString() });
-    await saveVouchers(); await saveFnfSettlements(); if(loanRec > 0) await saveEmployeeLoans();
+    await saveVouchers(K);
     logAutomation('👷', `Final settlement posted for ${e.name}`, aiUndoVouchers([v.id], 'Settlement entry removed'));
   }
   toast(v.pending ? 'Sent for approval' : 'Final settlement posted', { type:'success' }); render();
@@ -90546,7 +90622,7 @@ async function giPostRun(r){
   const sal = ensureLedgerByName(EMPLOYEE_SALARY_LEDGER_NAME, 'iexp').ledger, ord = t.orders ? ensureLedgerByName('Court & Attachment Orders Payable', 'curl').ledger : null; await saveLedgers();
   const E = [{ ledgerId:sal.id, dr:t.gross, cr:0 }, { ledgerId:giLid('er'), dr:r2(t.er + t.c1a + t.penEr), cr:0 }, { ledgerId:r.from || 'l_bank', dr:0, cr:t.net }, { ledgerId:giLid('paye'), dr:0, cr:r2(t.tax + t.ee + t.er + t.c1a + t.sl) }, { ledgerId:giLid('pen'), dr:0, cr:r2(t.pen + t.penEr) }, ...(ord ? [{ ledgerId:ord.id, dr:0, cr:t.orders }] : [])].filter(x => x.dr > 0.004 || x.cr > 0.004);
   const v = { id:uid('v'), date:r.date, type:'Journal', narration:`${GI81_FREQ_L[r.freq]} pay run ${giDate(r.date)} (${ie ? 'week ' + ieWeek(r.date).wk : 'tax week ' + gbTaxWeek(r.date).wk}) — ${r.items.length} employees`, entries:E, createdAt:new Date().toISOString(), giRun:r.id };
-  state.vouchers.push(v); r.posted = aiToday(); r.voucherId = v.id; await saveVouchers(); await giSaveTax(); toast('Pay run posted'); render();
+  state.vouchers.push(v); await saveVouchers(); r.posted = aiToday(); r.voucherId = v.id; await giSaveTax(); toast('Pay run posted'); render();
 }
 function giPrintRunSlip(runId, empId){
   const r = giRuns().find(x => x.id===runId), it = r && r.items.find(x => x.empId===empId); if(!it || !it.calc) return toast('Payslip not found');
@@ -90801,7 +90877,7 @@ async function giPostLease(i){
   const C = giCorp(), l = C.leases[i]; if(!l || l.posted) return; const L = giLeaseCalc(l, l.start); if(!(L.pv > 0)){ toast('Enter the term, payment and rate'); return; }
   const rou = ensureLedgerByName('Right-of-Use Assets (leases)', 'fa').ledger, liab = ensureLedgerByName('Lease Liabilities', 'loan').ledger; await saveLedgers();
   state.vouchers.push({ id:uid('v'), date:l.start || aiToday(), type:'Journal', narration:`Lease recognised — ${l.name} (FRS 102 s20, ${l.months} months at ${l.rate}%)`, entries:[{ ledgerId:rou.id, dr:L.pv, cr:0 }, { ledgerId:liab.id, dr:0, cr:L.pv }], createdAt:new Date().toISOString() });
-  l.posted = true; await saveVouchers(); await giSaveCorp(); toast('Right-of-use asset and lease liability recognised'); render();
+  await saveVouchers(); l.posted = true; await giSaveCorp(); toast('Right-of-use asset and lease liability recognised'); render();
 }
 function giNotes(fy){
   const ie = rbIsIe(), S = giStatements(fy), P = giStatements({ start:giAddMonths(fy.start, -12), end:giAddDays(fy.start, -1) }).bs, z = giSize(fy), Ls = state.ledgers, B = gicBal(fy.end), B0 = gicBal(giAddDays(fy.start, -1)), M = gicBal(fy.end, fy.start), co = currentCompany || {}, C = giCorp(), num = n => giM0(n);
@@ -91209,7 +91285,7 @@ async function giPostRev(i, at){
   if(now > 0) E.push({ ledgerId:ca.id, dr:now, cr:0 }); else if(now < 0) E.push({ ledgerId:cl.id, dr:0, cr:-now }); const d = r2(now - prev); E.push(d > 0 ? { ledgerId:sales.id, dr:0, cr:d } : { ledgerId:sales.id, dr:-d, cr:0 });
   const net = new Map(); E.forEach(e => { net.set(e.ledgerId, r2((net.get(e.ledgerId) || 0) + e.dr - e.cr)); }); const entries = [...net.entries()].filter(([, v]) => Math.abs(v) >= 0.005).map(([id, v]) => v > 0 ? { ledgerId:id, dr:v, cr:0 } : { ledgerId:id, dr:0, cr:-v });
   state.vouchers.push({ id:uid('v'), date:at, type:'Journal', narration:`Revenue recognition — ${c.cust || 'contract'} (FRS 102 s23)`, entries, createdAt:new Date().toISOString(), giRev:c.id });
-  c.adj = now; c.adjAt = at; await saveVouchers(); await giSaveCorp(); toast(`Revenue adjustment ${giM(d)} posted`); render();
+  await saveVouchers(); c.adj = now; c.adjAt = at; await giSaveCorp(); toast(`Revenue adjustment ${giM(d)} posted`); render();
 }
 function gicRevenueView(){
   const C = giCorp(), L = C.rev, ro = isReadOnlyMode() ? 'disabled' : '', at = GI82_UI.rat || aiToday(), sel = L.find(c => c.id===GI82_UI.rc) || L[0], T = giRevTotals(at), sales = state.ledgers.filter(l => l.group==='sales');
@@ -101487,6 +101563,7 @@ async function vxImpPost(){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
   const im = vxOv.imp; const list = vxImpBuild().filter(v => !v.issues.length && !im.skip[v.n] && !(v.warns.length && im.skip[v.n]!==false));
   if(!list.length) return;
+  if(im.busy) return; im.busy = true; setTimeout(() => { im.busy = false; }, 1500);
   const batch = uid('imp'), now = new Date().toISOString(), posted = [], pending = [];
   list.forEach(x => {
     const entries = x.entries.map(e => ({ ledgerId: e.ledgerId, dr: e.dr, cr: e.cr }));
@@ -101496,7 +101573,7 @@ async function vxImpPost(){
   });
   state.vouchers.push(...posted);
   if(posted.length) await saveVouchers();
-  if(pending.length){ state.pendingVouchers.push(...pending); await savePendingVouchers(); }
+  if(pending.length && !(await rbPendAdd(pending))) pending.length = 0; // not stored, and the person was told
   vxInternalAudit = true;
   try{ posted.forEach(v => { logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v)); vxMeta(v.id, true).imp = batch; }); } finally { vxInternalAudit = false; }
   await vxSave();
@@ -101512,7 +101589,7 @@ async function vxImpUndo(){
   if(gone.some(v => currentCompany.lockDate && v.date <= currentCompany.lockDate)){ toast('Some of these vouchers are now in the locked period — undo stopped.'); return; }
   state.vouchers = state.vouchers.filter(v => !ids.has(v.id));
   await saveVouchers();
-  if(pids.size){ state.pendingVouchers = state.pendingVouchers.filter(v => !pids.has(v.id)); await savePendingVouchers(); }
+  if(pids.size) await rbPendDrop([...pids]);
   vxInternalAudit = true; try{ gone.forEach(v => logVoucherAudit('delete', v.id, voucherAuditSnapshot(v), null)); } finally { vxInternalAudit = false; }
   vxOv.imp = null; vxPaint(); render();
   toast('Import undone', { type:'success' });
@@ -101706,7 +101783,7 @@ document.addEventListener('click', e => {
 }, true);
 function vxSaveCtxFor(voucherId){
   const s = vxPendingSave;
-  if(!s || s.form!==vform || typeof view==='undefined' || view!=='voucher') return null;
+  if(!s || (rbForm.ctx!==s && (s.form!==vform || typeof view==='undefined' || view!=='voucher'))) return null;
   if(s.editingId && s.editingId!==voucherId) return null;
   const v = state.vouchers.find(x => x.id===voucherId);
   if(!v || v.date!==s.date || !(v.type===s.type || (s.type==='Payment' && v.type==='Purchase'))) return null;
@@ -101720,8 +101797,8 @@ async function vxAfterSave(voucherId, s, created){
   if(s.preset) m.preset = s.preset;
   if(s.note && created) vxAddNote(voucherId, s.note);
   if(s.rateDiffOf && created){ m.rateDiffOf = s.rateDiffOf; const om = vxMeta(s.rateDiffOf, true); om.rateDiffs = (om.rateDiffs || []).concat(voucherId); }
-  if(s.autoRev) await vxSyncReversal(voucherId, s.autoRevOn);
-  else if(m.autoRev) await vxDropReversal(voucherId);
+  try{ if(s.autoRev) await vxSyncReversal(voucherId, s.autoRevOn); else if(m.autoRev) await vxDropReversal(voucherId); }
+  catch(e){ if(!e || !e.rbSave) throw e; if(e.moved) return; toast('The voucher is saved, but its automatic reversal is not. Open the voucher and save it again.', { type:'error', duration:12000 }); }
   await vxSave();
 }
 let vxApprovingPv = null;
@@ -101759,10 +101836,11 @@ logVoucherAudit = (o => function(action, voucherId){
 savePendingVouchers = (o => async function(){
   const s = vxPendingSave;
   const r = await o.apply(this, arguments);
+  if(r===false) return r; // not stored: the note and the draft stay with the form
   try{
-    if(s && s.form===vform && !s.editingId && !vxApprovingPv){
-      const pv = state.pendingVouchers[state.pendingVouchers.length - 1];
-      if(pv && !vxMeta(pv.id) && pv.date===s.date && (pv.type===s.type || (s.type==='Payment' && pv.type==='Purchase')) && (pv.narration || '')===(vform.narration || '')){
+    if(s && s.pvId && !s.editingId){
+      const pv = state.pendingVouchers.find(p => p.id===s.pvId);
+      if(pv && !vxMeta(pv.id)){
         vxPendingSave = null;
         const m = vxMeta(pv.id, true);
         if(s.note) vxAddNote(pv.id, s.note);
@@ -102025,8 +102103,8 @@ async function vxRestore(id){
   const missing = (v.entries || []).filter(e => !ledgerOf(e.ledgerId));
   if(missing.length){ toast('Can\'t restore — a ledger it used has been deleted.'); return; }
   state.vouchers.push(v);
-  s.bin.splice(i, 1);
   await saveVouchers();
+  { const j = s.bin.indexOf(b); if(j > -1) s.bin.splice(j, 1); }
   vxInternalAudit = true; try{ logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v)); } finally { vxInternalAudit = false; }
   try{ if(v.type==='Sales' && currentCompany.cancelledInvoices && currentCompany.cancelledInvoices.some(c => c.voucherId===v.id)){ currentCompany.cancelledInvoices = currentCompany.cancelledInvoices.filter(c => c.voucherId!==v.id); await saveCompanyMeta(currentCompany); } }catch(e){}
   vxAddNote(v.id, '♻ Restored from the recycle bin', true);
@@ -102073,7 +102151,7 @@ let vxDraftTimer = null;
 function vxDraftAutosave(){
   if(isReadOnlyMode() || typeof view==='undefined' || view!=='voucher' || !vform || vform.id || vform.vxMemo) return;
   clearTimeout(vxDraftTimer);
-  vxDraftTimer = setTimeout(() => { vxDraftTimer = null; if(!vform || vform.id || !vxFormHasContent(vform)) return; vxDraftStore(vform); vxSave(); const c = document.getElementById('vxDraftState'); if(c) c.textContent = '✓ Draft saved'; }, 2500);
+  vxDraftTimer = setTimeout(() => { vxDraftTimer = null; if(!vform || vform.id || !vxFormHasContent(vform)) return; vxDraftStore(vform); vxSave().then(ok => { const c = document.getElementById('vxDraftState'); if(c) c.textContent = ok ? '✓ Draft saved' : ''; }, () => {}); }, 2500);
 }
 function vxDraftsOvHtml(){
   const list = vxMyDrafts();
@@ -102132,7 +102210,7 @@ async function vxPostMany(list, label){
   });
   state.vouchers.push(...posted);
   if(posted.length) await saveVouchers();
-  if(pending.length){ state.pendingVouchers.push(...pending); await savePendingVouchers(); }
+  if(pending.length && !(await rbPendAdd(pending))) pending.length = 0; // not stored, and the person was told
   vxInternalAudit = true; try{ posted.forEach(v => logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v))); } finally { vxInternalAudit = false; }
   posted.forEach(v => vxAssignNo(v));
   await vxSave();
@@ -102688,7 +102766,7 @@ vxAfterSave = (o => async function(voucherId, s, created){
 savePendingVouchers = (o => async function(){
   const form = vxPendingSave && vxPendingSave.form;
   const r = await o.apply(this, arguments);
-  try{ if(form && form===vform && form.vxDraftId && vxDraftDrop(form.vxDraftId)) await vxSave(); }catch(e){}
+  try{ if(r!==false && form && (form===vform || rbForm.busy.has(form)) && form.vxDraftId && vxDraftDrop(form.vxDraftId)) await vxSave(); }catch(e){}
   return r;
 })(savePendingVouchers);
 // Day Book: numbers, recycle bin, bulk edit, cheque buttons
@@ -103300,11 +103378,13 @@ async function mxCompletePOSSale(){
     main = Object.assign({ id: uid('v'), date: dateStr, type:'Credit Note', narration:'POS Return', channel:'In-Store', entries: entries.map(e => ({ ledgerId: e.ledgerId, dr: e.cr, cr: e.dr })), items: appliedItems, createdAt: now, pos:true }, extra, rbPosVatMeta(t.taxVal));
     if(pos.collectPayment) pay = { id: uid('v'), date: dateStr, type:'Payment', narration:'POS Return — refund paid', entries:[{ ledgerId: customerId, dr: t.total, cr:0 }, { ledgerId: pos.tenderLedgerId || 'l_cash', dr:0, cr: r2(t.total - loyUse(t.total).v) }], createdAt: now, pos:true };
   }
-  const loy = loyPost(main, pay, customerId, t.total, ret, now); pay = loy.pay;
+  const K = rbKeep('loyPts'), loy = loyPost(main, pay, customerId, t.total, ret, now); pay = loy.pay;
   state.vouchers.push(main); if(pay) state.vouchers.push(pay);
-  const btn = document.getElementById('posCompleteSale'); if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
-  await saveVouchers();
-  if(loy.text) await uaeSaveField('loyPts');
+  const btn = document.getElementById('posCompleteSale'), say = btn ? btn.textContent : ''; if(btn){ btn.disabled = true; btn.textContent = 'Completing…'; }
+  rbPosLock(true);
+  try{ await saveVouchers(K); }
+  catch(e){ rbPosLock(false); const b = document.getElementById('posCompleteSale'); if(b){ b.disabled = false; if(b===btn) b.textContent = say; } if(!e || !e.rbSave) throw e; return; } // the cart stays as it was
+  rbPosLock(false);
   try{ main.entries.forEach(e => trackLedgerUsage(main.type, e.ledgerId)); if(pay) pay.entries.forEach(e => trackLedgerUsage(pay.type, e.ledgerId)); }catch(e){}
   try{ logVoucherAudit('create', main.id, null, voucherAuditSnapshot(main)); if(pay) logVoucherAudit('create', pay.id, null, voucherAuditSnapshot(pay)); }catch(e){}
   const shouldPrint = !ret && currentCompany.posAlwaysPrint!==false;
@@ -103314,6 +103394,9 @@ async function mxCompletePOSSale(){
   if(shouldPrint) printInvoiceForVoucher(main.id);
   return main;
 }
+let rbPosBusy = false;
+function rbPosLock(on){ rbPosBusy = on; const m = document.getElementById('mainContent'); if(m) m.inert = on && view==='pos'; }
+mxCompletePOSSale = rbOnce(mxCompletePOSSale);
 completePOSSale = mxCompletePOSSale;
 function mxPosDay(date){
   const vs = state.vouchers.filter(v => v.date===date && mxIsPosVoucher(v));
@@ -104130,11 +104213,11 @@ async function mfgSaveRun(){
   if(pay && voucherNeedsApproval('Payment', [{ dr:c.ext }])) return fail('Payments need approval in this company. Choose “Already in the books” and enter the payment on the Voucher tab.');
   const r = { id:uid('mf'), no:mfgNextNo(), date:f.date, bomId:c.b.id, itemId:c.b.itemId, made:c.made, rejected:c.rej, warehouseId:f.warehouseId || defaultWarehouseId(), note:String(f.note || '').trim().slice(0, 300), lines:c.lines.map(l => ({ itemId:l.itemId, qty:l.qty, cost:l.cost })),
     extras:c.extras.filter(e => e.amount > 0), matCost:c.mat, extraCost:c.ext, unitCost:mfgR6(c.unit), voucherId:'', by:(currentUser && currentUser.name) || '', at:new Date().toISOString() };
-  mfgPost(r); let v = null;
+  const K = rbKeep('stockAdjustments', 'mfg'); mfgPost(r); let v = null;
   if(pay){ v = { id:uid('v'), date:r.date, type:'Payment', narration:`Production ${r.no} — ${r.extras.map(e => e.label).join(', ')}`, entries:[{ ledgerId:mfgLedger(), dr:c.ext, cr:0 }, { ledgerId:pay, dr:0, cr:c.ext }], createdAt:r.at }; state.vouchers.push(v); r.voucherId = v.id; }
   mfgS().runs.push(r);
-  if(v){ await saveLedgers(); await saveVouchers(); try{ logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v)); }catch(e){} }
-  await saveStockAdjustments(); await mfgSave();
+  if(v){ try{ if(!(await saveVouchers(K))) return false; }catch(e){ if(!e || !e.rbSave) throw e; return false; } try{ logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v)); }catch(e){} }
+  else { await saveStockAdjustments(); await mfgSave(); }
   mfgUi.run = null; mfgUi.open = r.id; toast(`${r.no} saved: ${mfgQ(r.made)} ${mfgName(r.itemId)} added to stock`, { type:'success' }); render(); return r;
 }
 const mfgOnBooks = r => (r.adjIds || []).length > 0 && r.adjIds.every(id => state.stockAdjustments.some(a => a.id===id));
@@ -104145,8 +104228,8 @@ async function mfgUndo(id){
   const it = mfgItem(r.itemId), left = it ? stockValuation(it).closing : r.made, v = r.voucherId && state.vouchers.find(x => x.id===r.voucherId);
   if(v && currentCompany.lockDate && v.date <= currentCompany.lockDate){ toast('Its payment voucher is in a locked period.'); return; }
   if(!window.confirm(`Remove ${r.no}?\n\nThe materials go back to stock and ${mfgQ(r.made)} ${mfgName(r.itemId)} come out.${v ? ' Its payment voucher moves to the recycle bin.' : ''}${left < r.made - 0.0001 ? `\n\nNote: only ${mfgQ(left)} are left in stock, so the stock will show a shortage.` : ''}`)) return;
-  const ids = new Set(r.adjIds); state.stockAdjustments = state.stockAdjustments.filter(a => !ids.has(a.id)); s.runs = s.runs.filter(x => x.id!==id);
-  if(v){ const snap = voucherAuditSnapshot(v); state.vouchers = state.vouchers.filter(x => x.id!==v.id); await saveVouchers(); try{ vxToBin(v); logVoucherAudit('delete', v.id, snap, null); }catch(e){} }
+  const K = rbKeep('stockAdjustments', 'mfg'), ids = new Set(r.adjIds); state.stockAdjustments = state.stockAdjustments.filter(a => !ids.has(a.id)); s.runs = s.runs.filter(x => x.id!==id);
+  if(v){ const snap = voucherAuditSnapshot(v); state.vouchers = state.vouchers.filter(x => x.id!==v.id); await saveVouchers(K); try{ vxToBin(v); logVoucherAudit('delete', v.id, snap, null); }catch(e){} }
   await saveStockAdjustments(); await mfgSave(); toast(`${r.no} removed`, { type:'success' }); render();
 }
 // A purchase price was corrected later: work every entry out again, oldest first
@@ -106271,7 +106354,7 @@ saveVouchers = (o => async function(){
     const v = state.vouchers.find(x => x.id===t.id);
     if(v && !RBZ.team._.eq(v, t.theirs)){
       teamOpenEdit = null;
-      const r = o.apply(this, arguments);
+      const r = await o.apply(this, arguments);
       teamClashSave([{ id:uid('tc'), at:new Date().toISOString(), f:'vouchers', rid:t.id, theirs:t.theirs, theirsBy:t.by, by:RBZ.team.who().n }].concat(teamClashes()).slice(0, 40));
       toast(`⚠️ Your version was saved. ${t.by}'s version of this entry is kept.`, { type:'error', duration:20000, action:{ label:'See both', run:teamClashOpen } });
       return r;
@@ -106339,7 +106422,7 @@ render = (o => function(){
   return r;
 })(render);
 // Closing the tab while a save is still on its way would lose it.
-window.addEventListener('beforeunload', e => { if(syncPendingCount > 0 && currentCompany && syncStatus==='saving'){ e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if(currentCompany && ((syncPendingCount > 0 && syncStatus==='saving') || rbPend.size || [...rbForm.busy.values()].some(s => !s.done) || rbUnsaved.size)){ e.preventDefault(); e.returnValue = ''; } });
 document.head.insertAdjacentHTML('beforeend', `<style>
   .tm-card{width:min(720px,94vw);max-height:88vh;overflow:auto}
   .tm-row{border-top:1px solid var(--border);padding:14px 0}
@@ -106652,7 +106735,7 @@ async function talCommit(){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
   const T = rbImp.tal, P = talPlan(), co = currentCompany, now = new Date().toISOString(), key = n => n.toLowerCase().trim(); if(P.need.length) return;
   if(P.take.some(v => voucherNeedsApproval(v.type, v.entries.map(e => ({ ledgerId:'', dr:e.dr, cr:e.cr }))))){ toast('Your entries need approval in this company. Ask an admin or approver to bring in the vouchers.', { type:'error', duration:8000 }); render(); return; }
-  rbImp.busy = true; render(); await talPause();
+  rbImp.busy = true; render(); await talPause(); const K = talKeep();
   const undo = { co:co.id, what:'', vids:[], newLed:[], led:[], newItems:[], items:[], co0:{ booksFrom:co.booksFrom || '' }, gstFrom:null, cosFrom:null };
   // 1. ledgers, the same way as before
   for(const r of rbImp.rows.filter(x => x.include && x.status!=='dupe')){
@@ -106680,29 +106763,31 @@ async function talCommit(){
   if(pl){ let r = state.ledgers.find(l => /^(profit\s*(&|and)\s*loss|retained earnings|reserves? (&|and) surplus)/i.test(l.name)) || state.ledgers.find(l => l.group==='ressur'); if(!r){ r = { id:uid('l'), name:'Profit & Loss A/c', group:'ressur', opening:0 }; state.ledgers.push(r); undo.newLed.push(r.id); } keep(r); r.opening = r2((Number(r.opening) || 0) - pl); }
   qback.forEach((q, id) => { const it = state.items.find(x => x.id===id); if(!it || !q) return; if(!undo.newItems.includes(id)) undo.items.push(talCopy(it)); it.openingQty = r2((Number(it.openingQty) || 0) - q); });
   state.vouchers.push(...add); undo.vids = add.map(v => v.id); const NV = new Set(undo.vids); state.vNos = (state.vNos || []).filter(x => !NV.has(x.id)).concat(nos);
-  const first = add.reduce((m, v) => !m || v.date < m ? v.date : m, ''), patch = {}; if(first && co.booksFrom && first < co.booksFrom){ co.booksFrom = talFyStart(first); patch.booksFrom = co.booksFrom; }
+  const first = add.reduce((m, v) => !m || v.date < m ? v.date : m, ''); if(first && co.booksFrom && first < co.booksFrom) co.booksFrom = talFyStart(first);
   if(T.filed && add.length){ const tm = vxToday().slice(0, 7); if(first.slice(0, 7) < tm){ if(rbIsIndia()){ const s = gstccData().settings; if(!s.trackFrom){ undo.gstFrom = ''; s.trackFrom = aiAddMonths(tm, -1); } } if(!cosS().from){ undo.cosFrom = ''; cosS().from = tm + '-01'; } } }
   // 4. one save for everything, so a lost connection cannot leave half of it
   undo.what = [add.length && `${add.length} voucher${add.length===1 ? '' : 's'}`, undo.newLed.length && `${undo.newLed.length} ledger${undo.newLed.length===1 ? '' : 's'}`, undo.newItems.length && `${undo.newItems.length} stock item${undo.newItems.length===1 ? '' : 's'}`].filter(Boolean).join(', ') || 'details filled in';
-  const okSave = await talSave(patch); const file = rbImp.fileName; rbImp = null; modal = null;
-  if(!okSave){ render(); return; }
+  const okSave = await talSave(K), file = rbImp && rbImp.fileName;
+  if(!okSave){ if(rbImp){ rbImp.busy = false; render(); } return; } // nothing was changed; the window stays open to try again
+  rbImp = null; modal = null;
   vxInternalAudit = true; try{ logVoucherAudit('create', null, null, { type:'Tally import', date:vxToday(), narration:`${undo.what} from ${file}`, total:r2(add.reduce((s, v) => s + voucherAmount(v), 0)), entries:[] }); } finally { vxInternalAudit = false; }
   try{ logAutomation('⇪', `Brought in ${undo.what} from Tally (“${file}”)`); }catch(e){}
   talUndo = undo; view = 'daybook'; render(); toast(`Brought in ${undo.what}`, { type:'success', duration:9000, action:{ label:'Undo', run:talUndoRun } });
 }
-async function talSave(patch){
-  markSyncSaving(); U95REV++; const S = { ledgers:state.ledgers, vouchers:state.vouchers, items:state.items, vNos:state.vNos || [], vEntry:vxClean(state.vEntry), ...patch };
-  try{ if(rbIsIndia()) S.gstCompliance = vxClean(state.gstCompliance || gstccData()); S.cosx = vxClean(cosS()); }catch(e){}
-  try{ await db.collection('companies').doc(currentCompany.id).set(S, { merge:true }); markSyncSaved(); return true; }catch(e){ console.error(e); toast('Could not save. Check the internet connection, then refresh the page and try again.', { type:'error', duration:9000 }); markSyncError(); return false; }
+const talKeep = () => rbKeep('ledgers', 'items', 'vNos', 'vEntry', 'cosx', ...(rbIsIndia() ? ['gstCompliance'] : []), 'co:booksFrom');
+async function talSave(K){
+  U95REV++; if(!Array.isArray(state.vNos)) state.vNos = [];
+  try{ vxClean(state.vEntry); if(rbIsIndia()) vxClean(gstccData()); vxClean(cosS()); }catch(e){}
+  try{ return await saveVouchers(K); }catch(e){ if(!e || !e.rbSave) console.error(e); return false; }
 }
 async function talUndoRun(){
   const u = talUndo; if(!u || !currentCompany || currentCompany.id!==u.co){ toast('Open the company you imported into first'); return; } if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-  const V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); state.vNos = (state.vNos || []).filter(x => !V.has(x.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
+  const K = talKeep(), V = new Set(u.vids); state.vouchers = state.vouchers.filter(v => !V.has(v.id)); state.vNos = (state.vNos || []).filter(x => !V.has(x.id)); u.vids.forEach(id => { delete vxStore().meta[id]; });
   const usedL = new Set(), usedI = new Set(); state.vouchers.forEach(v => { (v.entries || []).forEach(e => usedL.add(e.ledgerId)); (v.items || []).forEach(i => usedI.add(i.itemId)); });
   const NL = new Set(u.newLed), NI = new Set(u.newItems); state.ledgers = state.ledgers.filter(l => !NL.has(l.id) || usedL.has(l.id)); state.items = state.items.filter(i => !NI.has(i.id) || usedI.has(i.id));
   u.led.forEach(o => { const i = state.ledgers.findIndex(l => l.id===o.id); if(i > -1) state.ledgers[i] = o; }); u.items.forEach(o => { const i = state.items.findIndex(l => l.id===o.id); if(i > -1) state.items[i] = o; });
   if(u.gstFrom!=null) gstccData().settings.trackFrom = u.gstFrom; if(u.cosFrom!=null) cosS().from = u.cosFrom;
-  currentCompany.booksFrom = u.co0.booksFrom; if(!(await talSave({ booksFrom:u.co0.booksFrom }))) return;
+  currentCompany.booksFrom = u.co0.booksFrom; if(!(await talSave(K))) return;
   vxInternalAudit = true; try{ logVoucherAudit('delete', null, { type:'Tally import', date:vxToday(), narration:`Undone: ${u.what}`, total:0, entries:[] }, null); } finally { vxInternalAudit = false; }
   talUndo = null; modal = null; rbImp = null; render(); toast('Import undone', { type:'success' });
 }
@@ -107847,7 +107932,7 @@ function vsealTouch(list){
   const S = state.vSeals, reg = vsealReg(), t = vsealNow(), live = new Set(), first = !reg.has('_'); let gone = false;
   if(VSEAL.cid!==currentCompany.id) vsealBegin();
   for(const v of list){
-    if(!v || v.id==null) continue; live.add(v.id); const raw = JSON.stringify(v), r = reg.get(v.id);
+    if(!v || v.id==null) continue; live.add(v.id); const raw = (rbVText && rbVText.get(v)) || JSON.stringify(v), r = reg.get(v.id);
     if(VSEAL.base.get(v.id)===raw && (r || !first)) continue;
     const h = vsealOf(v); VSEAL.base.set(v.id, raw); VSEAL.bad.delete(v.id); VSEAL.pend.delete(v.id);
     if(!r){ const n = { id:v.id, h, t }; S.push(n); reg.set(v.id, n); } else if(r.h!==h){ r.h = h; r.t = t; }
@@ -108000,7 +108085,7 @@ let vsealSoon = 2500;
 RBZ.team.onRemote = (o => function(sum){ const r = o.apply(this, arguments); try{ vsealRemote(sum); }catch(e){ console.error('voucher seals', e); } return r; })(RBZ.team.onRemote);
 // Every way of saving vouchers ends here: the seals go into the same save.
 ['set', 'update'].forEach(m => { const P = firebase.firestore.DocumentReference.prototype, o = P[m]; P[m] = function(data){
-  try{ if(currentCompany && data && Array.isArray(data.vouchers) && !('vSeals' in data) && this.path==='companies/' + currentCompany.id && RBZ.team.on && data.vouchers===state.vouchers){ const a = Array.from(arguments); a[0] = { ...data, vSeals:vsealTouch(data.vouchers) }; return o.apply(this, a); } }catch(e){ console.error('voucher seals', e); }
+  try{ if(currentCompany && data && Array.isArray(data.vouchers) && !('vSeals' in data) && this.path==='companies/' + currentCompany.id && RBZ.team.on && (data.vouchers===state.vouchers || data.vouchers===rbVSnap)){ const a = Array.from(arguments); a[0] = { ...data, vSeals:vsealTouch(data.vouchers) }; return o.apply(this, a); } }catch(e){ console.error('voucher seals', e); }
   return o.apply(this, arguments); }; });
 fosToday = (o => function(){
   const L = o.apply(this, arguments), n = VSEAL.cid===(currentCompany && currentCompany.id) ? VSEAL.bad.size + VSEAL.miss.size : 0;
@@ -110198,9 +110283,53 @@ const RB_TR139 = [
   ['Revenue held steady at {x} in {x}','வருவாய் {x} அளவில் நிலையாக இருந்தது ({x})','आय {x} पर स्थिर रही ({x})','ثبتت الإيرادات عند {x} في {x}','Выручка осталась на уровне {x} ({x})'], ['Revenue rose {x}% to {x} in {x}','வருவாய் {x}% உயர்ந்து {x} ({x})','आय {x}% बढ़कर {x} हुई ({x})','ارتفعت الإيرادات {x}% إلى {x} في {x}','Выручка выросла на {x}% до {x} ({x})'], ['Revenue fell {x}% to {x} in {x}','வருவாய் {x}% குறைந்து {x} ({x})','आय {x}% घटकर {x} हुई ({x})','انخفضت الإيرادات {x}% إلى {x} في {x}','Выручка упала на {x}% до {x} ({x})'], ['Revenue, last 12 months','வருவாய், கடந்த 12 மாதங்கள்','आय, पिछले 12 महीने','الإيرادات، آخر 12 شهرًا','Выручка за 12 месяцев'], ['Net profit, last 12 months','நிகர லாபம், கடந்த 12 மாதங்கள்','शुद्ध लाभ, पिछले 12 महीने','صافي الربح، آخر 12 شهرًا','Чистая прибыль за 12 месяцев'], ['Week of {d}','{d} வாரம்','{d} वाला सप्ताह','أسبوع {d}','Неделя {d}'], ['Week by week','வாரம் வாரமாக','हफ्ते दर हफ्ते','أسبوعًا بأسبوع','По неделям'],
   ['Cash lasts all 12 months, even in the worst case','மோசமான நிலையிலும் 12 மாதங்களுக்கும் பணம் போதும்','सबसे खराब हाल में भी नकदी पूरे 12 महीने चलेगी','النقد يكفي 12 شهرًا كاملة حتى في أسوأ الحالات','Денег хватит на все 12 месяцев даже в худшем случае'], ['In the worst case cash runs out in {x}','மோசமான நிலையில் {x} பணம் தீர்ந்துவிடும்','सबसे खराब हाल में {x} में नकदी खत्म होगी','في أسوأ الحالات ينفد النقد في {x}','В худшем случае деньги закончатся: {x}'],
   ['Sales and cost of sales by year','ஆண்டு வாரியாக விற்பனையும் அதன் செலவும்','साल के हिसाब से बिक्री और लागत','المبيعات وتكلفتها حسب السنة','Продажи и себестоимость по годам'], ['Total revenue','மொத்த வருவாய்','कुल आय','إجمالي الإيرادات','Общая выручка'], ['Net profit margin','நிகர லாப விகிதம்','शुद्ध लाभ मार्जिन','هامش صافي الربح','Чистая маржа'],
+  ["Not saved. Nothing was changed in your books.", "சேமிக்கப்படவில்லை. உங்கள் கணக்கில் எதுவும் மாறவில்லை.", "सहेजा नहीं गया। आपकी किताबों में कुछ नहीं बदला।", "لم يُحفظ. لم يتغير شيء في دفاترك.", "Не сохранено. В учёте ничего не изменилось."],
+  ["Not saved. Your voucher is still here.", "சேமிக்கப்படவில்லை. உங்கள் வவுச்சர் இங்கேயே உள்ளது.", "सहेजा नहीं गया। आपका वाउचर यहीं है।", "لم يُحفظ. سندك ما زال هنا.", "Не сохранено. Ваш документ остался здесь."],
+  ["Not saved in {x}", "{x} நிறுவனத்தில் சேமிக்கப்படவில்லை", "{x} में सहेजा नहीं गया", "لم يُحفظ في {x}", "Не сохранено: {x}"],
+  ["A voucher you typed is not saved yet.", "நீங்கள் உள்ளிட்ட ஒரு வவுச்சர் இன்னும் சேமிக்கப்படவில்லை.", "आपका लिखा एक वाउचर अभी सहेजा नहीं गया है।", "سند كتبته لم يُحفظ بعد.", "Введённый вами документ ещё не сохранён."],
+  ["Waiting…", "காத்திருக்கிறது…", "इंतज़ार…", "في الانتظار…", "Ожидание…"],
+  ["Waiting to sync…", "ஒத்திசைக்கக் காத்திருக்கிறது…", "सिंक होने का इंतज़ार…", "في انتظار المزامنة…", "Ожидает синхронизации…"],
+  ["Offline — waiting for the connection", "இணைப்பு இல்லை — இணைப்புக்காகக் காத்திருக்கிறது", "ऑफ़लाइन — कनेक्शन का इंतज़ार", "غير متصل — في انتظار الاتصال", "Нет сети — ждём соединения"],
+  ["Offline", "இணைப்பு இல்லை", "ऑफ़लाइन", "غير متصل", "Нет сети"],
+  ["Not saved — try again", "சேமிக்கப்படவில்லை — மீண்டும் முயலவும்", "सहेजा नहीं गया — फिर कोशिश करें", "لم يُحفظ — حاول مرة أخرى", "Не сохранено — повторите"],
+  ["The last change was not saved", "கடைசி மாற்றம் சேமிக்கப்படவில்லை", "पिछला बदलाव सहेजा नहीं गया", "لم يُحفظ آخر تغيير", "Последнее изменение не сохранено"],
+  ["The last change was refused and is not in your books. Please do it again.", "கடைசி மாற்றம் ஏற்கப்படவில்லை; அது உங்கள் கணக்கில் இல்லை. மீண்டும் செய்யவும்.", "पिछला बदलाव स्वीकार नहीं हुआ और आपकी किताबों में नहीं है। कृपया फिर से करें।", "رُفض آخر تغيير وهو غير موجود في دفاترك. يُرجى تنفيذه مرة أخرى.", "Последнее изменение отклонено и не попало в учёт. Сделайте его ещё раз."],
+  ["Open it", "திறக்கவும்", "इसे खोलें", "افتحه", "Открыть"],
+  ["Please attach the file again. It was not kept.", "கோப்பை மீண்டும் இணைக்கவும். அது வைக்கப்படவில்லை.", "फ़ाइल फिर से जोड़ें। वह रखी नहीं गई।", "يُرجى إرفاق الملف مرة أخرى. لم يُحتفظ به.", "Прикрепите файл ещё раз. Он не сохранился."],
+  ["Saved in {x}", "{x} நிறுவனத்தில் சேமிக்கப்பட்டது", "{x} में सहेजा गया", "حُفظ في {x}", "Сохранено: {x}"],
+  ["Submitted for approval in {x}", "{x} நிறுவனத்தில் ஒப்புதலுக்கு அனுப்பப்பட்டது", "{x} में मंज़ूरी के लिए भेजा गया", "أُرسل للموافقة في {x}", "Отправлено на утверждение: {x}"],
+  ["The note, reversal or bill mark of this voucher was not added, because another company was opened. Please add it in {x}.", "வேறு நிறுவனம் திறக்கப்பட்டதால், இந்த வவுச்சரின் குறிப்பு, ரிவர்சல் அல்லது பில் குறி சேர்க்கப்படவில்லை. அதை {x} நிறுவனத்தில் சேர்க்கவும்.", "दूसरी कंपनी खुल जाने से इस वाउचर का नोट, रिवर्सल या बिल का निशान नहीं जुड़ा। उसे {x} में जोड़ें।", "لم تُضف ملاحظة هذا السند أو عكسه أو علامة فاتورته لأن شركة أخرى فُتحت. يُرجى إضافتها في {x}.", "Примечание, сторно или отметка счёта не добавлены: была открыта другая компания. Добавьте их здесь: {x}."],
+  ["The voucher is saved, but its automatic reversal is not. Open the voucher and save it again.", "வவுச்சர் சேமிக்கப்பட்டது, ஆனால் அதன் தானியங்கி ரிவர்சல் சேமிக்கப்படவில்லை. வவுச்சரைத் திறந்து மீண்டும் சேமிக்கவும்.", "वाउचर सहेजा गया, पर उसका अपने आप होने वाला रिवर्सल नहीं। वाउचर खोलकर फिर से सहेजें।", "حُفظ السند لكن عكسه التلقائي لم يُحفظ. افتح السند واحفظه مرة أخرى.", "Документ сохранён, но автоматическое сторно нет. Откройте документ и сохраните его ещё раз."],
+  ["No connection. The voucher is not saved yet; it is saved by itself when the connection is back. Keep this page open.", "இணைப்பு இல்லை. வவுச்சர் இன்னும் சேமிக்கப்படவில்லை; இணைப்பு திரும்பியதும் தானாகச் சேமிக்கப்படும். இந்தப் பக்கத்தைத் திறந்தே வைக்கவும்.", "कनेक्शन नहीं है। वाउचर अभी सहेजा नहीं गया; कनेक्शन लौटते ही अपने आप सहेजा जाएगा। यह पेज खुला रखें।", "لا يوجد اتصال. لم يُحفظ السند بعد، وسيُحفظ تلقائيًا عند عودة الاتصال. أبقِ هذه الصفحة مفتوحة.", "Нет соединения. Документ ещё не сохранён; он сохранится сам, когда связь вернётся. Не закрывайте страницу."],
+  ["This takes longer than usual. The voucher is not saved yet; please check your connection and keep this page open.", "வழக்கத்தை விட அதிக நேரம் ஆகிறது. வவுச்சர் இன்னும் சேமிக்கப்படவில்லை; இணைப்பைச் சரிபார்த்து இந்தப் பக்கத்தைத் திறந்தே வைக்கவும்.", "इसमें हमेशा से ज़्यादा समय लग रहा है। वाउचर अभी सहेजा नहीं गया; कनेक्शन देखें और यह पेज खुला रखें।", "يستغرق هذا وقتًا أطول من المعتاد. لم يُحفظ السند بعد؛ تحقق من الاتصال وأبقِ هذه الصفحة مفتوحة.", "Это занимает больше времени, чем обычно. Документ ещё не сохранён; проверьте связь и не закрывайте страницу."],
+  ["Vouchers whose debit and credit are not equal", "டெபிட்டும் கிரெடிட்டும் சமமாக இல்லாத வவுச்சர்கள்", "वे वाउचर जिनका डेबिट और क्रेडिट बराबर नहीं", "سندات لا يتساوى فيها المدين والدائن", "Документы, где дебет не равен кредиту"],
+  ["Debit and credit are equal in every voucher.", "ஒவ்வொரு வவுச்சரிலும் டெபிட்டும் கிரெடிட்டும் சமம்.", "हर वाउचर में डेबिट और क्रेडिट बराबर हैं।", "المدين والدائن متساويان في كل سند.", "Во всех документах дебет равен кредиту."],
+  ["No difference was found in the vouchers that could be read.", "படிக்க முடிந்த வவுச்சர்களில் வேறுபாடு இல்லை.", "जो वाउचर पढ़े जा सके उनमें कोई अंतर नहीं मिला।", "لم يُعثر على فرق في السندات التي أمكنت قراءتها.", "В прочитанных документах расхождений нет."],
+  ["Reading the archived years…", "காப்பக ஆண்டுகள் படிக்கப்படுகின்றன…", "आर्काइव साल पढ़े जा रहे हैं…", "جارٍ قراءة السنوات المؤرشفة…", "Читаю архивные годы…"],
+  ["These archived years could not be read: {x}", "இந்தக் காப்பக ஆண்டுகளைப் படிக்க முடியவில்லை: {x}", "ये आर्काइव साल पढ़े नहीं जा सके: {x}", "تعذرت قراءة هذه السنوات المؤرشفة: {x}", "Не удалось прочитать архивные годы: {x}"],
+  ["(archived year {x})", "(காப்பக ஆண்டு {x})", "(आर्काइव साल {x})", "(سنة مؤرشفة {x})", "(архивный год {x})"],
+  ["This list only shows them. Nothing is corrected, deleted or changed here.", "இந்தப் பட்டியல் அவற்றைக் காட்டுகிறது மட்டுமே. இங்கே எதுவும் திருத்தப்படாது, நீக்கப்படாது, மாற்றப்படாது.", "यह सूची इन्हें केवल दिखाती है। यहाँ कुछ सुधारा, हटाया या बदला नहीं जाता।", "تعرض هذه القائمة السندات فقط. لا يُصحَّح هنا شيء ولا يُحذف ولا يُغيَّر.", "Этот список только показывает их. Здесь ничего не исправляется, не удаляется и не меняется."],
+  ["Voucher no.", "வவுச்சர் எண்", "वाउचर नं.", "رقم السند", "№ документа"],
+  ["Total debit", "மொத்த டெபிட்", "कुल डेबिट", "إجمالي المدين", "Итого дебет"],
+  ["Total credit", "மொத்த கிரெடிட்", "कुल क्रेडिट", "إجمالي الدائن", "Итого кредит"],
+  ["Difference", "வேறுபாடு", "अंतर", "الفرق", "Разница"],
+  ["Not saved — it has no lines", "சேமிக்கப்படவில்லை — அதில் வரிகள் இல்லை", "सहेजा नहीं गया — इसमें कोई पंक्ति नहीं है", "لم يُحفظ — لا يحتوي على سطور", "Не сохранено — нет строк"],
+  ["Not saved — it has no lines.", "சேமிக்கப்படவில்லை — அதில் வரிகள் இல்லை.", "सहेजा नहीं गया — इसमें कोई पंक्ति नहीं है।", "لم يُحفظ — لا يحتوي على سطور.", "Не сохранено — нет строк."],
+  ["Not saved — the date is missing or is not a real date", "சேமிக்கப்படவில்லை — தேதி இல்லை அல்லது சரியான தேதி அல்ல", "सहेजा नहीं गया — तारीख नहीं है या सही तारीख नहीं है", "لم يُحفظ — التاريخ مفقود أو غير صحيح", "Не сохранено — дата не указана или не существует"],
+  ["Not saved — the date is missing or is not a real date.", "சேமிக்கப்படவில்லை — தேதி இல்லை அல்லது சரியான தேதி அல்ல.", "सहेजा नहीं गया — तारीख नहीं है या सही तारीख नहीं है।", "لم يُحفظ — التاريخ مفقود أو غير صحيح.", "Не сохранено — дата не указана или не существует."],
+  ["Not saved — entries dated on or before {x} are locked", "சேமிக்கப்படவில்லை — {x} மற்றும் அதற்கு முந்தைய தேதியிட்ட பதிவுகள் பூட்டப்பட்டுள்ளன", "सहेजा नहीं गया — {x} या उससे पहले की प्रविष्टियाँ लॉक हैं", "لم يُحفظ — القيود بتاريخ {x} أو قبله مقفلة", "Не сохранено — записи по {x} включительно закрыты"],
+  ["Not saved — entries dated on or before {x} are locked.", "சேமிக்கப்படவில்லை — {x} மற்றும் அதற்கு முந்தைய தேதியிட்ட பதிவுகள் பூட்டப்பட்டுள்ளன.", "सहेजा नहीं गया — {x} या उससे पहले की प्रविष्टियाँ लॉक हैं।", "لم يُحفظ — القيود بتاريخ {x} أو قبله مقفلة.", "Не сохранено — записи по {x} включительно закрыты."],
+  ["Not saved — an amount is not a valid number", "சேமிக்கப்படவில்லை — ஒரு தொகை சரியான எண் அல்ல", "सहेजा नहीं गया — एक रकम सही संख्या नहीं है", "لم يُحفظ — أحد المبالغ ليس رقمًا صحيحًا", "Не сохранено — одна из сумм — не число"],
+  ["Not saved — an amount is not a valid number.", "சேமிக்கப்படவில்லை — ஒரு தொகை சரியான எண் அல்ல.", "सहेजा नहीं गया — एक रकम सही संख्या नहीं है।", "لم يُحفظ — أحد المبالغ ليس رقمًا صحيحًا.", "Не сохранено — одна из сумм — не число."],
+  ["Not saved — one of its ledgers does not exist any more", "சேமிக்கப்படவில்லை — அதன் லெட்ஜர்களில் ஒன்று இப்போது இல்லை", "सहेजा नहीं गया — इसका एक लेजर अब मौजूद नहीं है", "لم يُحفظ — أحد حساباته لم يعد موجودًا", "Не сохранено — одного из счетов больше нет"],
+  ["Not saved — one of its ledgers does not exist any more.", "சேமிக்கப்படவில்லை — அதன் லெட்ஜர்களில் ஒன்று இப்போது இல்லை.", "सहेजा नहीं गया — इसका एक लेजर अब मौजूद नहीं है।", "لم يُحفظ — أحد حساباته لم يعد موجودًا.", "Не сохранено — одного из счетов больше нет."],
+  ["Not saved — the two sides are not equal: debit {x}, credit {x}", "சேமிக்கப்படவில்லை — இரு பக்கமும் சமமாக இல்லை: டெபிட் {x}, கிரெடிட் {x}", "सहेजा नहीं गया — दोनों पक्ष बराबर नहीं हैं: डेबिट {x}, क्रेडिट {x}", "لم يُحفظ — الطرفان غير متساويين: مدين {x}، دائن {x}", "Не сохранено — стороны не равны: дебет {x}, кредит {x}"],
+  ["Not saved — the two sides are not equal: debit {x}, credit {x}.", "சேமிக்கப்படவில்லை — இரு பக்கமும் சமமாக இல்லை: டெபிட் {x}, கிரெடிட் {x}.", "सहेजा नहीं गया — दोनों पक्ष बराबर नहीं हैं: डेबिट {x}, क्रेडिट {x}।", "لم يُحفظ — الطرفان غير متساويين: مدين {x}، دائن {x}.", "Не сохранено — стороны не равны: дебет {x}, кредит {x}."],
+  ["Not saved — the same entry is being saved already", "சேமிக்கப்படவில்லை — இதே பதிவு ஏற்கனவே சேமிக்கப்படுகிறது", "सहेजा नहीं गया — यही प्रविष्टि पहले से सहेजी जा रही है", "لم يُحفظ — القيد نفسه قيد الحفظ بالفعل", "Не сохранено — такая же запись уже сохраняется"],
+  ["Not saved — the same entry is being saved already.", "சேமிக்கப்படவில்லை — இதே பதிவு ஏற்கனவே சேமிக்கப்படுகிறது.", "सहेजा नहीं गया — यही प्रविष्टि पहले से सहेजी जा रही है।", "لم يُحفظ — القيد نفسه قيد الحفظ بالفعل.", "Не сохранено — такая же запись уже сохраняется."],
 ];
 const rbTr139 = (() => { let M = null; const B = { n:'(\\d[\\d,]*)', d:'(\\d{1,2} [A-Za-z]+\\.? \\d{4})', x:'(.+?)' }, col = { ta:1, hi:2, ar:3, ru:4 }; return (t, lang) => { const c = col[lang]; if(!c || t.length > 260 || t==='File' && view!=='gst') return null; if(!M){ M = { m:new Map(), re:[] }; RB_TR139.forEach(r => { if(!/\{[ndx]\}/.test(r[0])) return void M.m.set(r[0], r); const ty = []; M.re.push({ r, ty, re:new RegExp('^' + r[0].replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{([ndx])\}/g, (_, k) => { ty.push(k); return B[k]; }) + '$') }); }); }
-  const h = M.m.get(t); if(h) return h[c]; if(!/\d/.test(t) && !/^(?:Good |✓? ?Saved as |Summary — |Obligations — |What kind of |Compliance health: )|— (?:payment|bill) due$/.test(t)) return null; for(const { r, ty, re } of M.re){ const g = re.exec(t); if(!g) continue; const v = { n:[], d:[], x:[] }; ty.forEach((k, i) => v[k].push(k==='d' && c > 2 ? rbI18nDate(g[i + 1], lang) || g[i + 1] : k==='x' ? rbTrOne(g[i + 1]) || g[i + 1] : g[i + 1])); if(!r[c]) continue; return r[c].replace(/\{([ndx])\}/g, (_, k) => v[k].shift()); } return null; }; })();
+  const h = M.m.get(t); if(h) return h[c]; if(!/\d/.test(t) && !/^(?:Good |✓? ?Saved as |Summary — |Obligations — |What kind of |Compliance health: |Not saved |Saved in |Submitted for approval in |The note, reversal )|— (?:payment|bill) due$/.test(t)) return null; for(const { r, ty, re } of M.re){ const g = re.exec(t); if(!g) continue; const v = { n:[], d:[], x:[] }; ty.forEach((k, i) => v[k].push(k==='d' && c > 2 ? rbI18nDate(g[i + 1], lang) || g[i + 1] : k==='x' ? rbTrOne(g[i + 1]) || g[i + 1] : g[i + 1])); if(!r[c]) continue; return r[c].replace(/\{([ndx])\}/g, (_, k) => v[k].shift()); } return null; }; })();
 rbTrOne = (o => function(s){ const r = o.apply(this, arguments); return r || rbLang==='en' ? r : rbTr139(String(s).replace(/\s+/g, ' ').trim(), rbLang); })(rbTrOne);
 /* ---------- drawing: tidy once after a screen is drawn, and again when a part of it is redrawn ----------
    What tidying moves is written down and put back before the next drawing, so the app still changes only what is new on the screen. */
@@ -118449,6 +118578,50 @@ if(rbLang!=='en') rbTrStart();
 // the browser's own question boxes
 ['confirm','alert','prompt'].forEach(k => { const o = window[k]; if(typeof o==='function') window[k] = function(m, ...a){ if(rbLang==='ta' || rbLang==='hi') try{ m = String(m).split('\n').map(x => rbTrOne(x) || x).join('\n'); }catch(e){} return o.call(window, m, ...a); }; });
 /* h141-end */
+/* h142-start — vouchers: what was checked is what is stored, and the app says so only when it is stored.
+   The main part stands with the save functions (search for "h142: storing vouchers"). Here: joining it to the opening
+   of a company, to changes from teammates, to redrawing, and the read-only list of vouchers that do not balance. */
+loadState = (o => async function(){
+  const cid = currentCompany && currentCompany.id; rbVB.cur = null; rbUnsaved.delete(cid); rbUnevenBad.clear();
+  const r = await o.apply(this, arguments); if(currentCompany && currentCompany.id===cid) rbVBase(); return r;
+})(loadState);
+enterCompanyApp = (o => async function(company){
+  if(currentCompany && rbUnsavedLists() && !(await rbLeaveOk(true))) return false;
+  rbForm.leaving = !!(currentCompany && company && currentCompany.id!==company.id); let r; try{ r = await o.apply(this, arguments); } finally { rbForm.leaving = false; }
+  if(r!==false && currentCompany && company && currentCompany.id===company.id && screen==='app') rbFormOffer(); return r;
+})(enterCompanyApp);
+// a teammate's vouchers are in the database already: they are not changes of ours
+RBZ.team.onRemote = (o => function(sum){
+  const r = o.apply(this, arguments), B = rbVB.cur, sv = sum && sum.vouchers; if(!sv || !B || !currentCompany || B.cid!==currentCompany.id) return r;
+  try{
+    const fly = new Set(B.jobs.filter(j => !j.ok).flatMap(j => [...j.ids])), now = new Map(state.vouchers.filter(v => v && v.id!=null && !hpSum(v.id)).map(v => [v.id, v]));
+    const put = id => { if(fly.has(id)) return; const v = now.get(id); if(v){ const raw = JSON.stringify(v); B.base.set(id, raw); B.sent.set(id, raw); } else { B.base.delete(id); B.sent.delete(id); } };
+    if(sv===true || hpActive()){ [...B.base.keys()].forEach(put); now.forEach((v, id) => put(id)); } else ['add', 'edit', 'del'].forEach(k => (sv[k] || []).forEach(v => v && put(v.id)));
+    (state.ledgers || []).forEach(l => { if('ledgers' in sum) B.led.add(l.id); });
+  }catch(e){ console.error(e); }
+  return r;
+})(RBZ.team.onRemote);
+render = (o => function(){ const r = o.apply(this, arguments); rbFormLock(); if(rbPosBusy) rbPosLock(view==='pos'); return r; })(render);
+
+// Reports → Data Integrity Checker: every voucher whose two sides differ, also in archived years. It only reads.
+const rbUnevenBad = new Set(); let rbUnevenRun = false; // archived years that could not be read
+function rbUnevenRows(){
+  const out = [], see = (v, old) => { const E = Array.isArray(v && v.entries) ? v.entries : [], dr = r2(E.reduce((s, e) => s + rbAmt(e.dr), 0)), cr = r2(E.reduce((s, e) => s + rbAmt(e.cr), 0)); if(!(Math.abs(dr - cr) < 0.005)) out.push({ v, old, dr, cr }); };
+  state.vouchers.forEach(v => { if(v && !hpSum(v.id)) see(v, ''); });
+  (currentCompany.archivedFYs || []).forEach(a => { const fy = a.fy || a, d = archivedFYCache[fy]; if(d) (d.vouchers || []).forEach(v => see(v, fy)); });
+  return out.sort((a, b) => String(a.v.date).localeCompare(String(b.v.date)));
+}
+function rbUnevenPanel(){
+  const years = (currentCompany.archivedFYs || []).map(a => a.fy || a), wait = years.filter(fy => !archivedFYCache[fy] && !rbUnevenBad.has(fy)), bad = years.filter(fy => rbUnevenBad.has(fy)), rows = rbUnevenRows();
+  if(wait.length && !rbUnevenRun){ rbUnevenRun = true; const cid = currentCompany.id; setTimeout(async () => { try{ for(const fy of wait){ if(!currentCompany || currentCompany.id!==cid) break; if(!(await loadArchivedFY(fy)) && currentCompany && currentCompany.id===cid) rbUnevenBad.add(fy); } } finally { rbUnevenRun = false; if(currentCompany && currentCompany.id===cid && document.getElementById('unevenList')) render(); } }, 0); }
+  const no = x => { try{ return (x.old || x.v.type!=='Sales' ? vxNoOf(x.v.id) : salesVoucherInvoiceNumber(x.v)) || '—'; }catch(e){ return '—'; } };
+  const body = rows.length ? inxTable(['Voucher no.', 'Date', 'Type', 'Total debit', 'Total credit', 'Difference'], rows.map(x => [escapeHtml(no(x)), escapeHtml(x.v.date ? rbDate(x.v.date) : '—') + (x.old ? ` <span class="muted">(archived year ${escapeHtml(x.old)})</span>` : ''), escapeHtml(x.v.type || '—'), fmtN(x.dr), fmtN(x.cr), fmtN(Math.abs(r2(x.dr - x.cr)))]), { num:[3, 4, 5], cards:true })
+    : wait.length ? '' : `<p class="muted">${bad.length ? 'No difference was found in the vouchers that could be read.' : 'Debit and credit are equal in every voucher.'}</p>`;
+  return `<div class="panel" id="unevenList"><div class="panel-head"><h2>Vouchers whose debit and credit are not equal</h2></div><div class="panel-body">${body}
+    ${wait.length ? '<p class="muted">Reading the archived years…</p>' : ''}${bad.length ? `<p class="field-msg warn">These archived years could not be read: ${escapeHtml(bad.join(', '))}</p>` : ''}
+    <p class="muted">This list only shows them. Nothing is corrected, deleted or changed here.</p></div></div>`;
+}
+/* h142-end */
 
 </script>
 </body>
