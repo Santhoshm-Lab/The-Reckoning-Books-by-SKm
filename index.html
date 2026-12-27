@@ -28637,11 +28637,14 @@ function abTranslate(q){
 }
 let abXlateRe = null;
 // Real words that look like typos of the parser's vocabulary ("slowest" is not "lowest").
+AB_XLATE.unshift(['मुझे सबसे ज़्यादा पैसा किसे देना है','who do i owe the most'],['मुझे सबसे ज्यादा पैसा किसे देना है','who do i owe the most'],['मुझे सबसे ज़्यादा किसे देना है','who do i owe the most'],['मेरा सबसे ज़्यादा पैसा किसके पास बाकी है','who owes me the most'],['मेरा सबसे ज्यादा पैसा किसके पास बाकी है','who owes me the most'],['सबसे ज़्यादा बकाया किसका है','who owes me the most'],['किसे देना है','who do i owe'],['किसको देना है','who do i owe'],['किसके पास बाकी','who owes me'],['किससे लेना है','who owes me'],
+  ['யார் எனக்கு அதிக பணம் தர வேண்டும்','who owes me the most'],['எனக்கு யார் அதிக பணம் தர வேண்டும்','who owes me the most'],['யாருக்கு நான் அதிக பணம் தர வேண்டும்','who do i owe the most'],['நான் யாருக்கு அதிக பணம் தர வேண்டும்','who do i owe the most'],['யார் எனக்கு பணம் தர வேண்டும்','who owes me'],
+  ['مبيعاتي','my sales'],['مبيعاتنا','our sales'],['مشترياتي','my purchases'],['مشترياتنا','our purchases'],['مصروفاتي','my expenses'],['مصاريفي','my expenses'],['مصروفاتنا','our expenses'],['أرباحي','my profit'],['ارباحي','my profit'],['ربحي','my profit'],['رصيد البنك','bank balance'],['رصيدي في البنك','bank balance']);
 const AB_NOFIX = new Set(['growing','grown','grew','beat','beating','change','changes','changed','creeping','creep','crept','risky','riskiest','rising','hiked','watch','watches','watching','alert','alerts','warn','pack','filing','recurring','subscription','subscriptions','profitable','projected','projection','slowest','slow','slower','slowly','reverse','reversed','reversal','raise','raised','raising','hire','hired','hiring','afford','loan','reminder','remind','draft','drafts','lower','higher','sale','salary','salaries','rent','rents','wages','fees','grow','grows','growth','last','lost','cast','past','post','posts','best','worst','week','weeks','days','person','people','staff','price','prices','pricing','spare','store','stores','share','shares','shop','shops','van','vans','late','delay','cut','cuts','drop','drops','goal','goals','target','firm','polite','words','means']);
 function abNorm0(raw){
   let q = abHinglish(abTranslate((raw || '').toLowerCase()).replace(/[’‘`]/g, "'")).replace(/[“”]/g, '"');
   q = q.replace(/(\d),(?=\d)/g, '$1').replace(/₹\s*/g, ' ').replace(/\brs\.?\s*(?=\d)/g, ' ').replace(/\binr\b/g, ' ');
-  q = q.replace(/\bwhat's\b/g, 'what is').replace(/\bwho's\b/g, 'who is').replace(/\bhow's\b/g, 'how is').replace(/\bwhere's\b/g, 'where is').replace(/\bcan't\b/g, 'cannot').replace(/n't\b/g, ' not').replace(/\bi'm\b/g, 'i am').replace(/'s\b/g, '').replace(/s'(?=\s|$)/g, 's');
+  q = q.replace(/\bwhat'?s\b/g, 'what is').replace(/\bwho'?s\b/g, 'who is').replace(/\bhow'?s\b/g, 'how is').replace(/\bwhere'?s\b/g, 'where is').replace(/\bcan't\b/g, 'cannot').replace(/n't\b/g, ' not').replace(/\bi'm\b/g, 'i am').replace(/'s\b/g, '').replace(/s'(?=\s|$)/g, 's');
   q = q.replace(/\bp\s*&\s*l\b|\bp and l\b|\bpnl\b/g, ' profit and loss ').replace(/\ba\/c\b/g, ' account ');
   q = q.replace(/[?!,;:()"\[\]{}]/g, ' ').replace(/\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim();
   return q;
@@ -28677,6 +28680,7 @@ function abCorrect(q){
     if(t.length < 4 || /\d/.test(t) || /[^\x00-\x7f]/.test(t) || AB_LEX[t] || AB_STOP.has(t) || AB_NOFIX.has(t) || names.has(t) || AB_EXTRA.includes(t)) return t;
     const max = t.length >= 7 ? 2 : 1;
     let best = null, bd = max + 1;
+    if(t.length >= 5) for(const w of names){ if(w.length < 5 || w[0] !== t[0]) continue; const d = abLev(t, w, max); if(d < bd){ bd = d; best = w; } } // a customer's name comes before a word of ours
     for(const w of AB_VOCAB){ if(w[0] !== t[0] && max < 2) continue; const d = abLev(t, w, max); if(d < bd){ bd = d; best = w; } }
     if(best && bd <= max){ fixes.push([t, best]); return best; }
     return t;
@@ -28706,7 +28710,7 @@ function abParseDate(s){
 function abPeriod(q){
   const t = abToday(), fy = abFY(t);
   const clampTo = s => abMin(s, t);
-  let m;
+  let m = abDayPeriod(q); if(m) return m;
   if(/\b(all time|ever|overall|since (the )?(beginning|start|inception)|lifetime|to date so far)\b/.test(q)) return { from: '1900-01-01', to: t, label: 'all time', kind: 'all' };
   if(/\btoday\b/.test(q)) return { from: t, to: t, label: 'today', kind: 'day' };
   if(/\byesterday\b/.test(q)){ const y = abAdd(t, -1); return { from: y, to: y, label: 'yesterday', kind: 'day' }; }
@@ -28790,12 +28794,14 @@ function abNameScore(qt, name){
 }
 function abFindEntities(q){
   const qt = new Set(abWords(q).filter(w => !AB_STOP.has(w)));
+  const own = name => { const ws = abWords(name).filter(w => !AB_NAME_GENERIC.has(w) && !AB_R6_GENERIC.has(w)); return !ws.length || ws.some(w => qt.has(w) || (w.length >= 5 && [...qt].some(t => t.length >= 4 && abLev(t, w, 1) <= 1))); }; // “traders” alone names nobody
   const out = [];
   (state.ledgers || []).forEach(l => {
     const s = abNameScore(qt, l.name); if(s < 0.5) return;
     const words = abWords(l.name).filter(w => !AB_NAME_GENERIC.has(w));
     const conceptOnly = words.every(w => AB_LEX[w] || ['in','hand','account','accounts'].includes(w));
     const kind = rbIsCustomer(l) || rbIsSupplier(l) ? 'party' : 'ledger';
+    if(kind === 'party' && !own(l.name)) return;
     if(conceptOnly && kind !== 'party') return; // "Sales", "Cash", "Purchases" ledgers are concepts, not entities
     out.push({ kind, id: l.id, name: l.name, score: s + (kind === 'party' ? 0.05 : 0) + words.length * 0.001 });
   });
@@ -29067,7 +29073,8 @@ function abResolve(raw, ctx){
         const back = d => { const x = `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`; return x.slice(5) === '02-29' ? x.slice(0, 5) + '02-28' : x; };
         const P0 = ctx.period, f = back(P0.from), t = P0.to === abMEnd(P0.to) ? abMEnd(back(P0.to)) : back(P0.to);
         S.period = P0; S.cmp = ['fy', 'fyfull'].includes(P0.kind) ? abCmpFor(P0) : { from: f, to: t, label: P0.kind === 'month' && P0.from.slice(8) === '01' && P0.to === abMEnd(P0.from) ? abMonLab(f) : abRangeLab(f, t) }; S.wantsCmp = true;
-        if(!S.metric) S.metric = ctx.metric; intent = ['metric', 'explain', 'top', 'party'].includes(ctx.intent) ? ctx.intent : 'metric';
+        if(!S.metric) S.metric = ctx.metric; intent = ['metric', 'explain', 'top', 'party', 'ledgerflow', 'cashflow', 'partypaid', 'gst'].includes(ctx.intent) ? ctx.intent : 'metric';
+        if(['ledgerflow', 'cashflow', 'partypaid', 'gst'].includes(intent)){ const c = S.cmp; S.period = { from: c.from, to: c.to, label: c.label, kind: P0.kind === 'fy' ? 'range' : P0.kind }; S.cmp = { from: P0.from, to: P0.to, label: P0.label }; }
       }
       if(!S.period && ctx.period && /\b(month|quarter|year|week|period|one) before\b|\bbefore that\b|\bprevious one\b|\bprior (month|quarter|period)\b/.test(q)){
         const c = abCmpFor(ctx.period);
@@ -29133,12 +29140,12 @@ function abFlows(from, to){
         else if(b === 'iexp'){ f.indirectExp += net; f.expenses += net; M.expenses += net; }
         else if((b === 'cash' || b === 'bank') && v.type !== 'Contra'){ if(net > 0){ f.cashIn += net; M.cashIn += net; } else { f.cashOut -= net; M.cashOut -= net; } }
         if(['sales','dinc','purch','dexp','iexp'].includes(b)){ const r = f.led[l.id] || (f.led[l.id] = { id: l.id, name: l.name, bucket: b, amt: 0 }); r.amt += ['sales','dinc'].includes(b) ? -net : net; }
-        if(rbIsCustomer(l) && (v.type === 'Sales' || v.type === 'Credit Note')){ const r = f.cust[l.id] || (f.cust[l.id] = { id: l.id, name: l.name, amt: 0, n: 0 }); r.amt += net; r.n++; }
-        if(rbIsSupplier(l) && (v.type === 'Purchase' || v.type === 'Debit Note')){ const r = f.supp[l.id] || (f.supp[l.id] = { id: l.id, name: l.name, amt: 0, n: 0 }); r.amt -= net; r.n++; }
+        if(rbIsCustomer(l) && (v.type === 'Sales' || v.type === 'Credit Note')){ const r = f.cust[l.id] || (f.cust[l.id] = { id: l.id, name: l.name, amt: 0, n: 0 }); r.amt += abPartyShare(v, l, net, true); r.gross = (r.gross || 0) + net; r.n++; }
+        if(rbIsSupplier(l) && (v.type === 'Purchase' || v.type === 'Debit Note')){ const r = f.supp[l.id] || (f.supp[l.id] = { id: l.id, name: l.name, amt: 0, n: 0 }); r.amt -= abPartyShare(v, l, net, false); r.gross = (r.gross || 0) - net; r.n++; }
       }
       if(v.type === 'Sales' && Array.isArray(v.items)) v.items.forEach(it => { const r = f.items[it.itemId] || (f.items[it.itemId] = { id: it.itemId, name: it.name || (state.items || []).find(x => x.id === it.itemId)?.name || 'Item', qty: 0, amt: 0 }); r.qty += Number(it.qty) || 0; r.amt += (Number(it.qty) || 0) * (Number(it.rate) || 0); });
     }
-    rbStockDays((d, x) => { if(d < from || d > to) return; const M = mon(d.slice(0, 7)); f.expenses -= x; M.expenses -= x; const r = f.led.rb_stock_chg || (f.led.rb_stock_chg = { id: 'rb_stock_chg', name: RB_STK.rb_stock_chg.name, bucket: 'purch', amt: 0 }); r.amt -= x; });
+    rbStockDays((d, x) => { if(d < from || d > to) return; const M = mon(d.slice(0, 7)); f.expenses -= x; M.expenses -= x; f.stockChg = (f.stockChg || 0) + x; const r = f.led.rb_stock_chg || (f.led.rb_stock_chg = { id: 'rb_stock_chg', name: RB_STK.rb_stock_chg.name, bucket: 'purch', amt: 0 }); r.amt -= x; });
     f.profit = f.revenue + f.otherIncome - f.expenses;
     Object.values(f.months).forEach(M => { M.profit = M.revenue + M.otherIncome - M.expenses; });
     return f;
@@ -29269,13 +29276,13 @@ function abHMetric(S){
 }
 function abHMargin(S, P, C){
   const f = abFlows(P.from, P.to), fc = C ? abFlows(C.from, C.to) : null;
-  const nm = f.revenue ? f.profit / f.revenue : null, gm = f.revenue ? (f.revenue - f.purchases - f.directExp) / f.revenue : null, pm = fc && fc.revenue ? fc.profit / fc.revenue : null;
+  const nm = f.revenue ? f.profit / f.revenue : null, gm = f.revenue ? (f.revenue - f.purchases - f.directExp + (f.stockChg || 0)) / f.revenue : null, pm = fc && fc.revenue ? fc.profit / fc.revenue : null;
   const series = abMonthsBetween(P.from, P.to).map(k => ({ label: abMonLab(k + '-01', true), v: f.months[k] && f.months[k].revenue ? Math.round(f.months[k].profit / f.months[k].revenue * 1000) / 10 : 0 }));
   return abAns({ metric: 'margin', period: P, title: 'Net margin', value: abPct(nm, false), tone: nm != null && nm >= 0 ? 'pos' : 'neg', sub: abRangeLab(P.from, P.to),
     text: `For **${P.label}**, you kept **${abPct(nm, false)}** of every rupee of sales as profit (net margin), and **${abPct(gm, false)}** after direct costs (gross margin).${pm != null ? ` Net margin was ${abPct(pm, false)} in ${C.label}, so it ${nm >= pm ? 'improved' : 'slipped'} by ${Math.abs((nm - pm) * 100).toFixed(1)} points.` : ''}`,
     facts: [{ k: 'Gross margin', v: abPct(gm, false) }, { k: 'Net margin', v: abPct(nm, false) }].concat(pm != null ? [{ k: `vs ${C.label}`, v: `${nm >= pm ? '+' : '−'}${Math.abs((nm - pm) * 100).toFixed(1)} pts`, tone: nm >= pm ? 'pos' : 'neg' }] : []),
     chart: series.length > 1 ? abColChart(series.map(s => ({ ...s, v: s.v })), { aria: 'Net margin % by month' }).replace(/₹/g, '') : '',
-    sources: ['Net margin = profit ÷ revenue; gross margin = (revenue − purchases − direct expenses) ÷ revenue', `Vouchers dated ${abRangeLab(P.from, P.to)}`],
+    sources: ['Net margin = profit ÷ revenue; gross margin = (revenue − purchases − direct expenses + change in stock) ÷ revenue', `Vouchers dated ${abRangeLab(P.from, P.to)}`],
     followups: ['Why did profit change?', 'Top expenses for this period'] });
 }
 function abHPartyMetric(S, P, C, m){
@@ -29287,7 +29294,7 @@ function abHPartyMetric(S, P, C, m){
   const series = abMonthsBetween(P.from, P.to).map(k => ({ label: abMonLab(k + '-01', true), v: abPartyMonth(e.id, k, isC) }));
   const share = isC ? (f.revenue ? cur.amt / f.revenue : null) : (f.purchases ? cur.amt / f.purchases : null);
   return abAns({ metric: m, period: P, title: `${what} ${e.name}`, value: abShort(cur.amt), sub: abRangeLab(P.from, P.to),
-    text: `${what} **${e.name}** for **${P.label}** came to **${abFull(cur.amt)}** across ${cur.n} ${isC ? 'invoice' : 'bill'}${cur.n === 1 ? '' : 's'}${share != null ? ` — ${abPct(share, false)} of your ${isC ? 'sales' : 'purchases'}` : ''}.${ch != null ? ` That is ${ch >= 0 ? 'up' : 'down'} ${abPct(Math.abs(ch), false)} on ${C.label} (${abShort(prev.amt)}).` : ''}`,
+    text: `${what} **${e.name}** for **${P.label}** came to **${abFull(cur.amt)}**${Math.abs((cur.gross || 0) - cur.amt) > 0.5 ? ` before ${rbTaxWord()} (${abFull(cur.gross)} with it)` : ''} across ${cur.n} ${isC ? 'invoice' : 'bill'}${cur.n === 1 ? '' : 's'}${share != null ? ` — ${abPct(share, false)} of your ${isC ? 'sales' : 'purchases'}` : ''}.${ch != null ? ` That is ${ch >= 0 ? 'up' : 'down'} ${abPct(Math.abs(ch), false)} on ${C.label} (${abShort(prev.amt)}).` : ''}`,
     facts: [ch != null ? { k: `vs ${C.label}`, v: abPct(ch), tone: ch >= 0 === isC ? 'pos' : 'neg' } : null, share != null ? { k: 'Share', v: abPct(share, false) } : null, { k: 'Balance now', v: abShort(Math.abs(ledgerBalance(e.id))) }].filter(Boolean),
     chart: series.length > 1 ? abColChart(series, { aria: `${what} ${e.name} by month` }) : '',
     sources: [`${isC ? 'Sales and credit-note' : 'Purchase and debit-note'} vouchers posted to ${e.name}`, `Period ${abRangeLab(P.from, P.to)}`],
@@ -29296,7 +29303,7 @@ function abHPartyMetric(S, P, C, m){
 }
 function abPartyMonth(id, mk, isC){
   let s = 0;
-  for(const v of state.vouchers || []){ if(!v.date || v.date.slice(0, 7) !== mk) continue; if(isC ? !(v.type === 'Sales' || v.type === 'Credit Note') : !(v.type === 'Purchase' || v.type === 'Debit Note')) continue; for(const e of v.entries || []) if(e.ledgerId === id) s += isC ? (e.dr || 0) - (e.cr || 0) : (e.cr || 0) - (e.dr || 0); }
+  for(const v of state.vouchers || []){ if(!v.date || v.date.slice(0, 7) !== mk) continue; if(isC ? !(v.type === 'Sales' || v.type === 'Credit Note') : !(v.type === 'Purchase' || v.type === 'Debit Note')) continue; for(const e of v.entries || []) if(e.ledgerId === id) s += (isC ? 1 : -1) * abPartyShare(v, ledgerOf(id), (e.dr || 0) - (e.cr || 0), isC); }
   return s;
 }
 // --- month-by-month trend ---
@@ -29359,7 +29366,7 @@ function abHCash(S){
   const tot = rows.reduce((s, r) => s + r.b, 0), ago = ls.reduce((s, l) => s + ledgerBalanceAsOf(l.id, abAdd(t, -30)), 0);
   const months = []; for(let i = 5; i >= 0; i--){ const k = abAddM(t, -i); const end = i === 0 ? t : abMEnd(k); months.push({ label: abMonLab(k, true), v: ls.reduce((s, l) => s + ledgerBalanceAsOf(l.id, end), 0) }); }
   const cash = rows.filter(r => bucketOf(r.l) === 'cash').reduce((s, r) => s + r.b, 0), bank = tot - cash;
-  const f = abFlows(abAdd(t, -89), t), burn = (f.cashOut - f.cashIn) / 3;
+  const f = abFlows(abAddM(t, -3), abAdd(t.slice(0, 7) + '-01', -1)), burn = (f.cashOut - f.cashIn) / 3; // the last three whole months, as in the cash runway
   return abAns({ title: S.payMode === 'cash' ? 'Cash in hand' : S.payMode === 'bank' ? 'Bank balances' : 'Cash & bank', value: abShort(tot), tone: tot >= 0 ? null : 'neg', sub: asOf ? `as on ${abFmtD(asOf)}` : 'right now',
     text: `${S.payMode ? `You have **${abFull(tot)}** ${S.payMode === 'cash' ? 'in cash' : 'in the bank'}, across ${ls.length} ${S.payMode === 'cash' ? 'cash' : 'bank'} account${ls.length === 1 ? '' : 's'}.` : `You have **${abFull(tot)}** across ${ls.length} cash and bank account${ls.length === 1 ? '' : 's'} — ${abShort(cash)} cash in hand and ${abShort(bank)} in the bank.`} That is ${tot >= ago ? 'up' : 'down'} ${abShort(Math.abs(tot - ago))} on 30 days ago.${burn > 0 ? ` Over the last 3 months more went out than came in (about ${abShort(burn)} a month), so at that pace this lasts roughly **${Math.max(0, Math.floor(tot / burn))} months**.` : ' Over the last 3 months more came in than went out.'}`,
     facts: [{ k: 'Cash in hand', v: abShort(cash) }, { k: 'Bank', v: abShort(bank) }, { k: 'vs 30 days ago', v: `${tot >= ago ? '+' : '−'}${abShort(Math.abs(tot - ago)).replace('−', '')}`, tone: tot >= ago ? 'pos' : 'neg' }],
@@ -29400,7 +29407,7 @@ function abHTop(S){
   else if(by === 'supplier'){ list = Object.values(f.supp).filter(x => x.amt > 0.004); label = 'suppliers by purchases'; total = Math.max(f.purchases, list.reduce((s, x) => s + x.amt, 0)); attr = x => abPartyAttr(x.id); }
   else if(by === 'item'){ list = Object.values(f.items).filter(x => x.amt > 0.004); label = 'items by sales value'; total = list.reduce((s, x) => s + x.amt, 0); attr = () => ''; }
   else if(by === 'income'){ list = Object.values(f.led).filter(x => ['sales','dinc'].includes(x.bucket) && x.amt > 0.004); label = 'income heads'; total = f.revenue + f.otherIncome; attr = x => abLedgerAttr(x.id); }
-  else { list = Object.values(f.led).filter(x => ['purch','dexp','iexp'].includes(x.bucket) && x.amt > 0.004); label = 'expense heads'; total = f.expenses; attr = x => abLedgerAttr(x.id); by = 'ledger'; }
+  else { list = Object.values(f.led).filter(x => ['purch','dexp','iexp'].includes(x.bucket) && x.amt > 0.004); label = 'expense heads'; total = Math.max(f.expenses, list.reduce((s, x) => s + x.amt, 0)); attr = x => abLedgerAttr(x.id); by = 'ledger'; }
   list.sort((a, b) => least ? a.amt - b.amt : b.amt - a.amt);
   const shown = list.slice(0, n);
   if(!shown.length) return abAns({ title: `Top ${label}`, value: '—', sub: abRangeLab(P.from, P.to), text: `I found nothing to rank for **${P.label}**. Try a longer period, e.g. “${by === 'ledger' ? 'top expenses' : 'top customers'} this year”.`, followups: ['Top customers this year', 'Top expenses this year'] });
@@ -29511,7 +29518,7 @@ function abHPartyPaid(S){
     text = last ? `${isIn ? `**${e.name}** last paid you` : `You last paid **${e.name}**`} **${abFull(Math.abs(last.amt))}** on **${abFmtD(last.v.date)}** (${abDaysAgo(last.v.date)}, by ${mode(last)}).${prev ? ` The payment before that was ${abFull(Math.abs(prev.amt))} on ${abFmtD(prev.v.date)}.` : ''}${every ? ` On average a payment comes every **${every} days**.` : ''}`
                 : `I found no payments ${isIn ? 'from' : 'to'} **${e.name}** in these books.`;
   } else {
-    title = verb; value = abShort(tot); sub = `${moves.length} payment${moves.length === 1 ? '' : 's'} · ${P.label}`;
+    title = verb; value = moves.length ? abShort(tot) : 'None'; sub = `${moves.length} payment${moves.length === 1 ? '' : 's'} · ${P.label}`;
     text = moves.length ? `${isIn ? `**${e.name}** paid you` : `You paid **${e.name}**`} **${abFull(tot)}** in **${P.label}** over ${moves.length} payment${moves.length === 1 ? '' : 's'}${moves.length > 1 ? ` (about ${abShort(tot / moves.length)} each)` : ''}.`
                         : `No payments ${isIn ? 'from' : 'to'} **${e.name}** in **${P.label}**.`;
     if(last) text += ` The ${last.v.date > P.to ? 'most recent payment overall' : 'latest'} was ${abFull(Math.abs(last.amt))} on ${abFmtD(last.v.date)} (${abDaysAgo(last.v.date)}).`;
@@ -29654,7 +29661,8 @@ function abTaxLedgers(){
   const ID = { l_vat_out:'output', l_vat_in:'input', l_vat_rcm_out:'rcm_output', l_vat_rcm_in:'rcm_input', l_vat_auth:'settlement', l_vat_fta:'settlement', l_whv:'whv', gi_vat_out:'output', gi_vat_in:'input' };
   return (state.ledgers || []).map(l => ({ l, t: l.vatType || (l.giType === 'vatout' ? 'output' : l.giType === 'vatin' ? 'input' : '') || (l.usType === 'salestax' || l.usType === 'usetax' ? 'output' : '') || ID[l.id] || '' })).filter(x => x.t);
 }
-function abHTax(){
+function abHTax(S){
+  if(S && S.period && S.period.kind !== 'all'){ const a = abHTaxFor(S.period, /\binput\b/.test(S.q) && !/\boutput\b/.test(S.q) ? 'in' : /\boutput\b/.test(S.q) && !/\binput\b/.test(S.q) ? 'out' : ''); if(a) return a; }
   const T = abTax(), us = T === 'Sales tax', L = abTaxLedgers(), sum = f => L.filter(f).reduce((s, x) => s + ledgerBalance(x.l.id), 0);
   if(!L.length) return abAns({ title: `${T} position`, value: '', text: `I couldn’t find any ${T} ledgers in these books, so there is nothing to add up yet. ${T} you charge or pay is recorded on vouchers through the ${T} ledgers.`, actions: [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }], followups: ['What is my cash position?', 'Anything unusual this month?'] });
   const out = -sum(x => x.t === 'output' || x.t === 'rcm_output'), inp = sum(x => ['input','rcm_input','whv'].includes(x.t)), filed = -sum(x => x.t === 'settlement'), net = out - inp + filed;
@@ -29663,23 +29671,33 @@ function abHTax(){
                 : `Output ${word} on your sales is **${abFull(out)}** and input ${word} you can recover is **${abFull(inp)}**, so the net is **${abFull(Math.abs(net))} ${net >= 0 ? 'payable' : 'in your favour'}**.`;
   if(Math.abs(filed) > 0.5) text += ` ${abFull(Math.abs(filed))} of it is from a return already filed and ${filed > 0 ? 'not yet paid' : 'due back to you'}.`;
   text += ' Open Tax & Returns for the return period and its due date.';
-  return abAns({ title: `${us ? 'Sales tax' : 'VAT'} position`, value: abShort(Math.abs(net)), tone: net > 0 ? 'neg' : 'pos', sub: net >= 0 ? 'net payable' : 'net refundable / carried forward', text,
+  return abAns({ title: `${us ? 'Sales tax' : 'VAT'} position`, value: abShort(Math.abs(net)), tone: net > 0 ? 'neg' : 'pos', sub: net >= 0 ? 'net payable, in all' : 'net refundable / carried forward', text: 'In all, since the books began and not yet paid: ' + text,
     facts: us ? [{ k: 'Collected', v: abShort(out) }].concat(Math.abs(filed) > 0.5 ? [{ k: 'Filed, unpaid', v: abShort(filed) }] : []) : [{ k: `Output ${word}`, v: abShort(out) }, { k: `Input ${word}`, v: abShort(inp) }].concat(Math.abs(filed) > 0.5 ? [{ k: 'Filed, unpaid', v: abShort(filed) }] : []),
     chart: us ? '' : abHBars([{ label: `Output ${word}`, v: out, tone: 'neg' }, { label: `Input ${word}`, v: inp }]),
     sources: [`Balances of the ${word} ledgers: ${L.map(x => x.l.name).join(', ')}`],
     actions: [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }],
     followups: us ? ['What is my cash position?', 'Anything unusual this month?'] : ['How do I file my VAT return?', 'What is input VAT?', 'Anything unusual this month?'] });
 }
-function abHGst(){
-  if(abTax() !== 'GST') return abHTax();
+function abHGst(S){
+  if(abTax() !== 'GST') return abHTax(S);
+  if(S && S.period && S.period.kind !== 'all'){ const a = abHTaxFor(S.period, /\binput\b/.test(S.q) && !/\boutput\b/.test(S.q) ? 'in' : /\boutput\b/.test(S.q) && !/\binput\b/.test(S.q) ? 'out' : ''); if(a) return a; }
   const out = gstOutputTotal(), inp = gstInputTotal(), net = out - inp, t = abToday();
   const due = Number(t.slice(8)) <= 20 ? `${t.slice(0, 8)}20` : `${abAddM(t, 1).slice(0, 8)}20`;
-  return abAns({ title: 'GST position', value: abShort(Math.abs(net)), tone: net > 0 ? 'neg' : 'pos', sub: net >= 0 ? 'net payable' : 'net credit (refundable / carried forward)',
-    text: `Output GST on your sales is **${abFull(out)}** and input GST credit on purchases is **${abFull(inp)}**, so the net is **${abFull(Math.abs(net))} ${net >= 0 ? 'payable' : 'in your favour'}**. The next GSTR-3B is due on **${abFmtD(due)}** (monthly filers).`,
+  return abAns({ title: 'GST position', value: abShort(Math.abs(net)), tone: net > 0 ? 'neg' : 'pos', sub: net >= 0 ? 'net payable, in all' : 'net credit (refundable / carried forward)',
+    text: `In all, since the books began and not yet paid: output GST on your sales is **${abFull(out)}** and input GST credit on purchases is **${abFull(inp)}**, so the net is **${abFull(Math.abs(net))} ${net >= 0 ? 'payable' : 'in your favour'}**. The next GSTR-3B is due on **${abFmtD(due)}** (monthly filers).`,
     facts: [{ k: 'Output GST', v: abShort(out) }, { k: 'Input credit', v: abShort(inp) }, { k: 'Next 3B due', v: abFmtD(due) }],
     chart: abHBars([{ label: 'Output GST', v: out, tone: 'neg' }, { label: 'Input credit', v: inp }]),
     sources: ['Balances of the Output and Input GST ledgers (Duties & Taxes)'], actions: [{ label: 'Open GST', act: 'tab', arg: 'gst' }],
     followups: ['How do I file GSTR-1?', 'What is input tax credit?', 'Anything unusual this month?'] });
+}
+function abHTaxFor(P, side){ // the tax on the entries of one period
+  const T = abTax(), us = T === 'Sales tax', F = abTaxFlowsP(P.from, P.to); if(!us && !F.ledgers) return null;
+  const w = us ? 'sales tax' : T, none = Math.abs(F.out) < 0.005 && Math.abs(F.inp) < 0.005;
+  if(side && !us){ const v = side === 'in' ? F.inp : F.out, n = side === 'in' ? 'Input' : 'Output'; return abAns({ kind: 'taxfor', period: P, title: `${n} ${T}`, value: Math.abs(v) < 0.005 ? 'None' : abShort(v), sub: P.label, text: `${n} ${T} on ${side === 'in' ? 'purchases' : 'sales'} in **${P.label}** is **${abFull(v)}**.`, sources: [`Vouchers dated ${abRangeLab(P.from, P.to)}`], actions: [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }], followups: [`What is my ${T} position?`] }); }
+  return abAns({ kind: 'taxfor', period: P, title: `${us ? 'Sales tax' : T} for ${P.label}`, value: none ? 'None' : abShort(Math.abs(us ? F.out : F.net)), tone: F.net > 0 ? 'neg' : 'pos', sub: none ? 'no tax on entries' : us ? 'collected' : F.net >= 0 ? 'net payable' : 'net credit',
+    text: none ? `There is no ${w} on the entries of **${P.label}**.` : us ? `You collected **${abFull(F.out)}** of sales tax in **${P.label}**.` : `For **${P.label}**: output ${w} on sales **${abFull(F.out)}** less input ${w} on purchases **${abFull(F.inp)}** = **${abFull(Math.abs(F.net))} ${F.net >= 0 ? 'to pay' : 'in your favour'}** for that period. Payments already made to the government are not taken off here.`,
+    facts: us ? [{ k: 'Collected', v: abShort(F.out) }] : [{ k: `Output ${w}`, v: abShort(F.out) }, { k: `Input ${w}`, v: abShort(F.inp) }], chart: us || none ? '' : abHBars([{ label: `Output ${w}`, v: F.out, tone: 'neg' }, { label: `Input ${w}`, v: F.inp }]),
+    sources: [`Vouchers dated ${abRangeLab(P.from, P.to)}`, 'Tax paid to the government is left out'], actions: [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }], followups: [us ? 'How much sales tax do I owe?' : `What is my ${T} position?`, 'Anything unusual this month?'] });
 }
 function abHTds(){
   if(abTax() !== 'GST'){
@@ -31075,7 +31093,7 @@ function abOpenVDraft(x){
   modal = null; vform = null; view = 'voucher'; render();
   if(!vform){ abToast('Could not open the voucher form.'); return; }
   vform.type = x.type; vform.date = x.date; vform.mode = 'double'; vform.narration = x.narration || '';
-  vform.entries = x.type === 'Payment'
+  vform.entries = x.type === 'Payment' || x.type === 'Contra' // money goes out of moneyId
     ? [{ ledgerId: x.counterId || '', dr: x.amount, cr: 0, side: 'dr' }, { ledgerId: x.moneyId || '', dr: 0, cr: x.amount, side: 'cr' }]
     : [{ ledgerId: x.moneyId || '', dr: x.amount, cr: 0, side: 'dr' }, { ledgerId: x.counterId || '', dr: 0, cr: x.amount, side: 'cr' }];
   render(); try{ pushHistory(); }catch(e){}
@@ -31202,8 +31220,342 @@ function abDrillFor(S){
   if(it === 'cashflow') return { metric: null, entity: null, flowDir: 'any', payMode: S.payMode || null };
   return null;
 }
-const AB_H = { payplan: abHPayPlan, creditrisk: abHCreditRisk, watch: abHWatch, creep: abHCreep, recurring: abHRecurring, yearend: abHYearEnd, custprofit: abHCustProfit, supprice: abHSupPrice, returncheck: abHReturnCheck, pack: abHPack, clarify: abHClarify, taxdef: abHTaxDef, collect: abHCollect, taxdue: abHTaxDue, pricefloor: abHPriceFloor, brief: abHBrief, whatif: abHWhatIf, remind: abHRemind, bookscheck: abHBooksCheck, teach: abHTeach, goal: abHGoal, sincelast: abHSinceLast, compare2: abHCompare2, multi: abHMulti, festival: abHFestival, due: abHDue, budget: abHBudget, payroll: abHPayroll, costcentre: abHCostCentre, custtrend: abHCustTrend, itemprofit: abHItemProfit, payers: abHPayers, partypaid: abHPartyPaid, partyopen: abHPartyOpen, notyet: abHNotYet, periodask: abHPeriodAsk, metric: abHMetric, trend: abHTrend, ledgerflow: abHLedgerFlow, ledger: abHLedger, cash: abHCash, cashflow: abHCashflow, top: abHTop, receivables: abHReceivables, payables: abHPayables, party: abHParty, txns: abHTxns, count: abHCount, stock: abHStock, item: abHItem, lowstock: abHLowStock, deadstock: abHDeadStock, gst: abHGst, tds: abHTds, ratio: abHRatio, bs: abHBs, tb: abHTb, explain: abHExplain, forecast: abHForecast, anomaly: abHAnomaly, summary: abHSummary, kb: abHKb, nav: abHNav, draft: abHDraft, greet: abHGreet, thanks: abHThanks, capabilities: abHCapabilities, unknown: abHUnknown };
-const AB_INTENT_LABEL = { payplan: 'Payment plan', creditrisk: 'Credit risk', watch: 'Watch a figure', creep: 'Expenses creeping up', recurring: 'Recurring payments', yearend: 'Year-end projection', custprofit: 'Profit by customer', supprice: 'Supplier prices', returncheck: 'Return check', pack: 'Month-end pack', clarify: 'Which one?', taxdef: 'Tax glossary', collect: 'When you’ll get paid', taxdue: 'Tax due', pricefloor: 'Items that lose money', brief: 'Weekly brief', whatif: 'What if', remind: 'Payment reminder', bookscheck: 'Books check', teach: 'Your words', goal: 'Goals', sincelast: 'Since your last visit', compare2: 'Side by side', multi: 'Several figures', festival: 'Festival period', due: 'What’s due', budget: 'Budget vs actual', payroll: 'Payroll', costcentre: 'Cost centres', custtrend: 'Customer trends', itemprofit: 'Profit by item', payers: 'Who paid / who was paid', partypaid: 'Payments with one party', partyopen: 'Unpaid invoices', metric: 'Figure for a period', trend: 'Month-by-month trend', ledgerflow: 'One ledger over a period', ledger: 'Ledger balance', cash: 'Cash and bank', cashflow: 'Cash flow', top: 'Ranking', receivables: 'Money owed to you', payables: 'Money you owe', party: 'Party profile', txns: 'Transaction search', count: 'Count', stock: 'Stock', item: 'One item', lowstock: 'Low stock', deadstock: 'Slow stock', gst: 'GST', tds: 'TDS', ratio: 'Ratios', bs: 'Balance sheet', tb: 'Trial balance', explain: 'What changed and why', forecast: 'Forecast', anomaly: 'Unusual items', summary: 'Business health', kb: 'Help', nav: 'Navigation', draft: 'Draft a voucher' };
+/* ---------- round 8 (h145): the day, the period and the name that was asked; sales, purchases and cash moves as full entries ---------- */
+// "10 to 20 November 2026", "1 October", "march 31 2026", "5/10/2026" → yyyy-mm-dd; the year 0000 marks a day named without its year
+function abIsoDates(q){
+  if(!/\d/.test(q)) return q;
+  const two = x => String(x).padStart(2, '0'), iso = (y, mi, d) => +d >= 1 && +d <= 31 ? `${y || '0000'}-${two(mi + 1)}-${two(d)}` : null, M = AB_MON_RE, O = '(?:st|nd|rd|th)?', R = s => new RegExp(s, 'g');
+  let s = q.replace(/[–—]/g, '-').replace(/\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})\b/g, (all, a, b, y) => { if(+b > 12 && +a <= 12) [a, b] = [b, a]; return +b >= 1 && +b <= 12 && iso(y.length === 2 ? '20' + y : y, +b - 1, a) || all; });
+  s = s.replace(R(`\\b(\\d{1,2})${O}\\s*(?:to|and|till|until|through|-)\\s*(\\d{1,2})${O}\\s+(?:of\\s+)?${M}(?:\\s+(20\\d{2}))?\\b`), (all, a, b, m, y) => { const x = iso(y, abMonIdx(m), a), z = iso(y, abMonIdx(m), b); return x && z ? `${x} to ${z}` : all; });
+  s = s.replace(R(`\\b${M}\\s+(\\d{1,2})${O}\\s*(?:to|till|until|through|-)\\s*(\\d{1,2})${O}(?:\\s+(20\\d{2}))?\\b(?!\\s+${M})`), (all, m, a, b, y) => { const x = iso(y, abMonIdx(m), a), z = iso(y, abMonIdx(m), b); return x && z ? `${x} to ${z}` : all; });
+  s = s.replace(R(`\\b(\\d{1,2})(st|nd|rd|th)?\\s+(?:of\\s+)?${M}(?:\\s+(20\\d{2}))?\\b`), (all, d, o, m, y, at, str) => !o && /\b(top|last|first|next|past|over|under|above|below|than|least|latest|recent|largest|biggest|best|worst)\s+$/.test(str.slice(0, at)) ? all : iso(y, abMonIdx(m), d) || all);
+  return s.replace(R(`\\b${M}\\s+(\\d{1,2})(st|nd|rd|th)?(?:\\s+(20\\d{2}))?(?=\\s|$)`), (all, m, d, o, y, at, str) => {
+    const pre = /\b(on|by|until|till|from|since|as of|as on|as at|after|before|to|and|between|dated)\s+$/.test(str.slice(0, at)), end = /^\s*($|(to|and|till|until|through|compared|vs)\b)/.test(str.slice(at + all.length)), yy = Number(abToday().slice(2, 4));
+    if(!o && !y && !pre && (+d === yy || +d === yy - 1)) return `${m} 20${d}`; // "nov 26" is a month and its year
+    return o || y || pre || end ? iso(y, abMonIdx(m), d) || all : all;
+  });
+}
+const AB_DAY = '(\\d{4}-\\d{2}-\\d{2})';
+function abYearFor(d, lim){ if(d.slice(0, 4) !== '0000') return d; const y = +lim.slice(0, 4), x = y + d.slice(4); return x <= lim ? x : (y - 1) + d.slice(4); }
+function abRealDay(d){ const e = abMEnd(d.slice(0, 7) + '-01'); return d > e ? e : d; } // 31 November is the last day of November
+function abDayPeriod(q){
+  const s = abIsoDates(q); if(!/\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  const t = abToday(), yr = d => abRealDay(abYearFor(d, t)); let m;
+  if((m = s.match(new RegExp(`${AB_DAY}\\s*(?:to|and|till|until|through|-)\\s*${AB_DAY}`)))){
+    let [a, b] = [m[1], m[2]];
+    if(b.slice(0, 4) === '0000' && a.slice(0, 4) !== '0000'){ b = a.slice(0, 4) + b.slice(4); if(b < a) b = (+a.slice(0, 4) + 1) + b.slice(4); }
+    b = yr(b); a = abRealDay(abYearFor(a, b)); if(a > b) [a, b] = [b, a];
+    return { from: a, to: b, label: abRangeLab(a, b), kind: 'range' };
+  }
+  if((m = s.match(new RegExp(`\\b(since|after|starting|from)\\s+${AB_DAY}`)))){ let a = yr(m[2]); if(m[1] === 'after') a = abAdd(a, 1); return { from: a, to: a > t ? a : t, label: `since ${abFmtD(a)}`, kind: 'range' }; }
+  if((m = s.match(new RegExp(`\\b(until|till|up to|upto|before|as of|as on|as at)\\s+(?:the\\s+)?${AB_DAY}`)))){ let b = yr(m[2]); if(m[1] === 'before') b = abAdd(b, -1); const a = abFY(b).start; return { from: a, to: b, label: abRangeLab(a, b), kind: 'range', at: b }; }
+  m = s.match(new RegExp(AB_DAY)); const d = yr(m[1]); return { from: d, to: d, label: abFmtD(d), kind: 'day', at: d };
+}
+// The day a balance was asked for: that day, or the last day of the period; nothing when it is today
+function abAt(S){ const at = S.asOf || (S.period && S.period.kind !== 'all' ? S.period.to : null); return at && at < abToday() ? at : null; }
+// Work something out from the books as they stood on a day: later entries and stock changes are left out while fn runs
+let abFixedDay = '';
+function abBooksAt(at, fn){
+  const v = state.vouchers, adj = state.stockAdjustments, memo = rbMemo, t0 = abToday, d0 = abFixedDay;
+  try{ state.vouchers = (v || []).filter(x => x.date && x.date <= at); if(adj) state.stockAdjustments = adj.filter(x => !x.date || x.date <= at); rbMemo = new Map(); abCacheKey = ''; abToday = () => at; abFixedDay = at; return fn(); }
+  finally{ state.vouchers = v; if(adj) state.stockAdjustments = adj; rbMemo = memo; abCacheKey = ''; abToday = t0; abFixedDay = d0; }
+}
+const abAtDay = fn => function(S){
+  const at = abAt(S); if(!at) return fn(S);
+  const a = abBooksAt(at, () => fn(Object.assign({}, S, { asOf: null, period: null }))), on = `on ${abFmtD(at)}`;
+  a.asOf = at; a.period = null; const sub = String(a.sub || ''), s2 = sub.replace(/right now|outstanding today|as of [\w ]+$|today/, on); a.sub = s2.includes(on) ? s2 : [sub, on].filter(Boolean).join(' · ');
+  a.text = `As the books stood **${on}**: ${String(a.text || '').replace(/ ?(right now|today)\b/g, '')}`; a.sources = (a.sources || []).concat([`Entries dated up to ${abFmtD(at)}`]);
+  return a;
+};
+abHCash = (o => function(S){
+  if(!S.payMode){ const q = S.q; if(/\bcash\b.{0,12}\bin hand\b|\bpetty cash\b|\bcash on hand\b/.test(q) && !/\bbank\b/.test(q)) S.payMode = 'cash'; else if(/\bbank\b/.test(q) && (!/\bcash\b/.test(q) || /^bank how much cash\b|\b(cash|money)\b.{0,18}\b(in|at) (the |my |our )?bank\b/.test(q)) && !/\band\b/.test(q)) S.payMode = 'bank'; }
+  return o(S);
+})(abHCash);
+abHCash = abAtDay(abHCash); abHLedger = abAtDay(abHLedger); abHParty = abAtDay(abHParty); abHPartyOpen = abAtDay(abHPartyOpen); abHReceivables = abAtDay(abHReceivables); abHPayables = abAtDay(abHPayables); abHStock = abAtDay(abHStock); abHItem = abAtDay(abHItem);
+// Answers that only know today: they say so instead of carrying the old date in their heading
+const AB_R8_NOW = new Set(['ratio','bs','tb','lowstock','deadstock','forecast','creditrisk','due','bookscheck','collect','payplan','costcentre','recurring']);
+
+// Sales and purchases of one voucher without the tax, and with it
+function abNetOf(v, sale){ let s = 0; for(const e of v.entries || []){ const b = bucketOf(ledgerOf(e.ledgerId)); if(sale ? b === 'sales' || b === 'dinc' : ['purch','dexp','iexp','fa','inv'].includes(b)) s += sale ? (e.cr || 0) - (e.dr || 0) : (e.dr || 0) - (e.cr || 0); } return s; }
+function abPartyShare(v, l, net, sale){ // this party's part of a voucher, without tax
+  let all = 0; for(const e of v.entries || []){ const x = ledgerOf(e.ledgerId); if(x && (sale ? rbIsCustomer(x) : rbIsSupplier(x))) all += (e.dr || 0) - (e.cr || 0); }
+  const n = abNetOf(v, sale); return Math.abs(all) < 0.005 ? 0 : Math.abs(n) < 0.005 ? net : (sale ? n : -n) * net / all;
+}
+
+// ----- names that are not in the books, and names that fit two -----
+const AB_R8_COMMON = new Set(['mine','someone','somebody','something','anything','everyone','everybody','nobody','people','person','party','parties','business','shop','firm','each','every','biggest','full','half','usual','normal','whole','rest','period','much','amount','value','values','number','name','names','question','answer','report','reports','figure','figures','detail','due','term','terms','credit','debit','tax','taxes','return','returns','filing','staff','employee','employees','salary','salaries','wages','payroll','loan','loans','budget','goal','target','price','prices','rate','rates','margin','discount','cheque','cheques','card','online','upi','both','either','instead','currently','normally','usually','already','another','different','particular','specific','certain','month-end','yearly','weekly','daily','monthly','average','avg','typical','minus','plus','times','percent','trade','trading','turnover','growth','problem','problems','work','works','far','start','end','beginning','middle','collected','paying','got','get','new','old','big','small','good','bad','better','best','worst','ok','okay','sir','madam','bro','reko','books','book','accounts','bills','invoice','sale','happen','happened','happening','recorded','entered','posted','saved','charge','charged','cost','costs','costing','spent','spending','actually','exactly','roughly','approximately','around','total','altogether','together','combined','combine','head','heads','category','categories','things','thing','stuff','items','goods','services','service']);
+function abR8Known(w){ return !!AB_LEX[w] || AB_STOP.has(w) || AB_EXTRA.includes(w) || AB_R8_COMMON.has(w) || /\d/.test(w) || w.length < 3; }
+const AB_R8_TAIL = "(?=\\s+(?:in|on|for|this|last|since|between|from|to|by|as|at|during|till|until|today|yesterday|so|now|right|over|with|and|or|still|yet|through|up|is|are|was|per|every|each|total|or)\\b|\\s+\\d|$)", AB_R8_W = "((?:[a-z0-9&.'-]+\\s?){1,4}?)";
+function abR8Name(S){
+  if((S.entities || []).length || S.pair || S.followUp) return null;
+  const q = abNorm(S.raw), own = abNameTokens(), raw = String(S.raw), low = raw.toLowerCase();
+  const pick = (re, cap) => {
+    const m = q.match(re); if(!m) return null;
+    const ws = abWords(m[1]).filter(w => !AB_STOP.has(w) && !/^\d+$/.test(w)), odd = ws.filter(w => !abR8Known(w) && !AB_R6_GENERIC.has(w));
+    if(!odd.length || odd.some(w => own.has(w))) return null;
+    const i = low.indexOf(ws[0]), k = low.indexOf(ws[ws.length - 1], i); if(i < 0 || k < 0) return null;
+    const name = raw.slice(i, k + ws[ws.length - 1].length).replace(/\s+/g, ' '); return cap && !/^[A-Z]/.test(name) ? null : { name, ws };
+  };
+  const who = pick(new RegExp(`\\b(?:does|did|do|has|have|will|can)\\s+(?!i\\b|we\\b|my\\b|you\\b)${AB_R8_W}\\s*\\b(?:still\\s+)?(?:owe|owes|owed|pay|paid|buy|bought|purchased?|order|ordered|supply|supplied)\\b`))
+    || pick(new RegExp(`\\b(?:pay|paid|owe|owed to|sold to|sell to|sales to|bought from|purchases? from|receive from|received from|collect from|collected from|get from|got from|balance (?:of|for|with|in)|payments? (?:to|from|by)|invoices? (?:for|to|from|of)|bills? (?:for|to|from|of)|transactions? (?:with|for|of)|statement (?:of|for)|ledger (?:of|for)|tell me about|details? of|dues? (?:of|from))\\s+(?:to |the |mr |ms |mrs )?${AB_R8_W}${AB_R8_TAIL}`), true)
+    || pick(new RegExp(`^(?:does |did |has )?${AB_R8_W}\\s+(?:owes|owe|paid|bought)\\b`), true);
+  if(who) return { ...who, kind: 'party' };
+  if(S.payroll || S.payers || (S.txnType && S.txnExplicit)) return null;
+  const what = pick(new RegExp(`\\b(?:spend|spent|spending|expenses?|expenditure|costs?|paid|pay)\\s+(?:money\\s+)?(?:on|for|of|in)\\s+(?:the |my |our )?${AB_R8_W}${AB_R8_TAIL}`)) || pick(new RegExp(`(?:^|\\b(?:is|was|were|my|our|the|total|show|much)\\s+)${AB_R8_W}\\s+(?:costs?|expenses?|expenditure|spending|charges)\\b`));
+  return what ? { ...what, kind: 'expense' } : null;
+}
+// words people use for an expense that the books may keep under another name
+const AB_R8_SAME = [['advertising','advertisement','advertisements','ads','ad','marketing','promotion','promotions','publicity'], ['petrol','diesel','fuel','gasoline'], ['phone','mobile','telephone','internet','wifi','broadband'], ['travel','travelling','traveling','conveyance','taxi','flights','trips'], ['power','electric','electricity'], ['wages','wage','salary','salaries'], ['lawyer','legal','audit','professional','consultancy','consulting'], ['repair','repairs','maintenance'], ['stationery','printing','stationary'], ['courier','postage','freight','delivery','shipping','transport'], ['food','meals','refreshments','lunch','tea'], ['insurance','premium'], ['software','subscription','subscriptions','hosting']];
+function abR8Same(ws){
+  const set = new Set(AB_R8_SAME.filter(g => g.some(w => ws.includes(w))).flat()); if(!set.size) return null;
+  const hit = (state.ledgers || []).filter(l => ['dexp','iexp','purch'].includes(bucketOf(l)) && abWords(l.name).some(w => set.has(w))); return hit.length === 1 ? hit[0] : null;
+}
+function abHNoName(S){
+  const N = S.noName, t = N.name;
+  if(N.kind === 'expense'){
+    const P = S.period || abDefaultPeriod(), stem = N.ws.filter(w => !abR8Known(w)).map(w => w.length > 7 ? w.slice(0, w.length - 3) : w), re = new RegExp(stem.map(w => `\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).join('|'), 'i');
+    const vs = (state.vouchers || []).filter(v => v.date >= P.from && v.date <= P.to && re.test(v.narration || '')), amt = vs.reduce((s, v) => s + abNetOf(v, false), 0), some = vs.length && amt > 0.004;
+    return abAns({ kind: 'noname', period: P, title: abCap(t), value: some ? abShort(amt) : 'None', sub: some ? 'from the narration of entries' : `nothing recorded · ${P.label}`,
+      text: some ? `There is no account called “${t}”, but **${vs.length} entr${vs.length === 1 ? 'y' : 'ies'}** in ${P.label} mention it, worth **${abFull(amt)}**.` : `Nothing is recorded under **${t}** in **${P.label}**: there is no account with that name and no entry mentions it. It may be kept under another name.`,
+      sources: ['The names of your accounts and the narration of your entries'], actions: some ? [{ label: 'See these entries', act: 'vids', arg: { ids: vs.map(v => v.id), title: abCap(t) } }] : [], followups: ['Top expenses this year', 'Expenses by category'] });
+  }
+  const near = (state.ledgers || []).filter(l => rbIsCustomer(l) || rbIsSupplier(l)).map(l => { const ln = abWords(l.name); return { l, s: N.ws.reduce((s, w) => s + (ln.some(x => x === w || (w.length > 3 && abLev(x, w, 2) <= 2)) ? 1 : 0), 0) }; }).filter(x => x.s).sort((a, b) => b.s - a.s).slice(0, 3);
+  return abAns({ kind: 'noname', noPin: true, title: `I can’t find “${t}”`, value: '', sub: 'not in these books', text: `**${t}** is not a customer, supplier, account or item in these books, so there is no figure to show.${near.length ? ' Did you mean one of these?' : ' Check the spelling, or add the name first.'}`,
+    actions: near.map(x => ({ label: x.l.name, act: 'ask', arg: S.raw.replace(t, x.l.name) })), sources: ['The names of your customers, suppliers, accounts and items'], followups: ['Who owes me the most?', 'What do I owe suppliers?'] });
+}
+// two customers (or items) that fit the same word equally well, neither of them named in full
+function abTie(S, ctx){
+  const L = (S.entities || []).filter(x => x.kind !== 'ledger'); if(L.length < 2 || S.pair) return null;
+  const qs = [...new Set(abWords(S.q).filter(w => !AB_STOP.has(w)))], hits = x => { const nw = abWords(x.name); return qs.filter(w => !AB_R6_GENERIC.has(w) && nw.some(n => n === w || (n.length >= 5 && w.length >= 4 && abLev(w, n, 1) <= 1))); };
+  const top = S.entity && S.entity.kind !== 'ledger' ? S.entity : null; if(!top || (S.entities[0] || {}).id !== top.id) return null;
+  const mine = hits(top); if(!mine.length || abWords(top.name).filter(w => !AB_NAME_GENERIC.has(w)).every(w => qs.includes(w))) return null;
+  const same = L.filter(x => x.kind === top.kind && hits(x).join() === mine.join() && Math.abs(x.score - top.score) < 0.2); if(same.length < 2) return null;
+  if(ctx && ctx.entity && same.some(x => x.id === ctx.entity.id)){ S.entity = same.find(x => x.id === ctx.entity.id); return null; }
+  return { w: mine[0], list: same.slice(0, 6).map(x => ({ kind: x.kind, id: x.id, name: x.name })) };
+}
+
+// ----- which question is this: the ones that were read wrongly before -----
+const AB_R8_NOTBOOKS = /\bweather\b|\btemperature\b|\b(share|stock) (price|market)s?\b|\bsensex\b|\bnifty\b|\b(invest|investing|investment) in (gold|silver|shares?|stocks?|crypto|bitcoin|mutual funds?|real estate|property|land|bonds?)\b|\b(gold|silver|petrol|bitcoin) (price|rate)\b|\bbitcoin\b|\bcrypto(currency)?\b|\bcricket\b|\bfootball\b|\bhoroscope\b|\b(latest|today) news\b|\btell me a joke\b|\b(prime minister|president) of\b|\brecipe\b/;
+const AB_R8_OPEN = new Set(['unknown','receivables','payables','cash','metric','top','trend','txns','count','item','party','partyopen','partypaid','ledgerflow','ledger','clarify','gst','tds','bs','ratio','stock','payers','multi','forecast','cashflow','summary','taxdue','payroll','lowstock','kb','anomaly','snap','sum','explain','taxdef']);
+function abR8Percent(q){ const r = q.match(/^(?:what is |how much is |calculate |work out )?(?:the )?(gst|vat|sales tax|tax) (?:on|of|for) (\d+(?:\.\d+)?) ?(k|thousand|l|lakhs?|lacs?|cr|crores?|m|mn|million)? ?(?:at|@) ?(\d+(?:\.\d+)?) ?(?:%|percent|per cent)?$/); if(r) return { p: +r[4], tax: r[1], inside: false, b: abNum(r[2], r[3]) };
+  const m = q.match(/^(?:what is |how much is |calculate |work out |find |tell me )?(?:the )?(\d+(?:\.\d+)?) ?(?:%|percent|per cent) ?(gst|vat|sales tax|tax)? (on|of|in|included in) (\d+(?:\.\d+)?) ?(k|thousand|l|lakhs?|lacs?|cr|crores?|m|mn|million)?$/); return m ? { p: +m[1], tax: m[2] || '', inside: /in/.test(m[3]), b: abNum(m[4], m[5]) } : null; }
+// "bijli ka bill 3500 cash se diya": an entry said in Hindi, Tamil or Arabic words; a question or a span of time is not one
+function abSaidEntry(raw){
+  const s = String(raw || ''); if(/\?\s*$/.test(s) || /\b(kitn[aei]|kya|kaun|kab|kahan|kis(ko|ne|e)?|tak|saal|mahin[ae]|hafte|din)\b|कितन|क्या|किस|कब|தர வேண்டும்|எவ்வளவு|யார்|كم|من هو|متى/i.test(s) || new RegExp(`\\b${AB_MON_RE}\\b`, 'i').test(s)) return null;
+  const x = rbvEntryXlate(s); return x && !/^(paid|received) 20[2-4]\d( |$)/.test(x) ? x : null;
+}
+// the only number is a year or a count of days: “paid to Vel in November 2026” is a question, not an entry of 2,026
+function abOnlyTime(raw){
+  const s = String(raw || '').toLowerCase().replace(/(\d),(?=\d)/g, '$1'); if(!/\d/.test(s)) return false;
+  return !/\d/.test(s.replace(new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? )?${AB_MON_RE}(?: \\d{1,2}(?:st|nd|rd|th)?)?(?:,? 20\\d\\d)?\\b|\\b(?:in|during|for|year|fy) 20\\d\\d(?:-\\d\\d)?\\b|\\b(?:last|past) \\d+ (?:days|weeks|months|years)\\b`, 'g'), ' '));
+}
+function abR8Intent(S, base){
+  const q = S.q, h = S.has, re = r => r.test(q);
+  if(['teach','greet','thanks','capabilities','empty'].includes(base)) return null;
+  if(re(AB_R8_NOTBOOKS) && !(S.entities || []).length) return 'notbooks';
+  if(['whatif','goal','remind','watch'].includes(base)) return null;
+  S.entry = abEntryRead(S.raw); if(S.entry && !(S.r7 && !['invoice'].includes(S.r7) && !S.entry.verb)) return S.entry.kind === 'sale' ? 'invoice' : 'draft';
+  if(base === 'draft' && abOnlyTime(S.raw)){ const e = S.entity && S.entity.kind === 'party', w = re(/^(bought|purchased)/) ? 'purchase' : re(/^sold/) ? 'revenue' : ''; if(w){ h.add(w); return 'metric'; } if(e) return 'partypaid'; S.payers = re(/^(received?|got)/) ? 'in' : 'out'; return 'payers'; }
+  if(base === 'draft' || abSaidEntry(S.raw) || re(/^(deposit|withdraw) .*\d/)) return 'draft';
+  if(re(/^(please )?(delete|remove|erase|clear|wipe) (all|every|everything|my|the|this|that)\b/)) return 'nodelete';
+  if((S.pct = abR8Percent(q))) return 'sum';
+  if(!AB_R8_OPEN.has(base)) return null;
+  if(re(/\b(minus|plus)\b|\w - \w/) && !(S.entity && S.entity.kind === 'party') && (S.diff = abR8Diff(S))) return 'diff';
+  if(re(/\b(corporate|corporation|income|company) tax\b/) && !re(/^(what is|define|explain|meaning of)\b(?!.*\b(my|our|i|we)\b)/) && !re(/\b(ledger|receipts?|entries|vouchers)\b/) && !(S.entity && S.entity.kind === 'ledger')) return 'corptax';
+  if(S.period && ['ledgerflow','ledger','metric'].includes(base) && re(/\b(input|output) (gst|vat|tax)\b|\b(gst|vat) (input|output)\b/)) return 'gst';
+  if(!S.entity && !S.period && re(/^(show |what (is|was) )?(me )?(the |my |our )?(latest|last|most recent) (sale|purchase|sales|purchases)( (entry|bill|invoice))?$/)){ S.txnType = /purchase/.test(q) ? 'Purchase' : 'Sales'; return 'txns'; }
+  if(S.tie) { S.ambig = S.tie; return 'clarify'; }
+  if(!S.entity && re(/\b(loans?|borrowings?|borrowed|emis?)\b/) && !re(/\b(to|from) (staff|employees?)\b/) && !h.has('why') && ['bs','unknown','cash','ledger','metric','count','payables','clarify','txns'].includes(base)) return 'loans';
+  if(re(/\bgross (profit )?margin\b/) && S.period && !h.has('why') && ['ratio','metric','unknown'].includes(base)) return 'gross';
+  if(re(/\bgross (profit|loss)\b/) && !re(/\b(margin|percent|ratio|%)/) && !h.has('why')) return 'gross';
+  if(re(/\b(average|avg|mean|typical)\b.{0,12}\b(invoice|bill|sale|sales|order|purchase|ticket|basket)\b(?! (month|day|week|per)s?\b)/) && !re(/\b(per|by|each|every) (month|day|week|year)\b|\bmonthly\b|\bdaily\b|\bdays?\b/)) return 'avginv';
+  if(S.entity && S.entity.kind === 'party' && !h.has('why')){
+    const l = ledgerOf(S.entity.id);
+    if(l && rbIsCustomer(l) && ['party','unknown','top','txns'].includes(base) && re(/\b(did|does|has|have)\b.{2,40}\b(buy|bought|purchased?|order|ordered)\b/) && !re(/\bwhat\b/)){ h.add('revenue'); return 'metric'; }
+    if(l && rbIsSupplier(l) && ['party','unknown','top'].includes(base) && re(/\b(buy|bought|purchased?|purchases) .*\bfrom\b/)){ h.add('purchase'); return 'metric'; }
+    if((base === 'cash' || (base === 'party' && re(/\b(how much|what)\b.*\b(get|got|receive|received|collect|collected) .*\bfrom\b/))) && re(/\b(get|got|receive|received|collect|collected|from|paid|pay|sent)\b/)) return 'partypaid';
+  }
+  if(S.entity && S.entity.kind === 'item' && ['count','item','txns','metric','stock','top','unknown'].includes(base)) return re(/\b(sold|sell|sale|sales|bought|buy|purchased?|purchases)\b/) ? 'itemmoves' : S.count ? 'item' : null;
+  if(base === 'tds' && abTax() === 'GST' && (re(/\b(how much|total|deduct\w*|amount|balance|payable|due|owe|any)\b/) || S.period)) return 'tdsamt';
+  if(['receivables','payables','payers','cash','metric','txns','unknown','top','ledgerflow','count','trend','clarify','kb','snap','cashflow'].includes(base) && !h.has('why') && (S.noName = abR8Name(S))){
+    const same = S.noName.kind === 'expense' ? abR8Same(S.noName.ws) : null;
+    if(same){ S.entity = { kind: 'ledger', id: same.id, name: same.name, score: 1 }; S.entities = [S.entity]; return 'ledgerflow'; }
+    return 'noname';
+  }
+  if(base === 'unknown' && S.period && (h.has('compare') || S.cmp)){ S.metrics = ['revenue','expense','profit']; return 'multi'; }
+  return null;
+}
+abIntent = (o => function(S){ const base = o(S); const x = S.q ? abR8Intent(S, base) : null; return x || base; })(abIntent);
+abSlots = (o => function(raw, ctx){
+  const S = o(raw, ctx), q = S.q, h = S.has, re = r => r.test(q); if(S.teach) return S;
+  if(S.period && S.period.at) S.asOf = S.asOf || S.period.at;
+  if(re(/\bhow (is|are) (business|sales|trade|work)( (going|doing|today))?$|\bhow is it going\b/)) h.add('summary');
+  if(re(/\b(am|are) (i|we) (making|earning|losing)( any| enough)? (money|profits?|a profit|a loss)\b|\b(am|are) (i|we) (in|at|running at) (a )?(profit|loss)\b|\b(am|are) (i|we) profitable\b|\bis (the |my |our )?(business|company) (profitable|making (money|a profit|a loss))\b/)){ h.add('profit'); h.delete('cash'); S.itemProfit = S.priceFloor = false; }
+  if(h.has('overdue') && re(/\b(outstanding|unpaid|pending)\b/) && !re(/\b(overdue|late|past due|delayed)\b/) && S.days == null){ h.delete('overdue'); h.add(h.has('supplier') || h.has('payable') || re(/\bbills?\b/) ? 'payable' : 'receivable'); if(!h.has('payable') && !S.entity && re(/\btotal\b/)) S.by = null; }
+  if(re(/\b(best|worst|strongest|weakest|highest|lowest|biggest|busiest|slowest|top) (sales|sale|revenue|turnover|profit|purchase|purchases|expense|expenses|spending) months?\b/)){ S.byMonth = true; S.monthRank = re(/\b(worst|weakest|lowest|slowest)\b/) ? 'low' : 'high'; }
+  if(re(/\bhow (many|much) (months?|weeks?|days?|time|long)\b.{0,12}\b(can|could|will|would) (i|we|my|the|our)\b.{0,40}\b(survive|last|go on|run|continue|keep going|manage)\b|\bhow long can (i|we) (survive|last|go on|continue)\b/)){ S.runway = true; h.add('forecast'); S.count = false; S.runMonths = re(/\bmonths?\b/); }
+  const c = q.match(/^compare(?: my| the| our)?\s+(.+?)\s+(?:with|to|and|against)\s+(.+)$/);
+  if(c && !S.cmp && !S.pair){ const a = abPeriod(c[1]), b = abPeriod(c[2]); if(a && b && a.from !== b.from){ S.period = a.from > b.from ? a : b; S.cmp = abExplicitCmp(`x vs ${a.from > b.from ? c[2] : c[1]}`, S.period); S.wantsCmp = true; h.add('compare'); } }
+  S.tie = abTie(S, ctx);
+  return S;
+})(abSlots);
+
+// ----- the answers -----
+function abHNotBooks(S){
+  const inv = /\b(invest|investing|investment)\b/.test(S.q);
+  return abAns({ kind: 'notbooks', noPin: true, title: 'That is not in your books', value: '', text: `${inv ? 'I don’t give investment advice, and I can’t see prices or markets.' : 'I can’t look that up.'} I only read **your books**: sales, expenses, money, stock, tax, customers and suppliers.`, followups: ['What is my cash position?', 'Profit this year', 'Who owes me the most?'] });
+}
+function abHNoDelete(){ return abAns({ kind: 'notbooks', noPin: true, title: 'I never delete anything', value: '', text: 'I only read your books and draft entries for you to check. Nothing has been changed. To delete an entry yourself, open it in the **Day Book**; it then goes to the Recycle Bin.', actions: [{ label: 'Open Day Book', act: 'tab', arg: 'daybook' }], followups: ['Show the latest vouchers', 'Anything unusual this month?'] }); }
+function abHSum(S){
+  const x = S.pct, w = x.tax && x.tax !== 'tax' ? (x.tax === 'sales tax' ? 'sales tax' : x.tax.toUpperCase()) : x.tax ? rbTaxWord() : '', n = v => abFull(r2(v)), tax = x.inside ? x.b - x.b / (1 + x.p / 100) : x.b * x.p / 100;
+  return abAns({ kind: 'sum', noPin: true, title: `${x.p}%${w ? ' ' + w : ''} ${x.inside ? 'inside' : w ? 'on' : 'of'} ${n(x.b)}`, value: n(tax), text: x.inside ? `**${n(x.b)}** including ${x.p}% ${w || 'tax'} is **${n(x.b - tax)}** before tax plus **${n(tax)}** ${w || 'tax'}.` : `${x.p}% ${w ? w + ' on' : 'of'} ${n(x.b)} is **${n(tax)}**.${w ? ` With ${w} the total is **${n(x.b + tax)}**.` : ''}`, sources: ['Worked out from the numbers in your question, not from your books'], followups: [] });
+}
+function abR8Side(s, P){
+  const f = abFlows(P.from, P.to), q = String(s).trim(), ent = abFindEntities(q).filter(e => e.kind === 'ledger')[0];
+  if(ent && f.led[ent.id]) return { name: ent.name, v: f.led[ent.id].amt };
+  const w = abWords(q), k = w.map(x => AB_LEX[x]).find(x => ['revenue','expense','purchase','profit'].includes(x)); if(k) return { name: AB_METRIC_LABEL[k], v: abVal(f, k) };
+  const st = w.filter(x => x.length > 3 && !AB_STOP.has(x)).map(x => x.replace(/(ies|y|es|s)$/, '')); if(!st.length) return null;
+  const ls = Object.values(f.led).filter(l => abWords(l.name).some(x => st.some(y => x.startsWith(y)))); return ls.length ? { name: ls.map(l => l.name).join(' + '), v: ls.reduce((a, l) => a + l.amt, 0) } : null;
+}
+function abR8Diff(S){
+  const P = S.period || abDefaultPeriod(), m = S.q.replace(/^(what is|what are|how much is|show me|show)\s+(my |the |our )?/, '').match(/^(.+?)\s+(minus|plus|-)\s+(.+)$/); if(!m || /\b(minus|plus)\b/.test(m[3])) return null;
+  const a = abR8Side(m[1], P), b = abR8Side(m[3], P); return a && b ? { a, b, P, add: m[2] === 'plus' } : null;
+}
+function abHDiff(S){ const { a, b, P, add } = S.diff, v = add ? a.v + b.v : a.v - b.v, sg = add ? '+' : '−'; return abAns({ kind: 'diff', period: P, title: `${a.name} ${sg} ${b.name}`, value: abShort(v), tone: v < 0 ? 'neg' : 'pos', sub: P.label, text: `For **${P.label}**: ${a.name} **${abFull(a.v)}** ${sg} ${b.name} **${abFull(b.v)}** = **${abFull(v)}**.`, facts: [{ k: a.name, v: abShort(a.v) }, { k: b.name, v: abShort(b.v) }], sources: [`Vouchers dated ${abRangeLab(P.from, P.to)}`], followups: ['Profit this year', 'Top expenses this year'] }); }
+function abHGross(S){
+  const P = S.period || abDefaultPeriod(), C = S.cmp || abCmpFor(P), g = f => f.revenue - f.purchases - f.directExp + (f.stockChg || 0), f = abFlows(P.from, P.to), v = g(f), pv = C ? g(abFlows(C.from, C.to)) : null, ch = pv ? abChg(v, pv) : null;
+  return abAns({ kind: 'gross', period: P, title: /\bmargin\b/.test(S.q) ? 'Gross margin' : v < 0 ? 'Gross loss' : 'Gross profit', value: /\bmargin\b/.test(S.q) && f.revenue ? abPct(v / f.revenue, false) : abShort(v), tone: v < 0 ? 'neg' : 'pos', sub: P.label,
+    text: `Your gross ${v < 0 ? 'loss' : 'profit'} for **${P.label}** is **${abFull(Math.abs(v))}**: sales ${abFull(f.revenue)} less purchases ${abFull(f.purchases)}${f.directExp ? ` and direct expenses ${abFull(f.directExp)}` : ''}${Math.abs(f.stockChg || 0) > 0.004 ? `, with ${f.stockChg > 0 ? 'more' : 'less'} stock left at the end (${abFull(Math.abs(f.stockChg))})` : ''}.${f.revenue ? ` That is ${abPct(v / f.revenue, false)} of sales.` : ''}${ch != null ? ` It is ${ch >= 0 ? 'up' : 'down'} ${abPct(Math.abs(ch), false)} on ${C.label}.` : ''}`,
+    facts: [{ k: 'Sales', v: abShort(f.revenue) }, { k: 'Gross margin', v: f.revenue ? abPct(v / f.revenue, false) : '—' }, { k: 'Net profit', v: abShort(f.profit), tone: f.profit < 0 ? 'neg' : 'pos' }], sources: [`Vouchers dated ${abRangeLab(P.from, P.to)}`, 'Gross profit = sales − purchases − direct expenses + change in stock'], actions: [{ label: 'Open Profit & Loss', act: 'report', arg: 'incomeStatement' }], followups: ['What is my gross margin?', 'Profit this year', 'Top expenses this year'] });
+}
+function abHAvgInv(S){
+  const buy = /\b(purchase|purchases|supplier|bought)\b/.test(S.q) || (/\bbills?\b/.test(S.q) && !/\b(sale|sales|customer)\b/.test(S.q)), P = S.period || abDefaultPeriod(), e = S.entity, tp = buy ? 'Purchase' : 'Sales';
+  const vs = (state.vouchers || []).filter(v => v.type === tp && v.date >= P.from && v.date <= P.to && (!e || (v.entries || []).some(x => x.ledgerId === e.id))), n = vs.length, net = vs.reduce((s, v) => s + abNetOf(v, !buy), 0), tax = abR6TaxMap().map, gross = net + vs.reduce((s, v) => s + (v.entries || []).reduce((a, x) => a + (tax[x.ledgerId] ? (buy ? 1 : -1) * ((x.dr || 0) - (x.cr || 0)) : 0), 0), 0), doc = buy ? 'purchase bill' : 'sales invoice';
+  return abAns({ kind: 'avginv', period: P, title: `Average ${doc}`, value: n ? abShort(net / n) : 'None', sub: `${n} ${doc}${n === 1 ? '' : 's'} · ${P.label}`, text: n ? `Your average ${doc}${e ? ` with **${e.name}**` : ''} in **${P.label}** is **${abFull(r2(net / n))}** before ${rbTaxWord()}${gross - net > 0.5 ? ` (**${abFull(r2(gross / n))}** with it)` : ''}: ${abFull(net)} over ${n} ${doc}${n === 1 ? '' : 's'}.` : `There are no ${doc}s in **${P.label}**.`, sources: [`${tp} vouchers dated ${abRangeLab(P.from, P.to)}`], followups: [buy ? 'Top suppliers this year' : 'Top customers this year', 'Revenue by month'] });
+}
+function abHLoans(S){
+  const L = (state.ledgers || []).filter(l => bucketOf(l) === 'loan').map(l => ({ l, b: -ledgerBalance(l.id) })).filter(x => Math.abs(x.b) > 0.004).sort((a, b) => b.b - a.b), tot = L.reduce((s, x) => s + x.b, 0);
+  return abAns({ kind: 'loans', title: 'Loans', value: L.length ? abShort(tot) : 'None', sub: L.length ? 'still to repay today' : 'no loan in these books', text: L.length ? `You have **${abFull(tot)}** of loans to repay across ${L.length} account${L.length === 1 ? '' : 's'}: ${L.slice(0, 5).map(x => `${x.l.name} ${abFull(x.b)}`).join(', ')}.` : 'There is **no loan** with a balance in these books. A loan shows here once it is entered under Loans.', table: L.length ? abTable(['Loan', 'To repay'], L.map(x => ({ attr: abLedgerAttr(x.l.id), cells: [x.l.name, abFull(x.b)] })), { align: [0, 1] }) : null, sources: ['Accounts under Loans (Liability)'], actions: [{ label: 'Open Balance Sheet', act: 'report', arg: 'balanceSheetIFRS' }], followups: ['What is my debt to equity?', 'What do I owe suppliers?'] });
+}
+abHLoans = abAtDay(abHLoans);
+function abHTdsAmt(S){
+  const P = S.period || abDefaultPeriod(), ls = (state.ledgers || []).filter(l => /\btds\b|tax deducted/i.test(l.name) && !/receivable|asset|advance/i.test(l.name)), ids = new Set(ls.map(l => l.id)); let amt = 0, n = 0;
+  (state.vouchers || []).forEach(v => { if(!v.date || v.date < P.from || v.date > P.to) return; let c = 0; (v.entries || []).forEach(e => { if(ids.has(e.ledgerId)) c += e.cr || 0; }); if(c > 0){ amt += c; n++; } });
+  const owe = -ls.reduce((s, l) => s + ledgerBalance(l.id), 0);
+  return abAns({ kind: 'tdsamt', period: P, title: 'TDS deducted', value: n ? abShort(amt) : 'None', sub: P.label, text: n ? `You deducted **${abFull(amt)}** of TDS in **${P.label}**, on ${n} entr${n === 1 ? 'y' : 'ies'}. **${abFull(Math.max(0, owe))}** of all TDS is not paid to the government yet.` : `**No TDS** is recorded as deducted in **${P.label}**. Some payments may still need it: the TDS & Advance-Tax agent checks that.`, sources: [ls.length ? `Accounts: ${ls.map(l => l.name).join(', ')}` : 'There is no TDS account in these books'], actions: [{ label: 'Open TDS & Advance-Tax agent', act: 'report', arg: 'tdsAdvanceTax' }], followups: ['What is TDS?', 'What is due this week?'] });
+}
+function abHCorpTax(S){
+  const fy = abFY(abToday()), P = { from: fy.start, to: abToday(), label: `FY ${fy.name} to date`, kind: 'fy' };
+  if(rbIsUae()){
+    const e = uaeCtEstimate(fy.lab), under = e.taxable <= 375000;
+    return abAns({ kind: 'corptax', period: P, title: 'Corporate tax (estimate)', value: e.ct > 0 ? abShort(e.ct) : 'AED 0', tone: e.ct > 0 ? 'neg' : 'pos', sub: P.label, text: `On the entries so far, taxable income is **${abFull(e.taxable)}**. The first AED 375,000 is taxed at 0% and the rest at 9%, so the estimate is **${abFull(e.ct)}**${under ? ' for now, because the income is under AED 375,000' : ''}. It changes until the year ends. General guidance only; check with your tax adviser.`, facts: [{ k: 'Taxable income', v: abShort(e.taxable) }, { k: 'Year ends', v: abFmtD(fy.end) }], sources: ['The estimate in Corporate Tax, from the entries of this year'], actions: [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }], followups: ['Profit this year', 'What is my VAT position?'] });
+  }
+  const f = abFlows(P.from, P.to);
+  return abAns({ kind: 'corptax', period: P, title: 'Income tax', value: '', text: `I don’t work out income tax here, because it depends on the kind of business and the reliefs you use. Your ${f.profit < 0 ? 'loss' : 'profit'} before tax for **${P.label}** is **${abFull(Math.abs(f.profit))}**. Your tax adviser can start from that figure.`, facts: [{ k: f.profit < 0 ? 'Loss before tax' : 'Profit before tax', v: abShort(f.profit) }], actions: abTax() === 'GST' ? [{ label: 'Open TDS & Advance-Tax agent', act: 'report', arg: 'tdsAdvanceTax' }] : [{ label: 'Open tax returns', act: 'tab', arg: 'gst' }], sources: [`Vouchers dated ${abRangeLab(P.from, P.to)}`], followups: ['Profit this year'] });
+}
+function abHItemMoves(S){
+  const it = (state.items || []).find(x => x.id === S.entity.id); if(!it) return abHStock(S);
+  const buy = /\b(bought|buy|purchased?|purchases)\b/.test(S.q), P = S.period || abDefaultPeriod(), T = buy ? { Purchase: 1, 'Debit Note': -1 } : { Sales: 1, 'Credit Note': -1 }; let q = 0, amt = 0, n = 0;
+  (state.vouchers || []).forEach(v => { if(!T[v.type] || !v.date || v.date < P.from || v.date > P.to) return; (v.items || []).forEach(x => { if(x.itemId !== it.id) return; q += T[v.type] * (+x.qty || 0); amt += T[v.type] * (+x.qty || 0) * (+x.rate || 0) * (1 - (+x.disc || 0) / 100); n++; }); });
+  const w = buy ? 'bought' : 'sold', u = it.unit || 'units', money = !S.count && /\b(sales|purchases|value|worth|revenue)\b/.test(S.q);
+  return abAns({ kind: 'itemmoves', period: P, title: `${it.name} ${w}`, value: n ? (money ? abShort(amt) : `${r2(q)} ${u}`) : 'None', sub: P.label, text: n ? `You ${w} **${r2(q)} ${u}** of **${it.name}** in **${P.label}**, worth **${abFull(amt)}** before ${rbTaxWord()}. You have ${stockSummaryForItem(it).closing} ${u} now.` : `You ${w} no **${it.name}** in **${P.label}**.`, sources: [`Item lines on ${buy ? 'purchase' : 'sales'} vouchers dated ${abRangeLab(P.from, P.to)}, less returns`], followups: [`How many ${it.name} do I have in stock?`, 'Best-selling items this year'] });
+}
+
+// ----- entries: "sold 5 rice cookers to Meera Stores at 2100", "withdrew 10000 cash from bank" -----
+function abR8Party(txt, sale, all){
+  const qs = new Set(abWords(txt).filter(w => !AB_STOP.has(w))), fit = l => sale ? rbIsCustomer(l) : rbIsSupplier(l);
+  const L = (state.ledgers || []).filter(fit).map(l => { const nw = abWords(l.name).filter(w => !AB_NAME_GENERIC.has(w)), sure = nw.some(w => !AB_R6_GENERIC.has(w)); return { l, s: abNameScore(qs, l.name), own: !sure || nw.some(w => !AB_R6_GENERIC.has(w) && (qs.has(w) || (w.length >= 5 && [...qs].some(t => t.length >= 4 && abLev(t, w, 1) <= 1)))) }; }).filter(x => x.s >= 0.5 && x.own).sort((a, b) => b.s - a.s);
+  if(!L.length) return { l: null, name: all ? '' : txt.trim() };
+  const tie = L.filter(x => L[0].s < 0.99 && L[0].s - x.s < 0.05); return tie.length > 1 ? { l: null, tie: tie.map(x => x.l), name: txt.trim() } : { l: L[0].l };
+}
+let abEntryLast = null;
+function abEntryRead(raw){ // null when the sentence is not one of these; the last reading is kept, the same sentence is asked for several times
+  const key = `${raw}|${rbDataVersion}|${currentCompany && currentCompany.id}|${abToday()}`; if(abEntryLast && abEntryLast.key === key) return abEntryLast.v;
+  let v = null; try{ v = abEntryRead0(raw); }catch(e){ console.warn('entry', e); } abEntryLast = { key, v }; return v;
+}
+function abEntryRead0(raw){
+  let s = String(raw || '').trim(); if(!s || /\?\s*$/.test(s) || s.length > 300) return null;
+  const xl = abSaidEntry(s); if(xl) s = xl;
+  let low = ' ' + s.toLowerCase().replace(/[’‘]/g, "'").replace(/(\d),(?=\d)/g, '$1').replace(/₹|\brs\.?(?=\s*\d)|\b(?:inr|aed|sar|usd|gbp|kes|ksh|ngn|omr|bhd|bwp|ghs|rub)\b\.?|\$|£|€/g, ' ').replace(/[.!]+\s*$/, '') + ' ';
+  low = low.replace(/^\s*(?:please\s+)?(?:(?:record|enter|post|add|book|log|note|draft|create|make)\s+(?:that\s+)?(?:an?\s+)?)?(?:(?:i|we)\s+(?:have\s+)?(?:just\s+)?|today\s+|yesterday\s+(?:i\s+|we\s+)?)?/, m => /yesterday/.test(m) ? ' yesterday ' : ' ').replace(/\s+/g, ' ');
+  let date = abToday(); if(/\byesterday\b/.test(low)){ date = abAdd(date, -1); low = low.replace(/ yesterday\b/g, ''); }
+  const di = abIsoDates(low.trim()), dm = di.match(new RegExp(`(?:\\b(?:on|dated|date)\\s+)?${AB_DAY}`)); if(dm){ date = abRealDay(abYearFor(dm[1], abToday())); low = ' ' + di.replace(dm[0], ' ') + ' '; }
+  low = low.replace(/ today\b/g, '').replace(/\s+/g, ' ').trim().replace(/^(?:credit|new) (?=(?:sale|purchase) )/, '').replace(/^cash (sale|purchase) (.+)$/, '$1 $2 in cash').replace(/^(sale|purchase) (?=\d)/, '$1 of ');
+  const verb = (low.match(/^(sold|sell|sale of|sale to|purchased?|bought|buy|purchase of|purchase from|withdrew|withdrawn|withdraw|took out|deposited|deposit|transferred|transfer|moved|paid|pay|received|got|spent)\b/) || [])[1]; if(!verb) return null;
+  if(abOnlyTime(low) || (!/\d/.test(low) && (/^(sale|purchase) /.test(verb) || abPeriod(low)))) return null; // “sold to Meera in November 2026” asks about a time
+  if(!/\d/.test(low)) return / (to|from|for) /.test(low) && !/\b(this|last|month|year|week|quarter|invoices?|bills?|payments?|money|which|who|how|list|show)\b/.test(low) && !/^(sell|buy|transfer|deposit|withdraw|pay|purchase)$/.test(verb) ? { kind: 'none', verb, why: 'amount', date } : null;
+  if(/(^|\s)-\s?\d/.test(low)) return { kind: 'none', verb, why: 'minus', date };
+  const nar = String(xl || raw).trim().replace(/^./, c => c.toUpperCase()), L = state.ledgers || [], first = b => L.find(l => bucketOf(l) === b) || null, U = '(k|thousands?|lakhs?|lacs?|l|crores?|cr|million|mn|m)?', num = m => abNum(m[1], m[2]);
+  // money between cash and bank
+  if(/^(withdr|took|deposit|transfer|moved)/.test(verb) && !/\b(personal|drawings?|own use|home|salary|loan|capital)\b/.test(low)){
+    const m = low.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${U}\\b`)), amt = m ? num(m) : 0, ent = abFindEntities(low).map(x => ledgerOf(x.id)).filter(l => l && ['cash','bank'].includes(bucketOf(l))), other = abR8Party(low, true, true).l || abR8Party(low, false, true).l, bankL = ent.filter(l => bucketOf(l) === 'bank')[0] || first('bank'), cash = ent.find(l => bucketOf(l) === 'cash') || first('cash');
+    const inBank = /^deposit/.test(verb) || / cash (in|to|into) (the |my |our )?.{0,20}bank\b/.test(low), out = /^(withdr|took)/.test(verb) || / bank to (the )?cash\b/.test(low), two = ent.filter(l => bucketOf(l) === 'bank');
+    if(!other && amt > 0 && (inBank || out || two.length > 1)){
+      let from = inBank ? cash : bankL, to = inBank ? bankL : cash;
+      if(!inBank && !out){ const at = l => { const w = abWords(l.name).find(x => low.includes(x) && !AB_LEX[x]) || ''; return low.indexOf(w); }; const f = two.find(l => / from $/.test(low.slice(0, at(l)).replace(/(the|my|our) $/, ''))) || two[0]; from = f; to = two.find(l => l !== f); }
+      return { kind: 'contra', type: 'Contra', verb, amount: amt, total: amt, date, from, to, narration: nar, who: `${from ? from.name : 'bank'} → ${to ? to.name : 'cash'}` };
+    }
+    return null;
+  }
+  const sale = /^(sold|sell|sale)/.test(verb), buy = /^(purchase|bought|buy)/.test(verb); if(!sale && !buy) return null;
+  let body = ' ' + low.slice(verb.length) + ' ';
+  const TX = '(?:gst|vat|tax|sales tax)', pm = body.match(/(\d+(?:\.\d+)?)\s?(?:%|percent)/), pct = pm ? +pm[1] / 100 : null, none = new RegExp(`\\b(?:without|no|zero) ${TX}\\b`).test(body), plus = new RegExp(`(?:\\bplus|\\+|\\bexcluding|\\bexcl\\.?|\\bexclusive of|\\bbefore)\\s*(?:\\d+(?:\\.\\d+)?\\s?% ?)?${TX}\\b|\\b${TX} extra\\b`).test(body);
+  const incl = !none && !plus && new RegExp(`\\b(?:including|inclusive of|incl\\.?|inc\\.?|with)\\s+(?:the )?(?:\\d+(?:\\.\\d+)?\\s?% ?)?${TX}\\b|\\b${TX} (?:included|inclusive|incl)\\b`).test(body);
+  body = body.replace(new RegExp(`(?:\\b(?:plus|excluding|excl\\.?|exclusive of|before|including|inclusive of|incl\\.?|inc\\.?|with|without|no|zero|at|and)|\\+)?\\s*(?:the )?(?:\\d+(?:\\.\\d+)?\\s?(?:%|percent) ?)?${TX}\\b(?: (?:extra|included|inclusive|incl))?`, 'g'), ' ').replace(/\s+/g, ' ');
+  const pay = body.match(/ (?:in|by|for|through|via|from|with|on) (cash|bank|upi|card|cheque|bank transfer|credit)(?= |$)/) || body.match(/ (cash|upi)\s*$/), payBy = pay ? pay[1] : / cash (sale|purchase)\b/.test(body) ? 'cash' : ''; if(pay) body = body.replace(pay[0], ' ').replace(/ paid\s*$/, ' ');
+  const pp = body.match(new RegExp(` ${sale ? 'to' : 'from'} (?:m\\/s )?(.+?)(?= (?:at|@|for|worth|of|on|each|rate|price)\\b| @|,| \\d|$)`)); let party = { l: null, name: '' };
+  if(pp){ party = abR8Party(pp[1], sale); body = body.replace(pp[0], ' '); } else { const x = abR8Party(body, sale, true); if(x.l || x.tie){ party = x; const nw = (x.l ? [x.l] : x.tie).flatMap(l => abWords(l.name)); body = ' ' + body.trim().split(' ').filter(w => !nw.includes(w)).join(' ') + ' '; } }
+  const lines = [], segs = body.split(/,|;| and (?=\d)| plus (?=\d)/).map(x => x.trim()).filter(Boolean);
+  for(const g of segs){
+    const m = g.match(new RegExp(`^(\\d+(?:\\.\\d+)?)\\s*(?:x|nos?\\.?|pcs?\\.?|pieces?|units?|boxes|kgs?|kilos?|litres?|bags?)?\\s*(?:of\\s+)?([a-z][a-z0-9 .\\/&()'-]*?)(?:\\s*(@|\\bat\\b|\\bfor\\b|\\brate\\b|\\bprice\\b|\\bworth\\b)\\s*(?:the rate of |rate )?(\\d+(?:\\.\\d+)?)\\s*${U}\\s*(each|per [a-z]+|apiece|\\/[a-z]+)?)?$`)); if(!m) continue;
+    const it = abR7FindItem(m[2]), qty = +m[1]; if(!(qty > 0) || (!it && m[4] == null)) continue;
+    let rate = m[4] != null ? abNum(m[4], m[5]) : null, from = 'you said'; if(rate != null && /for|worth/.test(m[3]) && !m[6]) rate = rate / qty;
+    if(rate == null){ const pr = sale && typeof priceForItem === 'function' ? priceForItem(it.id, party.l ? party.l.id : '', qty) : null; rate = pr != null ? +pr : sale ? +it.rate || 0 : abItemCost(it) || +it.rate || 0; from = sale ? 'the item’s price' : 'the last cost'; }
+    lines.push({ it, itemId: it ? it.id : '', name: it ? it.name : abCap(m[2].trim()), qty, rate, from });
+  }
+  const oneItem = lines.some(l => l.it); let amt = 0;
+  if(!lines.length){ const ns = [...body.matchAll(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${U}\\b(?!\\s?%)`, 'g'))].map(num); if(ns.length !== 1) return null; amt = ns[0]; }
+  if(party.name){ const i = String(xl || raw).toLowerCase().indexOf(party.name); if(i >= 0) party.name = String(xl || raw).slice(i, i + party.name.length); }
+  if(buy && !party.l && !party.tie && !oneItem && (!pp || payBy)) return null; // "bought tea for 50 in cash" stays a payment
+  if(sale && !party.l && !party.tie && !oneItem && !lines.length && !/\bgoods\b|\bitems?\b|\bstock\b|\bproducts?\b/.test(body) && !pp && !payBy) return null;
+  const india = abIsIndia(), us = rbIsUs(), st = abR7GstState, comp = String((currentCompany && currentCompany.gstin) || ''), pg = party.l ? party.l.gstin : '', inter = !!(india && st(pg) && st(comp) && st(pg) !== st(comp));
+  const off = us || none || !!rbNoTax(), rateOf = l => off ? 0 : pct != null ? pct : l && l.it && l.it.gstRate != null && l.it.gstRate !== '' && isFinite(+l.it.gstRate) ? +l.it.gstRate / 100 : abR7StdRate();
+  const R = (lines.length ? lines : [{ qty: 1, rate: amt, name: '' }]).map(l => { const r = rateOf(l), a = l.qty * l.rate, net = abR7Round(incl ? a / (1 + r) : a); return { ...l, r, net, tax: incl ? abR7Round(a - net) : abR7Round(net * r), rate: incl ? abR7Round(l.rate / (1 + r)) : l.rate }; });
+  const net = abR7Round(R.reduce((a, l) => a + l.net, 0)), tax = abR7Round(R.reduce((a, l) => a + l.tax, 0)), TL = abR7TaxLedgers(sale ? 'o' : 'i'), tl = tax > 0 ? (india ? abR7IndiaSplit(TL, inter) : TL.slice(0, 1)) : [], part = tl.length ? abR7Round(tax / tl.length) : 0;
+  const taxes = tl.map((l, i) => ({ id: l.id, amt: i < tl.length - 1 ? part : abR7Round(tax - part * (tl.length - 1)) })), money = /cash/.test(payBy) ? first('cash') : payBy && payBy !== 'credit' ? first('bank') : null, side = party.l || (party.tie || (party.name && !money) ? null : money || (pp ? null : null));
+  const post = sale ? first('sales') : (oneItem ? first('purch') : (party.l && abR7UsualExpense(party.l.id)) || first('purch'));
+  return { kind: sale ? 'sale' : 'purchase', type: sale ? 'Sales' : 'Purchase', verb, date, party, side, post, lines: R.filter(l => l.name), net, tax, taxes, total: tl.length ? abR7Round(net + tax) : net, inter, incl, amount: net + tax, narration: nar, who: side ? side.name : party.name || (sale ? 'pick the customer' : 'pick the supplier'),
+    arg: { date, custId: sale && side ? side.id : '', salesId: sale && post ? post.id : '', supplierId: !sale && side ? side.id : '', expId: !sale && post ? post.id : '', net, taxable: net, taxes, total: tl.length ? abR7Round(net + tax) : net, narration: nar, inter, rate: R[0].r, items: R.filter(l => l.itemId).map(l => ({ itemId: l.itemId, name: l.name, qty: l.qty, rate: l.rate, disc: 0 })) } };
+}
+// open the entry in the voucher form; nothing is saved
+function abEntryAct(E){ return E.kind === 'sale' ? { act: 'invdraft', arg: E.arg } : E.kind === 'purchase' ? { act: 'billdraft', arg: E.arg } : { act: 'vdraft', arg: { type: 'Contra', date: E.date, amount: E.amount, counterId: E.to ? E.to.id : '', moneyId: E.from ? E.from.id : '', narration: E.narration } }; }
+function abEntryOpen(E){ return E.kind === 'sale' ? abOpenInvDraft(E.arg) : E.kind === 'purchase' ? abOpenBillDraft(E.arg) : abOpenVDraft(abEntryAct(E).arg); }
+function abHEntry(S){
+  const E = S.entry, word = rbTaxWord();
+  if(E.kind === 'none') return abAns({ kind: 'draft', noPin: true, title: E.why === 'minus' ? 'The amount is below zero' : 'How much was it?', value: '', text: E.why === 'minus' ? 'An entry can’t have a minus amount, so I drafted nothing. For money that came back, say “received … from …”; for goods that came back, use a Credit Note or a Debit Note.' : `I need the amount to draft this entry. Say it once more with the amount, for example “${S.raw.trim().replace(/[.!]+$/, '')} 5000”.`, actions: [], followups: [] });
+  if(E.kind === 'contra') return abAns({ kind: 'draft', noPin: true, title: 'Ready to record: Contra', value: abShort(E.amount), sub: abFmtD(E.date), text: `Moving **${abFull(E.amount)}** from **${E.from ? E.from.name : '— pick in the form'}** to **${E.to ? E.to.name : '— pick in the form'}**. It is your own money changing place, so it is not income or an expense. **Nothing is saved until you press Save**.`, facts: [{ k: 'Type', v: 'Contra' }, { k: 'From', v: E.from ? E.from.name : '—' }, { k: 'Into', v: E.to ? E.to.name : '—' }, { k: 'Date', v: abFmtD(E.date) }], actions: [{ label: '📝 Open filled-in contra', ...abEntryAct(E), primary: true }], sources: ['Read from your sentence'], followups: ['What is my cash position?'] });
+  const sale = E.kind === 'sale', doc = sale ? 'invoice' : 'purchase', warn = [], tie = E.party.tie;
+  if(/\b(last|this) (week|month|year|quarter)\b/i.test(S.raw)) warn.push('📅 No day was said, so the date is today. Change it in the form.');
+  if(tie) warn.push(`👤 “${E.party.name}” fits ${tie.map(l => `**${l.name}**`).join(' and ')}. Pick the right one in the form.`); else if(!E.side) warn.push(E.party.name ? `👤 “${abCap(E.party.name)}” is not in your books yet. Pick or add the ${sale ? 'customer' : 'supplier'} in the form.` : `👤 I couldn’t tell who ${sale ? 'bought it' : 'you bought it from'}. Pick it in the form.`);
+  E.lines.filter(l => !l.it).forEach(l => warn.push(`📦 “${l.name}” is not one of your stock items, so stock does not change.`));
+  E.lines.filter(l => l.it && l.from !== 'you said').forEach(l => warn.push(`💲 No price was said for ${l.name}, so I used ${l.from}: ${abFull(l.rate)}.`));
+  if(sale) E.lines.filter(l => l.it).forEach(l => { const s = stockSummaryForItem(l.it).closing; if(l.qty > s) warn.push(`⚠ You have only **${Math.max(0, s)}** ${l.name} in stock.`); });
+  if(E.tax > 0 && !E.taxes.length) warn.push(`🧾 I couldn’t find an ${sale ? 'output' : 'input'} ${word} account, so ${word} is not in the draft.`); if(!sale && E.taxes.length && abIsIndia() && E.party.l && !abR7GstState(E.party.l.gstin)) warn.push(`🧾 No GSTIN is saved for ${E.party.l.name}. If they are not registered for GST, take the GST lines out.`);
+  return abAns({ kind: sale ? 'invoice' : 'draft', noPin: true, title: sale ? `Ready to invoice: ${E.who}` : `Ready to record: Purchase from ${E.who}`, value: abShort(E.total), sub: abFmtD(E.date),
+    text: `${E.lines.length ? E.lines.map(l => `${l.qty} × ${l.name} at ${abFull(l.rate)}`).join(', ') + ': ' : ''}${abFull(E.net)}${E.taxes.length ? ` + ${word} ${abFull(E.tax)}${abIsIndia() ? (E.inter ? ' (IGST)' : ' (CGST + SGST)') : ''}` : ''} = **${abFull(E.total)}**. Press **Open filled-in ${doc}**. **Nothing is saved until you press Save**.${warn.length ? '\n' + warn.join('\n') : ''}`,
+    facts: [{ k: sale ? 'Customer' : 'Supplier', v: E.side ? E.side.name : '— pick in the form', tone: E.side ? null : 'neg' }, { k: `Before ${word}`, v: abFull(E.net) }, { k: word, v: E.taxes.length ? abFull(E.tax) : '—' }, { k: 'Total', v: abFull(E.total) }],
+    actions: [{ label: `📝 Open filled-in ${doc}`, ...abEntryAct(E), primary: true }], table: E.lines.length ? abTable(['Item', 'Qty', 'Price', 'Amount'], E.lines.map(l => ({ cells: [l.name, String(l.qty), abFull(l.rate), abFull(l.net)] })), { align: [0, 1, 1, 1] }) : null, sources: ['Read from your sentence: what, how many, the price and who', `${word}: the rate you said, else the item’s own rate, else the usual rate`], followups: E.side && E.side.partyType ? [`Tell me about ${E.side.name}`] : [] });
+}
+abVDraftParse = (o => function(S){ const d = o(S); if(S.tie && d.counter && S.tie.list.some(x => x.id === d.counter.id)){ d.counter = null; d.tie = S.tie; } return d; })(abVDraftParse);
+abHDraft = (o => function(S){
+  if(S.entry) return abHEntry(S);
+  const x = abSaidEntry(S.raw), T = x ? Object.assign(abSlots(x, null), { intent: S.intent }) : S, a = o(T);
+  if(T.tie && a.kind === 'draft') a.text += `\n👤 “${abCap(T.tie.w)}” fits ${T.tie.list.map(y => `**${y.name}**`).join(' and ')}. Pick the right one in the form.`;
+  return a;
+})(abHDraft);
+abHInvoice = (o => function(S){ return S.entry && S.entry.kind === 'sale' ? abHEntry(S) : o(S); })(abHInvoice);
+const AB_H = { notbooks: abHNotBooks, nodelete: abHNoDelete, sum: abHSum, diff: abHDiff, gross: abHGross, avginv: abHAvgInv, loans: abHLoans, tdsamt: abHTdsAmt, corptax: abHCorpTax, itemmoves: abHItemMoves, noname: abHNoName, payplan: abHPayPlan, creditrisk: abHCreditRisk, watch: abHWatch, creep: abHCreep, recurring: abHRecurring, yearend: abHYearEnd, custprofit: abHCustProfit, supprice: abHSupPrice, returncheck: abHReturnCheck, pack: abHPack, clarify: abHClarify, taxdef: abHTaxDef, collect: abHCollect, taxdue: abHTaxDue, pricefloor: abHPriceFloor, brief: abHBrief, whatif: abHWhatIf, remind: abHRemind, bookscheck: abHBooksCheck, teach: abHTeach, goal: abHGoal, sincelast: abHSinceLast, compare2: abHCompare2, multi: abHMulti, festival: abHFestival, due: abHDue, budget: abHBudget, payroll: abHPayroll, costcentre: abHCostCentre, custtrend: abHCustTrend, itemprofit: abHItemProfit, payers: abHPayers, partypaid: abHPartyPaid, partyopen: abHPartyOpen, notyet: abHNotYet, periodask: abHPeriodAsk, metric: abHMetric, trend: abHTrend, ledgerflow: abHLedgerFlow, ledger: abHLedger, cash: abHCash, cashflow: abHCashflow, top: abHTop, receivables: abHReceivables, payables: abHPayables, party: abHParty, txns: abHTxns, count: abHCount, stock: abHStock, item: abHItem, lowstock: abHLowStock, deadstock: abHDeadStock, gst: abHGst, tds: abHTds, ratio: abHRatio, bs: abHBs, tb: abHTb, explain: abHExplain, forecast: abHForecast, anomaly: abHAnomaly, summary: abHSummary, kb: abHKb, nav: abHNav, draft: abHDraft, greet: abHGreet, thanks: abHThanks, capabilities: abHCapabilities, unknown: abHUnknown };
+const AB_INTENT_LABEL = { diff: 'Two figures together', gross: 'Gross profit', avginv: 'Average invoice', loans: 'Loans', tdsamt: 'TDS deducted', corptax: 'Income and corporate tax', itemmoves: 'One item sold or bought', payplan: 'Payment plan', creditrisk: 'Credit risk', watch: 'Watch a figure', creep: 'Expenses creeping up', recurring: 'Recurring payments', yearend: 'Year-end projection', custprofit: 'Profit by customer', supprice: 'Supplier prices', returncheck: 'Return check', pack: 'Month-end pack', clarify: 'Which one?', taxdef: 'Tax glossary', collect: 'When you’ll get paid', taxdue: 'Tax due', pricefloor: 'Items that lose money', brief: 'Weekly brief', whatif: 'What if', remind: 'Payment reminder', bookscheck: 'Books check', teach: 'Your words', goal: 'Goals', sincelast: 'Since your last visit', compare2: 'Side by side', multi: 'Several figures', festival: 'Festival period', due: 'What’s due', budget: 'Budget vs actual', payroll: 'Payroll', costcentre: 'Cost centres', custtrend: 'Customer trends', itemprofit: 'Profit by item', payers: 'Who paid / who was paid', partypaid: 'Payments with one party', partyopen: 'Unpaid invoices', metric: 'Figure for a period', trend: 'Month-by-month trend', ledgerflow: 'One ledger over a period', ledger: 'Ledger balance', cash: 'Cash and bank', cashflow: 'Cash flow', top: 'Ranking', receivables: 'Money owed to you', payables: 'Money you owe', party: 'Party profile', txns: 'Transaction search', count: 'Count', stock: 'Stock', item: 'One item', lowstock: 'Low stock', deadstock: 'Slow stock', gst: 'GST', tds: 'TDS', ratio: 'Ratios', bs: 'Balance sheet', tb: 'Trial balance', explain: 'What changed and why', forecast: 'Forecast', anomaly: 'Unusual items', summary: 'Business health', kb: 'Help', nav: 'Navigation', draft: 'Draft a voucher' };
 function abUnderstood(S, a){
   if(!S || ['greet','kb','nav','draft','unknown','legacy','notyet'].includes(a.kind) || !AB_INTENT_LABEL[S.intent]) return S && S.fixes && S.fixes.length ? `Read as “${S.q}”` : '';
   const parts = [S.intent === 'gst' && abTax() !== 'GST' ? `${abTax()} position` : S.intent === 'tds' && abTax() !== 'GST' ? 'Withholding tax' : AB_INTENT_LABEL[S.intent]];
@@ -31212,7 +31564,8 @@ function abUnderstood(S, a){
   else if(S.intent === 'multi' && S.metrics) parts.push(S.metrics.map(m => AB_METRIC_LABEL[m]).join(' + '));
   else if(S.entity && !['bookscheck','sincelast','goal','teach','whatif','brief','taxdue'].includes(S.intent)) parts.push(S.entity.name);
   const P = a.period || (['metric','trend','top','explain','cashflow','ledgerflow','multi','compare2'].includes(S.intent) ? abDefaultPeriod() : S.period);
-  if(P && !['party','partyopen','whatif','remind','bookscheck','sincelast','teach','collect','brief','draft'].includes(S.intent)) parts.push(P.label);
+  if(a.asOf) parts.push(`on ${abFmtD(a.asOf)}`);
+  else if(P && !a.nowOnly && !['party','partyopen','whatif','remind','bookscheck','sincelast','teach','collect','brief','draft'].includes(S.intent)) parts.push(P.label);
   if(S.payMode) parts.push(`${S.payMode} only`);
   const C = S.cmp || (['metric','explain'].includes(S.intent) && P && !(S.entity && S.entity.kind === 'party' && S.intent !== 'metric') ? abCmpFor(P) : null);
   if(C) parts.push(`vs ${C.label}`);
@@ -31251,10 +31604,18 @@ function abAnswer(question, ctx){
       a.askBack = { t: `📅 “${w === 'last' ? 'Last' : 'This'} year” here means your financial year ${fy.name} (${abMonLab(fy.start, true)} – ${abMonLab(fy.end, true)}). Did you mean the calendar year?`, b: `Calendar year ${y} instead`, q: `Same for ${w} calendar year` };
     }
   }catch(e){}
+  try{
+    const P = S && (a.period || S.period), old = P && P.kind !== 'all' && P.to < abToday() ? P : null, starts = [currentCompany && (currentCompany.booksFrom || currentCompany.fyStart), abFirstDate()].filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x || '')).sort()[0];
+    if(old && starts && old.to < starts && !['draft','invoice','kb','nav','greet','notbooks','sum','whatif','timemachine','unknown','noname','goal','remind'].includes(S.intent)){
+      a.value = 'None'; a.tone = null; a.chart = ''; a.table = null; a.facts = []; a.sub = old.label; a.text = `Your books begin on **${abFmtD(starts)}**, so there are no entries for ${old.label}.`; a.actions = [];
+    } else if(old && !a.period && !a.asOf && AB_R8_NOW.has(S.intent)){
+      a.text = `⚠ This is worked out **as of today, ${abFmtD(abToday())}**. I can’t work it out for an earlier date.${a.text ? '\n' + a.text : ''}`; a.nowOnly = true; a.followups = [`Show my books on ${abFmtD(old.to)}`].concat(a.followups || []).slice(0, 4);
+    }
+  }catch(e){}
   a.understood = abUnderstood(S, a);
   a.ctx = S ? { intent: S.intent === 'explain' ? 'explain' : S.intent, metric: a.metric || S.metric, period: a.period || S.period, entity: S.entity, by: a.by || S.by, n: S.n, txnType: S.txnType, payers: S.payers, payMode: S.payMode, flowDir: a.flowDir || S.flowDir, lastPay: S.lastPay, custTrend: S.custTrend, metrics: S.metrics, pair: S.pair, festival: S.festival } : null;
   if(a.kind === 'unknown') abNoteMiss(question, '');
-  if(a.ctx && ['greet','kb','nav','draft','unknown','capabilities','thanks','notyet','periodask','teach','goal','sincelast','bookscheck','whatif','brief','taxdef','watch','clarify','pack','returncheck','payplan','snap','invoice','recon','cashrisk','close','report','myreports','fraud','timemachine','tutor','deep'].includes(S.intent)) a.ctx = ctx;
+  if(a.ctx && ['greet','kb','nav','draft','unknown','capabilities','thanks','notyet','periodask','teach','goal','sincelast','bookscheck','whatif','brief','taxdef','watch','clarify','pack','returncheck','payplan','snap','invoice','recon','cashrisk','close','report','myreports','fraud','timemachine','tutor','deep','notbooks','nodelete','sum','noname'].includes(S.intent)) a.ctx = ctx;
   try{ const lang = abAnsLang(question); if(lang !== 'en') abLocalize(a, S, lang); }catch(e){ console.warn('Ask Your Books', e); }
   return a;
 }
@@ -32262,9 +32623,10 @@ function abOpenBillDraft(x){
   vform.type = 'Purchase'; vform.date = x.date; vform.mode = 'double'; vform.narration = x.narration || '';
   vform.entries = [{ ledgerId: x.expId || '', dr: x.taxable, cr: 0, side: 'dr' }].concat((x.taxes || []).map(t => ({ ledgerId: t.id, dr: t.amt, cr: 0, side: 'dr' }))).concat([{ ledgerId: x.supplierId || '', dr: 0, cr: x.total, side: 'cr' }]);
   const dr = vform.entries.reduce((s, e) => s + (e.dr || 0), 0); if(Math.abs(dr - x.total) > 0.004) vform.entries[0].dr = abR7Round(x.taxable + (x.total - dr));
-  try{ if(vform.gst){ vform.gst.party = x.supplierId || ''; vform.gst.taxableLedger = x.expId || ''; vform.gst.supply = x.inter ? 'inter' : 'intra'; } }catch(e){}
+  try{ if(vform.gst){ vform.gst.party = x.supplierId || ''; vform.gst.taxableLedger = x.expId || ''; vform.gst.supply = x.inter ? 'inter' : 'intra'; if(x.rate != null) vform.gst.rate = Math.round(x.rate * 10000) / 100; } }catch(e){}
+  if(x.items && x.items.length){ vform.appliedItems = x.items.map(i => Object.assign({}, i)); try{ if(vform.gst) vform.gst.items = x.items.map(i => Object.assign({}, i)); }catch(e){} }
   render(); try{ pushHistory(); }catch(e){}
-  abToast(`Purchase drafted from the bill — check it and press Save${!x.supplierId || !x.expId ? ' (pick the empty ledger first)' : ''}`);
+  abToast(`Purchase drafted${x.items ? '' : ' from the bill'} — check it and press Save${!x.supplierId || !x.expId ? ' (pick the empty ledger first)' : ''}`);
 }
 
 /* ---------- 2. an invoice by voice or typing ---------- */
@@ -34724,6 +35086,7 @@ function rbvEntryXlate(raw){
   let s = String(raw || '').trim().replace(/[.!?।۔]+$/, ''); if(!/\d/.test(s.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))))) return null;
   s = s.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[०-९]/g, d => String('०१२३४५६७८९'.indexOf(d)));
   if(/^[\x00-\x7F]*$/.test(s) && !/\b(diya|diye|bhara|chukaya|kharch|kharcha|mila|mile|mili|aaya|aaye|aya|prapt|jama|se|ko|kiraya|bijli|nakad|hazaar|hazar|tankhwah)\b/i.test(s)) return null; // plain English stays as it is
+  { const g = s.match(/^(.+?)\s+(?:ne|ने)\s+(.+?)\s*(?:de |दे )?(diya|diye|di|bheja|bheje|chukaya|chukaye|दिया|दिए|दिये|दी|भेजा|भेजे|चुकाया|चुकाए)(?: h(?:ai|ain)| है| हैं)?$/i); if(g && !/^(main|mai|hum|ham|मैं|हम)$/i.test(g[1])) s = /[\u0900-\u097f]/.test(g[3]) ? `${g[1]} से ${g[2]} मिला` : `${g[1]} se ${g[2]} mila`; } // “Meera ne diye”: Meera gave it to me
   const low = ' ' + s.toLowerCase() + ' ';
   const has = list => list.some(w => low.includes(' ' + w + ' ') || (!/^[a-z ]+$/.test(w) && low.includes(w)));
   const pay = has(RBV_X_PAY), rec = has(RBV_X_REC); if(pay === rec) return null;
@@ -38709,7 +39072,8 @@ function cmdkResults(queryOverride){
   const rawQuery = queryOverride!==undefined ? queryOverride : cmdkQuery;
   const q = rawQuery.trim().toLowerCase();
   const results = [];
-  const txn = rawQuery.trim() ? parseTransactionPhrase(rawQuery) : null;
+  const said = rawQuery.trim() ? abEntryRead(rawQuery) : null, txn = rawQuery.trim() && !said && !abOnlyTime(rawQuery) ? parseTransactionPhrase(abSaidEntry(rawQuery) || rawQuery) : null;
+  if(said && said.kind !== 'none') results.push({ icon: '🪄', title: `Draft ${said.type}: ₹${fmt(said.total)} — ${said.who}`, sub: 'Action Preview — opens an editable voucher, nothing is saved yet', run: () => { modal = null; abEntryOpen(said); } });
   if(txn){
     const type = txn.isPayment ? 'Payment' : 'Receipt';
     const counterLabel = txn.counterLedger ? txn.counterLedger.name : (txn.subject ? `"${txn.subject}" — pick a ledger` : 'pick a ledger');
@@ -73854,7 +74218,7 @@ const AI_TABS = [
 const RB_AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
 
 /* ---------- small helpers ---------- */
-const aiToday = () => new Date().toISOString().slice(0,10);
+const aiToday = () => abFixedDay || new Date().toISOString().slice(0,10);
 const aiMoney = n => (r2(n) < 0 ? '−' : '') + '₹' + fmt(r2(n)); // fmt() leaves the minus sign out
 const aiShort = n => (r2(n) < 0 ? '−' : '') + '₹' + fmtShort(r2(n));
 function aiMonthKey(d){ return String(d||'').slice(0,7); }
@@ -74296,7 +74660,9 @@ function aiVoiceNormalize(text){
   return s.replace(/\s+/g,' ').trim();
 }
 function aiVoiceParse(text){
-  const norm = aiVoiceNormalize(text);
+  const norm = abSaidEntry(text) || aiVoiceNormalize(text), E = abEntryRead(text) || abEntryRead(norm);
+  if(!E && abOnlyTime(norm)) return { ok:false, norm };
+  if(E) return E.kind === 'none' ? { ok:false, norm, why:E.why } : { ok:true, norm, entry:E, type:E.type, amount:E.total, total:E.total, date:E.date, counterId:E.side ? E.side.id : E.to ? E.to.id : '', newLedger:null, moneyId:E.from ? E.from.id : '', narration:String(text).slice(0,160), reason:'' };
   const t = parseTransactionPhrase(norm);
   if(!t) return { ok:false, norm };
   // a customer / supplier named in the sentence wins; never use a cash / bank / deposit account as the other side
@@ -74334,6 +74700,7 @@ async function aiVoiceGemini(){
 }
 async function aiVoiceSave(open){
   const p = aiUi.voice.parsed; if(!p || !p.ok) return;
+  if(p.entry){ aiUi.voice.parsed = null; aiUi.voice.text = ''; abEntryOpen(p.entry); return; }
   const amt = r2(+document.getElementById('aiVAmt')?.value || p.amount), date = document.getElementById('aiVDate')?.value || p.date;
   let counter = document.getElementById('aiVLedger')?.value || p.counterId; const money = document.getElementById('aiVMoney')?.value || p.moneyId;
   const type = document.getElementById('aiVType')?.value || p.type, note = document.getElementById('aiVNote')?.value || p.narration;
@@ -74700,8 +75067,8 @@ function aiVoiceView(){
         <textarea id="aiVoiceText" rows="2" placeholder="${v.lang==='ta-IN' ? 'வாடகை 5000 ரொக்கமாக கொடுத்தேன்' : v.lang==='hi-IN' ? 'किराया 5000 नकद दिया' : 'paid 5000 rent by cash yesterday'}">${escapeHtml(v.text)}</textarea>
         <div class="ai-actions"><button type="button" class="btn small" id="aiVoiceGo">Understand</button>${aiGeminiOn() && v.text ? `<button type="button" class="btn small secondary" id="aiVoiceGem" ${aiUi.gemBusy?'disabled':''}>${aiUi.gemBusy==='voice' ? 'Asking…' : '✨ Ask Gemini'}</button>` : ''}</div></div>
     </div>
-    ${p && !p.ok ? `<p class="ai-warn">I couldn't find an amount and “paid / received” in “${escapeHtml(p.norm)}”. Try: “paid 1200 for electricity by bank”.</p>` : ''}
-    ${p && p.ok ? `<div class="ai-vcard">
+    ${p && p.why ? `<p class="ai-warn">${p.why==='minus' ? 'An entry can’t have a minus amount.' : 'Say the amount too, for example “paid 1200 for electricity by bank”.'}</p>` : p && !p.ok ? `<p class="ai-warn">I couldn't find an amount and “paid / received” in “${escapeHtml(p.norm)}”. Try: “paid 1200 for electricity by bank”.</p>` : ''}
+    ${p && p.ok && p.entry ? `<div class="ai-vcard"><p class="ai-span"><b>${escapeHtml(p.type)} ${aiMoney(p.amount)}</b> — ${escapeHtml(p.entry.who)}<br><span class="muted ai-small">${escapeHtml((p.entry.lines || []).map(l => `${l.qty} × ${l.name}`).join(', '))} ${aiDateLabel(p.date)}</span></p><div class="ai-actions ai-span"><button type="button" class="btn" id="aiVOpen">Open in Voucher Entry</button></div></div>` : p && p.ok ? `<div class="ai-vcard">
       <label>Type<select id="aiVType"><option ${p.type==='Payment'?'selected':''}>Payment</option><option ${p.type==='Receipt'?'selected':''}>Receipt</option></select></label>
       <label>Amount ₹<input type="number" step="0.01" id="aiVAmt" value="${p.amount}"></label>
       <label>Date<input type="date" id="aiVDate" value="${p.date}"></label>
@@ -75138,6 +75505,8 @@ function aiChatAnswer(raw){
     return { text:`Hello! I can read your books and act on them. Try: “who owes me the most”, “what should I pay this week”, “why did expenses change last month”, “anything suspicious”, “post accruals for November”, “forecast next year” — or just say an entry like “paid 2500 for electricity by bank” (English, தமிழ் or हिन्दी).`, chips: AI_CHAT_SUGGEST.slice(0,4) };
   // an entry to post (any language)
   const vp = aiVoiceParse(q);
+  if(vp.why) return { text: vp.why==='minus' ? 'An entry can’t have a minus amount, so I drafted nothing.' : 'How much was it? Say it once more with the amount.' };
+  if(vp.ok && vp.entry){ const cid = 'v' + Date.now().toString(36); aiUi.chat.pending = aiUi.chat.pending || {}; aiUi.chat.pending[cid] = vp; return { text:`I read a **${vp.type}** of **${aiMoney(vp.amount)}** on ${aiDateLabel(vp.date)}: ${vp.entry.who}. Check it in the form; nothing is saved yet.`, actions:[{ label:'Open in Voucher Entry', act:'openv:' + cid }] }; }
   if(vp.ok && /(paid|received|spent|bought|sold|collected|gave|got)\b/i.test(vp.norm) && !/\?$/.test(q)){
     const cid = 'v' + Date.now().toString(36); aiUi.chat.pending = aiUi.chat.pending || {}; aiUi.chat.pending[cid] = vp;
     const cl = ledgerOf(vp.counterId), mn = ledgerOf(vp.moneyId);
@@ -75215,6 +75584,7 @@ async function aiChatAct(act){
   const [k, v] = String(act).split(/:(.+)/), c = aiUi.chat;
   if(k==='post' || k==='openv'){
     const p = c.pending && c.pending[v]; if(!p) return;
+    if(k==='openv' && p.entry){ abEntryOpen(p.entry); return; }
     if(k==='openv'){ vform = { type:p.type, date:p.date, narration:p.narration, entries: (p.type==='Payment' ? [[p.counterId, p.amount, 0], [p.moneyId, 0, p.amount]] : [[p.moneyId, p.amount, 0], [p.counterId, 0, p.amount]]).map(([id, dr, cr]) => ({ ledgerId:id||'', dr, cr, side: dr ? 'dr' : 'cr' })), gst:{ party:'', taxableLedger:'', amount:'', rate:rbTaxStart(), supply:'intra', items:[] } }; view = 'voucher'; render(); return; }
     let counter = p.counterId; if(!counter && p.newLedger){ counter = aiEnsureLedger(p.newLedger).id; await saveLedgers(); }
     const lines = p.type==='Payment' ? [{ ledgerId:counter, dr:p.amount }, { ledgerId:p.moneyId, cr:p.amount }] : [{ ledgerId:p.moneyId, dr:p.amount }, { ledgerId:counter, cr:p.amount }];
