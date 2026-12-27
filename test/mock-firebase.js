@@ -78,11 +78,13 @@
   window.__fsOther = (path, fn) => { const i = path.lastIndexOf('/'), p = path.slice(0, i), id = path.slice(i + 1); const d = deep(coll(p)[id]); coll(p)[id] = fn(d) || d; fire(p); };
   // Opt-in refusals (window.__fsDeny = (op, path) => true): stands for the database rules saying no.
   const may = (op, path) => { if(window.__fsDeny && window.__fsDeny(op, path)) throw Object.assign(new Error('Missing or insufficient permissions.'), { code:'permission-denied' }); };
+  // Opt-in "no connection" (window.__fsHold = true): like the real SDK, set() and update() stay open until it is back.
+  const held = async () => { while(window.__fsHold) await new Promise(r => setTimeout(r, 40)); };
   class DocumentReference {
     constructor(p, id){ this.id = id; this._p = p; this.path = p + '/' + id; }
     async get(){ await lag(); may('get', this.path); return snapDoc(this._p, this.id); }
-    async set(v, o){ await lag(); may('write', this.path); doSet(this, v, o); }
-    async update(...args){ await lag(); may('write', this.path); doUpdate(this, args); }
+    async set(v, o){ await lag(); if(window.__fsHold) await held(); may('write', this.path); doSet(this, v, o); }
+    async update(...args){ await lag(); if(window.__fsHold) await held(); may('write', this.path); doUpdate(this, args); }
     async delete(){ may('write', this.path); delete coll(this._p)[this.id]; fire(this._p); }
     collection(sub){ return new CollectionReference(this.path + '/' + sub); }
     onSnapshot(a, b){ const cb = typeof a==='function' ? a : b, p = this._p, id = this.id; setTimeout(() => cb(snapDoc(p, id)), window.__fsLag || 0); return sub(p, () => cb(snapDoc(p, id))); }
