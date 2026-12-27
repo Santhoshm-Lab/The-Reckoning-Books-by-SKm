@@ -8759,6 +8759,13 @@ body:has(#diFab) .gw-msg{display:inline-flex}body:has(.rb-bg.fx-gw) #diFab{displ
 .main table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th)):has(>.is-dots){position:relative;padding-inline-end:44px}.main table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.is-act.is-dots{position:absolute;inset-block-start:0;inset-inline-end:0;margin:0!important}}
 @media (max-width:700px){.main[data-v="coa"] button[aria-expanded]{min-width:0;max-width:100%}.main[data-v="coa"] :has(>button[aria-expanded]){min-width:0}}
 @media (max-width:700px){.main .datebadge:not([hidden]):not(.rb-hid):not(.rb-gone){display:inline-flex;align-items:center}}
+/* h144: the year box */
+.rb-fy{display:flex;justify-content:space-between;align-items:center;text-align:start}.rb-fy[aria-current]{border-color:var(--brass);box-shadow:inset 3px 0 0 var(--brass)}[dir=rtl] .rb-fy[aria-current]{box-shadow:inset -3px 0 0 var(--brass)}
+.rb-fy-open{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border);color:var(--muted);font-size:13px}.rb-fy-open select{flex:1;min-width:150px}
+/* h144: the parts of the front page below the window are worked out when they come near. The heights keep the scroll bar and the menu links right until then. */
+@media screen{.landing-page.fx>:is(.landing-section,.lp-ai,.landing-footer-main){content-visibility:auto;contain-intrinsic-size:auto 100% auto 760px}
+.landing-page.fx>.lp-features{contain-intrinsic-height:auto 700px}.landing-page.fx>:is(.lp-ai,.lp-control,.lx-countries){contain-intrinsic-height:auto 1000px}
+@media (max-width:700px){.landing-page.fx>:is(.lp-who,.lx-countries){contain-intrinsic-height:auto 1480px}.landing-page.fx>:is(.lp-control,.landing-modules-section,.lp-features){contain-intrinsic-height:auto 1300px}.landing-page.fx>.lp-ai{contain-intrinsic-height:auto 2400px}}}
 </style>
 </head>
 <body>
@@ -8795,10 +8802,7 @@ body:has(#diFab) .gw-msg{display:inline-flex}body:has(.rb-bg.fx-gw) #diFab{displ
      announceViewChange(), called once per render() when the visible screen/view actually changed. -->
 <div id="srAnnouncer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-<!-- async: spreadsheets, scanning and presentations load in the background and never hold up opening the app -->
-<script async src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" onload="if(typeof rbInstallXlsxIntl==='function')rbInstallXlsxIntl()"></script>
-<script async src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F" crossorigin="anonymous"></script>
-<script async src="https://cdn.jsdelivr.net/npm/pptxgenjs@4.0.1/dist/pptxgen.bundle.js" onload="if(typeof rbPatchPptx==='function')rbPatchPptx()" integrity="sha384-qb0Xhi7LLYpvW1HCK6oMrmDLSY9sy7vwm6ZlV6KjtrlL9yg30+YN4neTwnmX+Kp8" crossorigin="anonymous"></script>
+<!-- Excel files, reading pictures and slides: these libraries are fetched by rbLibs() once the company list or a company is open -->
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
@@ -19439,7 +19443,7 @@ async function enterCompanyApp(company, opts={}){
   // re-applies it on every single paint, so no click handler anywhere can make a local edit stick
   // even for the instant before its blocked save() call returns. See isReadOnlyMode().
   readOnlySnapshot = isReadOnlyMode() ? JSON.parse(JSON.stringify(state)) : null;
-  activeFY = null;
+  activeFY = rbFyAtOpen(company.id);
   // Resume on whichever tab this browser last left this specific company on, instead of always
   // landing back on Dashboard -- a light behavioral-personalization touch (see goToTab, which is
   // what keeps this in sync). Falls back to Dashboard for a first visit or an unrecognized value.
@@ -19448,7 +19452,7 @@ async function enterCompanyApp(company, opts={}){
   view = (lastTab && Object.values(TAB_SHORTCUTS).includes(lastTab)) ? lastTab : 'dashboard';
   if(view==='dashboard') dashCountersAnimated = false;
   screen = 'app';
-  modal = distinctFYsInVouchers().length > 1 ? 'fyPicker' : null;
+  modal = null; // no question over the opening: the year is chosen above and changed with the year button
   // A new company opens on its first steps ("Get your books started"); both tours start only from the buttons there.
   render();
   pushHistory();
@@ -24808,6 +24812,21 @@ function printReportPack(){ return rbxPdfRun('all'); }
    charts (editable), every slide carries speaker notes. Uses the PptxGenJS library the app already loads
    for the Stakeholder Presentation; if that copy did not load, it is fetched again on demand. Read-only:
    nothing in the books is changed. */
+/* Libraries only some buttons need. Each comes by itself in a quiet moment after the company list or a company is open, one at a time;
+   rbLibs(true) fetches them now and tells when they are here. The seals are checked by the browser. */
+// the width of the window, kept: reading it from the browser in the middle of a change makes it lay the whole page out
+let rbVw = window.innerWidth; window.addEventListener('resize', () => { rbVw = window.innerWidth; }, true);
+const RB_LATE_LIBS = [
+  ['https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', '', () => rbInstallXlsxIntl()],
+  ['https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F', null],
+  ['https://cdn.jsdelivr.net/npm/pptxgenjs@4.0.1/dist/pptxgen.bundle.js', 'sha384-qb0Xhi7LLYpvW1HCK6oMrmDLSY9sy7vwm6ZlV6KjtrlL9yg30+YN4neTwnmX+Kp8', () => rbPatchPptx()] ];
+let rbLibsP = null, rbLibsNow = false;
+function rbLibs(now){
+  if(now) rbLibsNow = true; if(rbLibsP) return rbLibsP;
+  const quiet = () => new Promise(r => { if(rbLibsNow) return r(); typeof requestIdleCallback==='function' ? requestIdleCallback(() => r(), { timeout:4000 }) : setTimeout(r, 700); });
+  const get = ([src, seal, then]) => new Promise(r => { const s = document.createElement('script'); s.src = src; s.async = true; if(seal){ s.integrity = seal; s.crossOrigin = 'anonymous'; } s.onload = () => { try{ if(then) then(); }catch(e){} r(); }; s.onerror = () => r(); document.head.appendChild(s); });
+  return rbLibsP = RB_LATE_LIBS.reduce((p, l) => p.then(quiet).then(() => get(l)), Promise.resolve());
+}
 const RB_PPTX_SRC = ['https://cdn.jsdelivr.net/npm/pptxgenjs@4.0.1/dist/pptxgen.bundle.js', 'https://cdnjs.cloudflare.com/ajax/libs/pptxgenjs/3.12.0/pptxgen.bundle.js'];
 function rbxLoadPptx(){
   if(typeof window.PptxGenJS==='function') return Promise.resolve();
@@ -38035,6 +38054,7 @@ function positionSidebarIndicator(){
   const strip = document.querySelector('.tabstrip');
   const indicator = document.getElementById('navtabIndicator');
   if(!strip || !indicator) return;
+  if(rbVw<=760 && !document.body.classList.contains('mobile-nav-open')) return; // the menu is closed: nothing to place, and measuring costs time
   const active = strip.querySelector('.navtab.active');
   if(!active){ indicator.style.opacity = '0'; return; }
   const stripRect = strip.getBoundingClientRect();
@@ -39239,25 +39259,19 @@ function cashFlowBucketDetailModal(){
 function fyPickerModal(){
   if(!currentCompany) return '';
   const fys = distinctFYsInVouchers();
-  const todayFY = fyLabelForDate(new Date().toISOString().slice(0,10));
+  const todayFY = fyLabelForDate(aiToday()), mode = rbFyMode();
   return `
     <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
       <div class="modal-card" style="width:440px;">
         <div class="panel-head"><h2>Select Financial Year</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
         <div class="panel-body">
-          <p class="muted" style="font-size:13px;line-height:1.7;margin-top:0;">
-            <strong style="color:var(--ink);">${escapeHtml(currentCompany.name)}</strong> has vouchers across ${fys.length} financial years. Which one would you like to see the Day Book and Reports for? You can change this any time from the badge next to the date.
-          </p>
+          <p class="muted" style="font-size:13px;line-height:1.6;margin-top:0;">The Day Book and the reports show the year you choose here.</p>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
             ${fys.map(fy=>`
-              <button class="btn secondary" data-select-fy="${fy}" type="button" style="text-align:left;display:flex;justify-content:space-between;align-items:center;">
-                <span>FY ${fy}</span>
-                ${fy===todayFY?'<span class="pill pos">Current</span>':''}
-              </button>`).join('')}
-            <button class="btn secondary" data-select-fy="__all__" type="button" style="text-align:left;margin-top:2px;">
-              📚 All Years <span class="muted">— every voucher, no filter</span>
-            </button>
+              <button class="btn secondary rb-fy" data-select-fy="${fy}" type="button"${fy===activeFY ? ' aria-current="true"' : ''}><span>FY ${fy}</span>${fy===todayFY ? '<span class="pill pos">Current</span>' : ''}</button>`).join('')}
+            <button class="btn secondary rb-fy" data-select-fy="__all__" type="button"${activeFY ? '' : ' aria-current="true"'}><span>All Years</span></button>
           </div>
+          ${fys.length > 1 ? `<label class="rb-fy-open" for="fyOpenSel"><span>When a company opens, show</span><select id="fyOpenSel">${[['last', 'the year used last'], ['now', 'the current year'], ['all', 'all years']].map(([k, t]) => `<option value="${k}"${k===mode ? ' selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}
         </div>
       </div>
     </div>
@@ -47797,7 +47811,7 @@ function wireLandingNavScroll(navSelector){
   const onScroll = ()=>{ nav.classList.toggle('scrolled', window.scrollY > 12); };
   landingScrollHandler = onScroll;
   window.addEventListener('scroll', onScroll, {passive:true});
-  onScroll();
+  requestAnimationFrame(()=>{ if(landingScrollHandler===onScroll) onScroll(); }); // asking at once would make the browser work the whole new page out twice
 }
 // ---- Scroll-reveal: adds `.in-view` to every `.reveal`/`.reveal-stagger` element inside `root`
 // the first time it enters the viewport, via IntersectionObserver. Falls back to revealing
@@ -52964,6 +52978,14 @@ function priorFYLabel(label){
   return `${startYear}-${String((startYear+1)%100).padStart(2,'0')}`;
 }
 // Every financial year that has at least one voucher dated in it, most recent first.
+/* Which financial year a company opens on. The person's own setting (in the year box): 'last' = the year used last in that company (as
+   delivered), 'now' = always the current year, 'all' = all years. Without entries in the current year: the newest year that has some. */
+const rbFyMode = () => { try{ const m = localStorage.getItem('rb_fy_open'); return m==='all' || m==='now' ? m : 'last'; }catch(e){ return 'last'; } };
+function rbFyAtOpen(id){
+  const L = distinctFYsInVouchers(), mode = rbFyMode(); if(L.length < 2 || mode==='all') return null;
+  if(mode==='last'){ let k = null; try{ k = localStorage.getItem('rb_fy_' + id); }catch(e){} if(k==='all') return null; if(k && L.includes(k)) return k; }
+  const now = fyLabelForDate(aiToday()); return L.includes(now) ? now : L.find(y => y < now) || L[0];
+}
 function distinctFYsInVouchers(){
   const set = new Set(state.vouchers.map(v=>fyLabelForDate(v.date)));
   return Array.from(set).sort().reverse();
@@ -67162,7 +67184,7 @@ function wireMobileNav(){
     side.addEventListener('touchstart', e=>{ x0 = e.touches[0].clientX; }, {passive:true});
     side.addEventListener('touchend', e=>{ if(x0!==null && e.changedTouches[0].clientX - x0 < -70) mobileNavSet(false); x0=null; }, {passive:true});
   }
-  if(window.innerWidth>760) document.body.classList.remove('mobile-nav-open');
+  if(rbVw>760) document.body.classList.remove('mobile-nav-open');
 }
 if(!window.__mobileNavKeys){
   window.__mobileNavKeys = true;
@@ -67542,10 +67564,11 @@ function attachHandlers(){
     render();
   });
 
+  document.getElementById('fyOpenSel')?.addEventListener('change', e=>{ try{ e.target.value==='last' ? localStorage.removeItem('rb_fy_open') : localStorage.setItem('rb_fy_open', e.target.value); }catch(x){} });
   document.querySelectorAll('[data-select-fy]').forEach(el=>{
     el.addEventListener('click', ()=>{
       const fy = el.dataset.selectFy;
-      activeFY = fy==='__all__' ? null : fy;
+      activeFY = fy==='__all__' ? null : fy; try{ localStorage.setItem('rb_fy_' + currentCompany.id, activeFY || 'all'); }catch(e){}
       modal = null;
       toast(activeFY ? `Now viewing FY ${activeFY}` : 'Now viewing all years');
       render();
@@ -73606,13 +73629,12 @@ function rbInstallCalm(){
       const scr = typeof screen!=='undefined' ? screen : '', v = typeof view!=='undefined' ? view : '';
       const root = document.documentElement;
       root.classList.toggle('rb-calm', scr==='app' || scr==='gateway');
+      // a different module (or a different screen) starts at the top. Asked before the new content goes in: asking afterwards makes the browser lay the page out one more time
+      const top = scr==='app' && (RB_CALM.lastScreen!=='app' || RB_CALM.lastView!==v), m0 = top && this.querySelector('.main'), m1 = m0 && m0.scrollTop;
+      if(top && (window.scrollY || window.scrollX)) try{ window.scrollTo({ top:0, left:0, behavior:'instant' }); }catch(e){ try{ window.scrollTo(0,0); }catch(_){} }
+      if(m1) m0.scrollTop = 0;
       this.classList.add('rb-morphing');
       d.set.call(this, html);
-      // a different module (or a different screen) starts at the top
-      if(scr==='app' && (RB_CALM.lastScreen!=='app' || RB_CALM.lastView!==v)){
-        try{ window.scrollTo({ top:0, left:0, behavior:'instant' }); }catch(e){ try{ window.scrollTo(0,0); }catch(_){} }
-        const m = this.querySelector('.main'); if(m && m.scrollTop) m.scrollTop = 0;
-      }
       if(scr==='app' || (RB_CALM.opening && scr!=='gateway')) rbCalmOpeningDone();
       RB_CALM.lastScreen = scr; RB_CALM.lastView = v;
       const el = this; requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('rb-morphing')));
@@ -108611,9 +108633,9 @@ async function vsealKept(){
 async function vsealCheck(){
   if(!currentCompany) return; if(hpActive()){ VSEAL.done = true; return; } if(VSEAL.cid!==currentCompany.id) vsealBegin();
   const run = ++VSEAL.run, cid = VSEAL.cid, start = vsealStart(), reg = new Map((state.vSeals || []).map(x => [x.id, { h:x.h, t:x.t }])), log = vsealLog(), ids = [...VSEAL.base.keys()], fix = new Map(), alive = () => VSEAL.run===run && currentCompany && currentCompany.id===cid;
-  VSEAL.busy = true; VSEAL.done = false; VSEAL.of = ids.length; let n = 0; const bad = new Map();
+  VSEAL.busy = true; VSEAL.done = false; VSEAL.of = ids.length; let n = 0, t0 = performance.now(); const bad = new Map();
   for(let i = 0; i < ids.length; i++){
-    if(i && i % 250===0){ await new Promise(r => setTimeout(r, 0)); if(!alive()) return; }
+    if(i && (i % 250===0 || performance.now() - t0 > 8)){ await new Promise(r => setTimeout(r, 0)); if(!alive()) return; t0 = performance.now(); } // short pieces: a click never waits
     const id = ids[i], raw = VSEAL.base.get(id); if(raw===undefined) continue; const v = JSON.parse(raw), h = vsealOf(v), r = reg.get(id);
     if(r && r.h===h){ n++; continue; }
     if(!start){ fix.set(id, raw); continue; } // sealing has not begun for this company
@@ -109719,7 +109741,8 @@ function lnDraw(c, t, still){
   const pr = (p, k) => { const X = p[0] * ca + p[2] * sa, Z = p[2] * ca - p[0] * sa; return [cx + X * r * k, cy - (p[1] * cb - Z * sb) * r * k, p[1] * sb + Z * cb]; };
   x.globalAlpha = gr; let g = x.createRadialGradient(cx, cy, r * .95, cx, cy, r * 1.22); g.addColorStop(0, dark ? 'rgba(70,200,70,.26)' : 'rgba(90,205,80,.34)'); g.addColorStop(1, 'rgba(90,205,80,0)'); x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r * 1.22, 0, 7); x.fill();
   g = x.createRadialGradient(cx - r * .35, cy - r * .45, r * .1, cx, cy, r); (dark ? ['#1C3A26', '#12281A', '#0C1B11'] : ['#FFFFFF', '#E9F6E6', '#CBE8C4']).forEach((q, i) => g.addColorStop([0, .7, 1][i], q)); x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill();
-  x.fillStyle = dark ? '#7FD873' : '#1E8E15'; const z = W / 205; for(const p of lnPts()){ const q = pr(p, 1); if(q[2] < .02) continue; x.globalAlpha = gr * (.25 + .75 * q[2]); x.fillRect(q[0] - z / 2, q[1] - z / 2, z, z); }
+  x.fillStyle = dark ? '#7FD873' : '#1E8E15'; const z = W / 205; const lay = [[], [], [], [], [], []]; for(const p of lnPts()){ const q = pr(p, 1); if(q[2] >= .02) lay[Math.min(5, q[2] * 6 | 0)].push(q[0] - z / 2, q[1] - z / 2); } // six strengths, each drawn at once
+  lay.forEach((l, i) => { x.globalAlpha = gr * (.31 + .125 * i); x.beginPath(); for(let j = 0; j < l.length; j += 2) x.rect(l[j], l[j + 1], z, z); x.fill(); });
   const V = k => { const q = lnPlace(k); return lmVec(q[3], q[4]); }, gold = dark ? '#F2C744' : '#E9A500';
   if(!still && lnS.prev && lnS.prev !== lnS.k && since < 2){ const p = V(lnS.prev), q = V(lnS.k), w = Math.acos(Math.max(-1, Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]))) || .01, h0 = Math.max(0, (since - .9) / .9); let on = false;
     if(h0 < 1){ x.beginPath(); for(let j = 0; j <= 40; j++){ const e = h0 + (u - h0) * j / 40, f = Math.sin((1 - e) * w) / Math.sin(w), k = Math.sin(e * w) / Math.sin(w), v = pr([p[0] * f + q[0] * k, p[1] * f + q[1] * k, p[2] * f + q[2] * k], 1 + .14 * w * Math.sin(Math.PI * e)); if(v[2] < 0){ on = false; continue; } on ? x.lineTo(v[0], v[1]) : x.moveTo(v[0], v[1]); on = true; } x.globalAlpha = gr; x.strokeStyle = gold; x.lineWidth = 3; x.lineCap = 'round'; x.stroke(); } }
@@ -109732,15 +109755,18 @@ function lnDraw(c, t, still){
   x.globalAlpha = 1;
 }
 // Headings come in word by word. Only in English: the other languages are filled in per sentence, so there the heading comes in as one.
-function lnWords(h){
-  if(h.querySelector('.ln-w')) return; let n = 0; const mk = (el, i) => { el.classList.add('ln-w'); el.style.setProperty('--i', i); return el; };
+const lnLook = h => ({ ink:getComputedStyle(h).color, clip:new Set([...h.children].filter(c => getComputedStyle(c).webkitBackgroundClip === 'text')) }); // read for all headings first, then change them
+function lnWords(h, look){
+  if(h.querySelector('.ln-w')) return; if(!look) look = lnLook(h); let n = 0; const mk = (el, i) => { el.classList.add('ln-w'); el.style.setProperty('--i', i); return el; };
   if(rbLang !== 'en' || h.children.length > 2){ return; }
   const split = c => { const f = document.createDocumentFragment(); c.textContent.split(/(\s+)/).forEach(w => { if(!w) return; if(!w.trim()){ f.append(w); return; } const s = document.createElement('span'); s.textContent = w; f.append(mk(s, n++)); }); c.replaceWith(f); };
-  [...h.childNodes].forEach(c => { if(c.nodeType === 3) split(c); else if(c.nodeType === 1){ if(/\s/.test(c.textContent.trim()) && c.childNodes.length === 1 && c.firstChild.nodeType === 3 && getComputedStyle(c).webkitBackgroundClip !== 'text') split(c.firstChild); else mk(c, n++); } });
+  [...h.childNodes].forEach(c => { if(c.nodeType === 3) split(c); else if(c.nodeType === 1){ if(/\s/.test(c.textContent.trim()) && c.childNodes.length === 1 && c.firstChild.nodeType === 3 && !look.clip.has(c)) split(c.firstChild); else mk(c, n++); } });
   // the full stop stays with the word before it
   const dot = h.lastElementChild, W = [...h.querySelectorAll('.ln-w')], w = W[W.length - 2]; if(!dot || !w || !/^[.,]$/.test(dot.textContent) || dot.previousSibling !== dot.previousElementSibling) return;
-  if(w.parentElement === h){ const s = document.createElement('span'); s.className = 'ln-nb'; w.before(s); s.append(w, dot); } else { dot.className = ''; dot.style.color = getComputedStyle(h).color; w.append(dot); }
+  if(w.parentElement === h){ const s = document.createElement('span'); s.className = 'ln-nb'; w.before(s); s.append(w, dot); } else { dot.className = ''; dot.style.color = look.ink; w.append(dot); }
 }
+// after the next picture is on the screen
+function rbSoon(f){ let d = 0; const g = () => { if(!d){ d = 1; f(); } }; requestAnimationFrame(() => setTimeout(g, 0)); setTimeout(g, 120); }
 function lnStart(){
   if(lnS.stop) lnS.stop();
   const root = document.querySelector('.landing-page.fx'), box = root && root.querySelector('#lnGlobe'), c = box && box.querySelector('.ln-cv'), T = root && root.querySelector('#lnTour'); if(!c || !T || screen !== 'landing') return;
@@ -109753,7 +109779,7 @@ function lnStart(){
   fit(); play(); if(typeof ResizeObserver !== 'undefined'){ const ro = new ResizeObserver(fit); T.querySelectorAll('.ln-more ul').forEach(u => ro.observe(u)); obs.push(ro); }
   const next = e => { if(e.animationName === 'lnBar' && T.classList.contains('ln-play')) lnShow(([...T.querySelectorAll('.ln-part')].findIndex(p => p.classList.contains('is-on')) + 1) % LP_FEATURES.length); }, pick = e => { const b = e.target.closest('[data-ln-part]'); if(b){ lnS.auto = false; play(); lnShow(+b.dataset.lnPart); } }, lost = e => { if(e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; };
   T.addEventListener('animationend', next); T.addEventListener('click', pick); T.addEventListener('error', lost, true);
-  const paint = () => { const a = performance.now(); lnDraw(c, off ? 9 : el, off); slow = slow * .9 + (performance.now() - a) * .1; };
+  const small = innerWidth < 700, paint = () => { const a = performance.now(); lnDraw(c, off ? 9 : el, off); slow = slow * .9 + (performance.now() - a) * .1; };
   function loop(q){
     lnS.raf = 0; if(dead) return; if(!c.isConnected || screen !== 'landing'){ lnS.stop(); return; }
     if(performance.now() - lnS.used > 180000){ play(); return; } if(!vg) return; // nobody is here, or the globe is off the screen: rest
@@ -109769,16 +109795,17 @@ function lnStart(){
       const H = [...root.querySelectorAll('.landing-section h2')].filter(h => !h.closest('.reveal,.reveal-stagger') && !h.matches('.reveal')), U = [];
       root.querySelectorAll('.lp-grid2,.lp-grid3').forEach(g => [...g.children].forEach((e, i) => { e.style.setProperty('--i', i % 3); U.push(e); })); root.querySelectorAll('.lp-bars').forEach(b => [...b.children].forEach((e, i) => e.style.setProperty('--i', i)));
       U.push(...[...root.querySelectorAll('.lx-eyebrow,.landing-section-sub,.lp-team,.lp-vid,.ln-tour,#lxPanelWrap')].filter(e => !e.closest('.reveal,.reveal-stagger') && !e.matches('.reveal')));
-      H.forEach(h => { lnWords(h); if(!h.querySelector('.ln-w')) h.classList.add('ln-up'); }); U.forEach(e => e.classList.add('ln-up')); root.classList.add('ln-on'); if(!window.__rbFirst){ lnWords(root.querySelector('h1')); root.classList.add('ln-in'); } // words that were already there stay still
+      const looks = H.map(lnLook); H.forEach((h, i) => { h.classList.add('ln-up'); setTimeout(() => { if(dead || !h.isConnected) return; lnWords(h, looks[i]); if(h.querySelector('.ln-w')) h.classList.remove('ln-up'); }, 60 + i * 45); }); U.forEach(e => e.classList.add('ln-up')); root.classList.add('ln-on'); if(!window.__rbFirst){ lnWords(root.querySelector('h1')); root.classList.add('ln-in'); } // words that were already there stay still
       const left = new Set(H.concat(U)), ro = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting || e.boundingClientRect.top < 0)) left.forEach(e => { if(e.getBoundingClientRect().top < innerHeight * .93){ e.classList.add('ln-seen'); ro.unobserve(e); left.delete(e); } }); }, { rootMargin:'0px 0px -7% 0px' }); left.forEach(e => ro.observe(e)); // also the parts a quick jump went past obs.push(ro);
     }
   } else { vt = true; play(); }
   const ev = ['pointermove', 'pointerdown', 'keydown', 'scroll', 'touchstart'];
   lnS.stop = () => { dead = true; if(lnS.raf) cancelAnimationFrame(lnS.raf); lnS.raf = 0; obs.forEach(o => o.disconnect()); ev.forEach(e => window.removeEventListener(e, wake, true)); window.removeEventListener('resize', size); T.removeEventListener('animationend', next); T.removeEventListener('click', pick); T.removeEventListener('error', lost, true); T.classList.remove('ln-play'); btn.remove(); root.classList.remove('ln-in', 'ln-on'); lnS.stop = lnS.pick = null; };
   ev.forEach(e => window.addEventListener(e, wake, { capture:true, passive:true })); window.addEventListener('resize', size);
-  paint(); if(!off) lnS.raf = requestAnimationFrame(loop);
+  paint(); if(!off) setTimeout(go, small ? 450 : 0);
 }
-renderLanding = (o => function(){ const r = o.apply(this, arguments); try{ lnStart(); }catch(e){ console.warn('landing motion', e); } return r; })(renderLanding);
+renderLanding = (o => function(){ const r = o.apply(this, arguments), n = ++lnS.turn; rbSoon(() => { if(n===lnS.turn && screen==='landing') try{ lnStart(); }catch(e){ console.warn('landing motion', e); } }); return r; })(renderLanding);
+lnS.turn = 0;
 lxSetCountry = (o => function(k){ const r = o.apply(this, arguments); try{ if(lnS.pick && screen === 'landing') lnS.pick(lxCountry().k); }catch(e){} return r; })(lxSetCountry);
 Object.assign(RB_TR, {
   'Complete double-entry accounting for businesses in 11 countries. Vouchers save only when debits equal credits, your country’s tax, e-invoicing and payroll rules are built in, and your accountant gets reports to sign off. No installs.':['11 நாடுகளில் உள்ள வணிகங்களுக்கான முழுமையான இரட்டைப் பதிவுக் கணக்கியல். பற்றும் வரவும் சமமாக இருந்தால் மட்டுமே வவுச்சர் சேமிக்கப்படும்; உங்கள் நாட்டின் வரி, மின்-விலைப்பட்டியல், சம்பள விதிகள் உள்ளேயே உள்ளன; உங்கள் கணக்காளர் ஒப்புதல் தரத் தேவையான அறிக்கைகளும் கிடைக்கும். எதையும் நிறுவ வேண்டாம்.','11 देशों के व्यवसायों के लिए पूरी डबल-एंट्री अकाउंटिंग। वाउचर तभी सेव होता है जब डेबिट और क्रेडिट बराबर हों; आपके देश के टैक्स, ई-इनवॉइस और पेरोल के नियम पहले से मौजूद हैं; और आपके अकाउंटेंट को मंज़ूरी के लिए तैयार रिपोर्ट मिलती हैं। कुछ इंस्टॉल नहीं करना है।'],
@@ -110620,7 +110647,7 @@ function rbTabRows(root){
   root.querySelectorAll('.uae-tabs,.ai-tabs2,.vtype-tabs').forEach(n => {
     if(n.dataset.rbTabs || n.closest('.modal-overlay') || n.querySelector('[data-vtype],[data-mode],[data-pos-group-filter]') || n.matches('.u76-row2,.no-tabs')) return; n.dataset.rbTabs = '1';
     const row = document.createElement('div'); row.className = 'rb-tabrow'; n.before(row); row.append(n); n.classList.add('rb-tabs'); if(!n.getAttribute('role') || n.tagName==='NAV') n.setAttribute('role', 'tablist');
-    const ai = n.matches('.ai-tabs2'), kids = [...n.children].filter(x => x.matches('button')), keep = ai ? kids.filter(b => RB_AI_KEEP.includes(b.dataset.aiTab)) : kids.slice(0, RB_TABS_MAX), rest = kids.filter(b => !keep.includes(b)); if(!ai && window.innerWidth > 700 && keep.length > 3){ const w = n.parentElement.clientWidth - 110, W = keep.map(b => b.offsetWidth + 4); let s = W.reduce((a, b) => a + b, 0); if(s > (rest.length ? w : w + 110)) while(s > w && keep.length > 3){ s -= W.pop(); rest.unshift(keep.pop()); } } const groups = rest.length ? [['', rest]] : [];
+    const ai = n.matches('.ai-tabs2'), kids = [...n.children].filter(x => x.matches('button')), keep = ai ? kids.filter(b => RB_AI_KEEP.includes(b.dataset.aiTab)) : kids.slice(0, RB_TABS_MAX), rest = kids.filter(b => !keep.includes(b)); if(!ai && rbVw > 700 && keep.length > 3){ const w = n.parentElement.clientWidth - 110, W = keep.map(b => b.offsetWidth + 4); let s = W.reduce((a, b) => a + b, 0); if(s > (rest.length ? w : w + 110)) while(s > w && keep.length > 3){ s -= W.pop(); rest.unshift(keep.pop()); } } const groups = rest.length ? [['', rest]] : [];
     kids.forEach(b => { b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', b.classList.contains('active') ? 'true' : 'false'); });
     let r2n = row.nextElementSibling; while(r2n && r2n.matches('.u76-row2')){ const nx = r2n.nextElementSibling, l = r2n.querySelector('.u76-rowl'); groups.push([l ? l.textContent.trim() : '', [...r2n.querySelectorAll('button')]]); r2n.classList.add('rb-gone'); r2n = nx; }
     if(!groups.length) return; const act = groups.flatMap(g => g[1]).find(b => b.classList.contains('active')), m = document.createElement('div'), b = document.createElement('button');
@@ -110654,10 +110681,10 @@ document.addEventListener('click', ev => { const t = ev.target.closest ? ev.targ
 document.addEventListener('click', ev => { const tr = ev.target.closest && ev.target.closest('tr[data-rb-open]'); if(!tr || ev.target.closest('button,a,input,select,label,textarea,summary,.rb-menu')) return; if(String(window.getSelection() || '').length > 1) return; const b = tr.querySelector('[data-mx-peek],[data-view-voucher]'); if(b) b.click(); });
 /* ---------- long lists: the first rows, then more; a search looks through all of them ---------- */
 function rbFold(root){
-  const phone = window.innerWidth <= 700, step = phone ? 20 : 50; let k = 0;
+  const phone = rbVw <= 700, step = phone ? 20 : 50; let k = 0;
   root.querySelectorAll('table').forEach(t => {
     if(t.closest('.modal-overlay,.rb-menu,.no-fold,[contenteditable]') || t.dataset.rbFold) return; const tm = [...(t.closest('.panel-body') || t.parentElement).querySelectorAll('.table-more')]; if(tm.length && !phone) return; const body = t.tBodies[0]; if(!body) return; const R = [...t.rows].filter(r => !r.querySelector('th') || r.querySelector('td')), foot = R.filter(r => r.matches('.total,.total-row,.grand,.is-total,tfoot tr') || r.closest('tfoot')), L = R.filter(r => !foot.includes(r)); if(L.length <= step * 1.2) return;
-    const key = `${(currentCompany || {}).id}|${view}|${k++}|${(t.rows[0] || {}).innerText || ''}`.slice(0, 160), n = rbUi.shown[key] || step; t.dataset.rbFold = key; if(n >= L.length) return; L.slice(n).forEach(r => r.classList.add('rb-cut')); tm.forEach(x => x.classList.add('rb-gone'));
+    const key = `${(currentCompany || {}).id}|${view}|${k++}|${(t.rows[0] || {}).textContent || ''}`.slice(0, 160), n = rbUi.shown[key] || step; t.dataset.rbFold = key; if(n >= L.length) return; L.slice(n).forEach(r => r.classList.add('rb-cut')); tm.forEach(x => x.classList.add('rb-gone'));
     const p = document.createElement('div'); p.className = 'rb-foldbar'; p.innerHTML = `<span>${tm.length ? `${n} shown` : `${n} of ${L.length} shown`}</span><button type="button" class="btn small secondary" data-rb-more="${escapeAttr(key)}" data-n="${n + step}">${`Show ${Math.min(step, L.length - n)} more`}</button>${L.length - n > step && !tm.length ? `<button type="button" class="btn small secondary" data-rb-more="${escapeAttr(key)}" data-n="999999">Show all</button>` : ''}`;
     const w = t.closest('.table-wrap,.table-scroll') || t; w.after(p);
     if(phone && foot.length){ const c = foot[foot.length - 1], cells = [...c.cells].map(x => x.innerText.trim()).filter(Boolean); if(cells.length > 1){ const s = document.createElement('p'); s.className = 'rb-sum'; s.innerHTML = `<span>${escapeHtml(cells[0])}</span><b>${cells.slice(1).filter(x => /\d/.test(x)).slice(-3).map(escapeHtml).join('</b><b>')}</b>`; w.before(s); } }
@@ -110674,7 +110701,7 @@ document.addEventListener('input', ev => { const e = ev.target; if(!e || !e.clos
 function rbExample(html){ return `<figure class="rb-eg" aria-label="Example"><figcaption>Example</figcaption>${html}</figure>`; }
 // on a phone every list becomes cards; tables that compare several columns of figures stay tables
 function rbCards(root){
-  if(window.innerWidth > 700) return; root.querySelectorAll('table').forEach(t => {
+  if(rbVw > 700) return; root.querySelectorAll('table').forEach(t => {
     if(t.matches('.rb-card-table,.inx-cards') || t.dataset.rbCards || t.closest('.modal-overlay,.rb-eg,.rb-menu,[contenteditable]') || t.parentElement.closest('table')) return; t.dataset.rbCards = '1'; const h = t.rows[0], H = h ? [...h.cells] : []; if(H.length < 3 || !H.every(c => c.tagName==='TH') || H.some(c => c.colSpan > 1)) return;
     const R = [...t.rows].slice(1), act = R.some(r => r.querySelector('button,a,input,select')); if(!act && (H.length < 4 || H.filter(c => c.matches('.num')).length > 2)) return; R.forEach(r => [...r.cells].forEach((c, i) => { if(r.cells.length===H.length && H[i]) c.dataset.label = H[i].textContent.trim(); })); if(!t.tHead) t.classList.add('is-headrow'); t.classList.add('rb-autocard');
   });
@@ -110686,7 +110713,7 @@ function rbTidy(){
   for(const f of [rbScreenTidy, rbTabRows, rbCards, rbFold, rbRowActs, rbIcons, rbOneMain]) try{ f(M); }catch(e){ console.warn('tidy', f.name, e); }
 }
 /* ---------- charts: one scale each, the text stays readable at any width ---------- */
-const rbSmall = () => window.innerWidth <= 700;
+const rbSmall = () => rbVw <= 700;
 function rbBars(vals, labels, o){
   o = o || {}; const max = Math.max(1, ...vals.map(v => Math.max(0, v))), min = Math.min(0, ...vals), span = max - min, f = o.fmt || (n => rbShort(n)), c = o.color || VIZ_COLORS[0], every = Math.ceil(vals.length / (rbSmall() ? 4 : 12));
   return `<div class="rb-bars" role="img" aria-label="${escapeAttr((o.title ? o.title + ': ' : '') + labels.map((l, i) => `${l} ${f(vals[i])}`).join(', '))}" style="--c:${c}">${vals.map((v, i) => `<div class="${v < 0 ? 'is-neg' : ''} ${i===vals.length - 1 ? 'is-last' : ''}" data-rb-tip="${escapeAttr(labels[i])}|${escapeAttr(o.full ? o.full(v) : f(v))}"><span style="height:${(max / span * 100).toFixed(2)}%">${v > 0 ? `<i style="height:${Math.max(1, v / max * 100).toFixed(2)}%"></i>` : ''}</span>${min < 0 ? `<span class="dn" style="height:${(-min / span * 100).toFixed(2)}%">${v < 0 ? `<i style="height:${(v / min * 100).toFixed(2)}%"></i>` : ''}</span>` : ''}<small>${i % every===0 ? escapeHtml(labels[i].replace(/ \d{4}$/, '')) : ''}</small></div>`).join('')}</div>`;
@@ -110814,7 +110841,7 @@ const RB_VIEW = {
       const pn = h.nextElementSibling, t = pn && pn.querySelector('input[data-bulk-select-all]') && pn.querySelector('table'); if(!t || h.dataset.rbTree) return; const rows = [...t.rows].slice(1).filter(r => r.querySelector('[data-bulk-ledger]')); if(!rows.length) return; h.dataset.rbTree = '1'; t.dataset.rbFold = 'tree'; const cat = h.textContent.trim(), on = open[cat]!==false, G = new Map(); let sum = 0;
       rows.forEach(r => { const l = ledgerOf(r.querySelector('[data-bulk-ledger]').dataset.bulkLedger), b = ledgerBalance(l.id), g = groupOf(l.group).name, n = r.querySelector('.ccard-amount'); sum += b; if(!G.has(g)) G.set(g, { L:[], b:0 }); const x = G.get(g); x.L.push(r); x.b += b; n.classList.toggle('rb-odd', rbOdd(l, b)); });
       const cr = RB_CR[cat], amt = v => rbM(Math.abs(r2(v))) + (Math.abs(v) < 0.005 ? '' : v < 0 ? ' Cr' : ' Dr'); const bd = t.tBodies[0];
-      G.forEach((x, g) => { const key = cat + '|' + g, gOn = open[key]===true || (rows.length <= 6 && window.innerWidth > 700 && open[key]!==false), tr = rbEl(`<table><tbody><tr class="coa-g"><td colspan="6"><button type="button" aria-expanded="${gOn}">${rbIc('down')}<b>${escapeHtml(g)}</b><small>${x.L.length}</small></button></td><td class="num">${amt(x.b)}</td></tr></tbody></table>`).querySelector('tr'); bd.append(tr); x.L.forEach(r => { r.classList.toggle('rb-shut', !gOn); bd.append(r); });
+      G.forEach((x, g) => { const key = cat + '|' + g, gOn = open[key]===true || (rows.length <= 6 && rbVw > 700 && open[key]!==false), tr = rbEl(`<table><tbody><tr class="coa-g"><td colspan="6"><button type="button" aria-expanded="${gOn}">${rbIc('down')}<b>${escapeHtml(g)}</b><small>${x.L.length}</small></button></td><td class="num">${amt(x.b)}</td></tr></tbody></table>`).querySelector('tr'); bd.append(tr); x.L.forEach(r => { r.classList.toggle('rb-shut', !gOn); bd.append(r); });
         tr.addEventListener('click', ev => { if(!ev.target.closest('button') && ev.target.closest('input')) return; const n = open[key] = !(tr.querySelector('button').getAttribute('aria-expanded')==='true'); tr.querySelector('button').setAttribute('aria-expanded', n); x.L.forEach(r => r.classList.toggle('rb-shut', !n)); }); });
       h.classList.add('coa-h'); h.innerHTML = `<button type="button" aria-expanded="${on}">${rbIc('down')}<span>${escapeHtml(cat)}</span><small>${`${rows.length} ledgers`}</small></button><b>${amt(sum)}</b>`; pn.classList.toggle('rb-shut', !on);
       h.querySelector('button').addEventListener('click', e => { const n = open[cat] = pn.classList.contains('rb-shut'); e.currentTarget.setAttribute('aria-expanded', n); pn.classList.toggle('rb-shut', !n); });
@@ -111368,7 +111395,7 @@ function rbNames(M){
 }
 /* ---------- phones: short lists. A row is two or three lines, the amount on the right; long lists show 20 and then more. ---------- */
 function rbPhoneRows(M){
-  if(window.innerWidth > 700) return;
+  if(rbVw > 700) return;
   M.querySelectorAll('table.rb-card-table:not(.ap-cards),table.inx-cards,table.rb-autocard').forEach(t => {
     if(t.closest('.rb-eg,.modal-overlay') || t.classList.contains('rb-flow') || t.querySelector('td :is(input:not([type=checkbox]):not([type=radio]),select,textarea,table)')) return; t.classList.add('rb-flow');
     [...t.rows].forEach(r => { if(r.querySelector('th') || r.cells.length < 3) return; const c = [...r.cells], a = c.find(x => x.matches('.ccard-actions')) || (c[c.length - 1].querySelector('button') ? c[c.length - 1] : null); if(!r.querySelector('.ccard-title')) (c.find(x => x.dataset.label!=='Select') || c[0]).classList.add('is-name'); if(a){ const b = [...a.querySelectorAll('button,a,input,select')].filter(x => !x.classList.contains('rb-hid')); a.classList.toggle('is-dots', b.length===1 && b[0].matches('.rb-dots')); a.classList.add('is-act'); } });
@@ -112079,6 +112106,7 @@ Wed|புதன்|बुध
 Thu|வியாழன்|गुरु
 Fri|வெள்ளி|शुक्र
 Sat|சனி|शनि`.split('\n').map(l => l.split('|')));
+render = (o => function(){ const r = o.apply(this, arguments); if(!rbLibsP && (screen==='app' || screen==='gateway')) rbLibs(); return r; })(render);
 /* h140-end */
 /* h141-start */
 const RB_TR141 = `These are the papers that come|இவை இன்வாய்ஸுக்கு|ये काग़ज़ इनवॉइस से

@@ -29,6 +29,8 @@ async function open(file, opts = {}) {
   });
   await page.addInitScript(() => { try { navigator.serviceWorker && (navigator.serviceWorker.register = () => Promise.resolve({})); } catch (e) {} });
   if (!opts.coLang) await page.addInitScript(() => { try { if (localStorage.getItem('rb_co_lang') === null) localStorage.setItem('rb_co_lang', 'off'); } catch (e) {} });
+  // Entries of these tests lie in several years: they look at all of them, a setting people have too (the year box). verify_h144_opening.js (opts.fyOpen) checks the rest.
+  if (!opts.fyOpen) await page.addInitScript(() => { try { if (localStorage.getItem('rb_fy_open') === null) localStorage.setItem('rb_fy_open', 'all'); } catch (e) {} });
   // The app asks its questions in a box of its own (rbAsk). The answer comes from the same place as for the browser's boxes, page.on('dialog') or a
   // replaced window.confirm, so tests need not know which kind it is. With opts.asks the box stays open for the test.
   if (!opts.asks) await page.addInitScript(() => { if (window.top !== window) return; new MutationObserver(() => { const b = document.querySelector('.rb-ask'); if (!b || b.__seen || window.__asksReal) return; b.__seen = 1; const i = b.querySelector('.rb-ask-i'), v = i ? window.prompt(b.dataset.q, i.value) : window.confirm(b.dataset.q); if (i && v !== null) i.value = v; const k = b.querySelector((i ? v !== null : v) ? '[data-ask="ok"]' : '[data-ask="no"]'); if (k) k.click(); }).observe(document, { childList: true, subtree: true }); });
@@ -36,7 +38,7 @@ async function open(file, opts = {}) {
   await page.goto((opts.secure ? 'https' : 'http') + '://rb.test/index.html'+(opts.query||''), { waitUntil: 'domcontentloaded' });
   // Storage compression (RBZ) is tested on its own (opts.rbz); everywhere else lists are kept plain so tests can read the store directly.
   if (!opts.rbz) await page.evaluate(() => { try { if (typeof RBZ !== 'undefined') RBZ.enabled = false; } catch (e) {} }).catch(() => {});
-  if (opts.realJs) await page.waitForLoadState('load'); // these libraries load in the background
+  if (opts.realJs) { await page.waitForLoadState('load'); await page.evaluate(() => typeof rbLibs === 'function' ? rbLibs(true) : 0); } // these libraries load in the background
   // the released form comes in parts (tools/split.js): tests start with the shared ones here; verify_h121_parts.js (opts.parts) checks how they arrive
   if (!opts.parts) await page.evaluate(() => typeof __rbWant === 'function' ? Promise.all([__rbWant('rest'), __rbWant('words'), __rbWant('tahi')]).then(() => {}) : undefined).catch(() => {});
   if (opts.waitFor) { await page.waitForFunction(opts.waitFor, null, { timeout: 30000 }); return { browser, ctx, page, errors }; }
