@@ -46,7 +46,7 @@ const FAKE = () => {
   ok(await page.evaluate(() => rbvName() === 'Reko' && /Voice assistant Reko/.test(document.getElementById('rbvFab').getAttribute('aria-label'))), 'Called Reko unless changed; the button says so');
   await require('./harness').talk(page); await wait(() => window.__spoken.length > 0);
   ok(/^Hi Priya! I’m Reko\. What can I do for you\?$/.test(await lastSaid()), 'The first greeting introduces itself: ' + await lastSaid());
-  ok(/🎙️ Reko/.test(await head()), 'The bar shows the name: ' + await head());
+  ok(/^\s*Reko/.test(await head()), 'The bar shows the name: ' + await head());
   await page.evaluate(() => { rbvEnd(); rbv.greeted = false; }); await page.waitForTimeout(400); await require('./harness').talk(page); await wait(() => window.__spoken.length > 1);
   ok(/^Hi Priya! What can I do for you\?$/.test(await lastSaid()), 'Only once — the next greeting is the usual one');
   let s = await talk('What’s your name?'); ok(/^I’m Reko, your assistant in The Reckoning Books/.test(s) && /“Reko, show today’s sales”/.test(s), '“What’s your name?” → I’m Reko');
@@ -56,7 +56,7 @@ const FAKE = () => {
   s = await talk('Call yourself Alexa'); ok(/I can’t use “Alexa”/.test(s) && /other voice assistants/.test(s) && await page.evaluate(() => rbvName() === 'Reko'), 'Names of other voice assistants are refused');
   s = await talk('Call yourself save'); ok(/is a command|That word is a command/.test(s), 'A command word is refused as a name');
   s = await talk('Call yourself maya'); ok(/^Okay — from now on I’m Maya\./.test(s) && await page.evaluate(() => rbvName() === 'Maya'), 'Renamed by voice: Maya');
-  ok(/🎙️ Maya/.test(await head()), 'The bar shows the new name');
+  ok(/^\s*Maya/.test(await head()), 'The bar shows the new name');
   s = await talk('Maya, what’s 5% VAT on 200?'); ok(/210/.test(s), 'The new name works at the start of a command');
   ok(await page.evaluate(() => !rbvNameStrip('Reko show sales').named), 'The old name no longer counts');
 

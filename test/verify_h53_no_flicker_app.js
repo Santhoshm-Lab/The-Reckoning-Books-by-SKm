@@ -38,7 +38,7 @@ const ACTIONS = [
   const res = {};
   for (const [tag, file] of [['before', BEFORE], ['after', AFTER]]) {
     const { browser, page, errors } = await books(file);
-    const g = await measure(page, () => page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(__fsStore.companies.c1))); const b=[...document.querySelectorAll('button')].find(x=>/FY 2026-27/.test(x.textContent)); if(b) b.click(); tourStep=-1; modal=null; render(); }));
+    const g = await measure(page, () => page.evaluate(async () => { await enterCompanyApp(JSON.parse(JSON.stringify(__fsStore.companies.c1))); const b=[...document.querySelectorAll('button')].find(x=>/FY 2026-27/.test(x.textContent)); if(b) b.click(); tourStep=-1; modal=null; try{ daybookPeriodCo=currentCompany.id; daybookDateFilter=''; }catch(e){} /* the whole list, not one month: rows that leave are not a redraw */ render(); }));
     await page.waitForTimeout(800);
     res[tag] = [];
     for (const [name, act] of ACTIONS) { const r = await measure(page, () => act(page)); res[tag].push([name, r]); }
@@ -70,7 +70,7 @@ const ACTIONS = [
         ok(await page.evaluate(() => { const a = document.activeElement; return a && /arration/.test(a.id) && /Paid office rent/.test(a.value); }), 'what you are typing (and the cursor) stays put when the screen redraws');
       } else ok(true, 'narration field not present (skipped)');
       // scroll position is kept
-      await page.evaluate(() => document.querySelector('[data-tab="daybook"]').click()); await page.waitForTimeout(400);
+      await page.evaluate(() => { document.querySelector('[data-tab="daybook"]').click(); try{ daybookGo(''); }catch(e){} }); await page.waitForTimeout(400);
       await page.evaluate(() => window.scrollTo(0, 600)); await page.waitForTimeout(100);
       const at = await page.evaluate(() => { const y = window.scrollY; render(); return y; }); await page.waitForTimeout(200);
       ok(at > 100 && await page.evaluate(() => window.scrollY) === at, 'the page does not jump to the top when it redraws');

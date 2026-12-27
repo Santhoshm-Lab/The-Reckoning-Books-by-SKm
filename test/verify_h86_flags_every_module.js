@@ -19,7 +19,7 @@ const STRIPE = { in:/255, 153, 51/, ae:/0, 115, 47/, gb:/200, 16, 46/, ie:/255, 
         if(!currentCompany || currentCompany.id!==id){ await enterCompanyApp(JSON.parse(JSON.stringify(c))); tourStep = -1; modal = null; }
         view = v; if(v==='payroll') payrollSubTab = 'statutory'; if(typeof giUi!=='undefined') giUi.vt = 'home'; if(typeof gicUi!=='undefined') gicUi.vt = 'home'; render(); window.scrollTo(0, 0);
         const app = document.getElementById('app'), txt = app ? app.textContent : '', found = Object.entries(FLAG).filter(([, f]) => txt.includes(f)).map(([k]) => k);
-        const heroes = [...document.querySelectorAll('#app .uae-hero')].map(h => getComputedStyle(h, '::before').backgroundImage);
+        const heroes = [...document.querySelectorAll('#app .uae-hero')].map(h => getComputedStyle(h, "::before")).filter(s => s.display !== "none" && s.content !== "none").map(s => s.backgroundImage);
         return { cc:document.body.dataset.rbCc, found, heroes, view };
       }, [id, v, FLAG]);
       if(r.none){ ok(false, `${id} missing`); continue; }
