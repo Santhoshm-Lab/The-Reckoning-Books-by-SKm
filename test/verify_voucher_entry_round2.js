@@ -74,7 +74,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(lk.pay==='', 'A payment in the same month is not locked');
   ok(/IRN/.test(lk.irn), 'A voucher with an e-invoice IRN is locked');
   ok(await page.evaluate(() => toastStack.some(t => /can't be changed/.test(t.msg) && /credit note/.test(t.msg) && t.action)), 'Locked toast suggests a credit note and offers a rate-difference note');
-  await page.evaluate(() => { view = 'daybook'; daybookSearchQuery = ''; daybookLimit = 100000; render(); });
+  await page.evaluate(() => { view = 'daybook'; daybookDateFilter = ''; daybookSearchQuery = ''; daybookLimit = 100000; render(); });
   await sleep(150);
   const lockPill = await page.evaluate(id => { const b = document.querySelector(`[data-edit-voucher="${id}"]`); return b ? /filed/.test(b.closest('tr').textContent) : null; }, lk.id);
   ok(lockPill===true, 'Day Book marks locked vouchers 🔒 filed');

@@ -9,7 +9,7 @@ const ID = 'AbCdEfGhI_1';
 (async () => {
   // ---- 1. computer: order, words, links
   let { browser, page, errors } = await open(FILE, { viewport:{ width:1440, height:900 } });
-  await land(page); await page.waitForTimeout(500);
+  await land(page); await page.waitForTimeout(500); await page.evaluate(async () => { for (const id of ['who', 'control']) { document.getElementById(id).scrollIntoView({ behavior:'instant' }); await new Promise(r => setTimeout(r, 120)); } scrollTo({ top:0, behavior:'instant' }); }); // parts below are drawn when they come near
   const L = await page.evaluate(() => ({ order:[...document.querySelectorAll('.landing-page .landing-section[id], .lp-ai')].map(e => e.id).filter(id => !['ask','analyst'].includes(id)).join(),
     text:document.querySelector('.landing-page').textContent, who:document.getElementById('who').innerText, ctl:document.getElementById('control').innerText, h:document.documentElement.scrollHeight,
     dead:[...document.querySelectorAll('.landing-page a[href^="#"]')].map(a => a.getAttribute('href').slice(1)).filter(id => !document.getElementById(id)),
