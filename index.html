@@ -3064,6 +3064,11 @@
   .menubar > span[id]{cursor:pointer;}
   body:has(.modal-overlay){overflow:hidden;}
   .modal-overlay{overscroll-behavior:contain;}
+  .rb-ask .rb-ask-t{font-size:16px;line-height:1.4;margin:0 0 8px;}
+  .rb-ask p{margin:0 0 8px;}
+  .rb-ask-i{width:100%;margin:4px 0 0;}
+  .rb-ask-b{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap;}
+  .rb-ask-b .btn{min-height:44px;}
   .modal-card:focus{outline:none;}
   .main:focus, .main:focus-visible{outline:none;} /* skip-link target: a container, not a control */
   @media (pointer:coarse){
@@ -14394,6 +14399,7 @@ let eclMatrixOverrides = {}; // {'0-30'|'31-60'|'61-90'|'90+': ratePercentString
 let auditAgentFY = null; // FY label (e.g. '2025-26') the Internal Audit Agent report is showing; null = default to the latest known FY the first time it's opened -- see reportInternalAudit()
 let employeeDraft = null; // null = not adding/editing an employee | {id?, code?, name, designation, department, employmentType, joinDate, resignDate, pan, bankName, bankAccount, bankIFSC, basic, hra, allowances, bonus, pf, esi, pt, tds, otherDeductions}
 let payrollMonth = new Date().toISOString().slice(0,7); // YYYY-MM the "Generate Payroll" panel is showing
+let payrollPayFromCo = null; // the company the choice below was made in
 let payrollPayFromLedgerId = null; // which Bank/Cash ledger salary net pay is credited from, for the "Generate Payroll" panel
 let employeeSearchQuery = '';       // Employees tab search
 let employeeStatusFilter = '';      // '' | 'active' | 'resigned'
@@ -17884,6 +17890,27 @@ function rbTidyLines(E, most){
   const units = k => E.reduce((s, e) => s + Math.round(rbAmt(e[k]) * P), 0), d = units('dr') - units('cr'); if(!d || Math.abs(d) > E.length) return;
   const k = d > 0 ? 'cr' : 'dr', e = E.filter(x => rbAmt(x[k]) > 0).sort((a, b) => rbAmt(b[k]) - rbAmt(a[k]))[0]; if(e) e[k] = Number((rbAmt(e[k]) + Math.abs(d) / P).toFixed(dp));
 }
+// h143: an entry before the first day of the books would change the opening balances without anyone seeing it
+const rbBeforeBooks = d => !!(d && currentCompany && currentCompany.booksFrom && d < currentCompany.booksFrom);
+const rbBeforeSay = d => `${rbDate(d)} is before the day your books begin (${rbDate(currentCompany.booksFrom)}). What happened before that day belongs in the opening balances. To enter older vouchers, first set an earlier “Books Beginning From” in Edit Company`;
+const rbFarAhead = d => { const t = new Date(); t.setFullYear(t.getFullYear() + 1); return !!d && d > rbLocalYMD(t); };
+// true: go on. A date more than a year ahead is mostly a typing mistake, so it is asked about.
+async function rbFarOk(dates){ const far = [...new Set(dates)].filter(rbFarAhead).sort(); return !far.length || rbAsk(`${far.length===1 ? `The date ${rbDate(far[0])} is` : `${far.length} dates, the last one ${rbDate(far[far.length - 1])}, are`} more than a year ahead. Is that right?`, { ok:'Yes, save it', no:'No, change the date' }); }
+// The app's own question box. Gives true or false; with o.input it gives the text, or null.
+function rbAsk(text, o){
+  o = o || {}; const [head, ...rest] = String(text).split('\n').map(x => x.trim()).filter(Boolean), back = document.activeElement;
+  return new Promise(done => {
+    const b = document.createElement('div'), id = uid('ask'); b.className = 'modal-overlay rb-ask'; b.setAttribute('role', o.input!==undefined ? 'dialog' : 'alertdialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-labelledby', id + 't'); if(rest.length) b.setAttribute('aria-describedby', id + 'd');
+    b.innerHTML = `<form class="modal-card ss-card"><div class="panel-body"><h2 class="rb-ask-t" id="${id}t">${escapeHtml(head)}</h2>${rest.length ? `<div id="${id}d">${rest.map(x => `<p class="muted">${escapeHtml(x)}</p>`).join('')}</div>` : ''}${o.input!==undefined ? `<input type="text" class="rb-ask-i" aria-labelledby="${id}t" value="${escapeAttr(o.input || '')}">` : ''}
+      <div class="rb-ask-b"><button type="button" class="btn secondary" data-ask="no">${escapeHtml(o.no || 'Cancel')}</button><button type="submit" class="btn${o.danger ? ' danger' : ''}" data-ask="ok">${escapeHtml(o.ok || 'OK')}</button></div></div></form>`;
+    document.body.appendChild(b); const f = b.querySelector('form'), inp = b.querySelector('.rb-ask-i'), no = o.input!==undefined ? null : false;
+    const end = v => { if(!b.isConnected) return; b.remove(); if(back && back.isConnected && back.focus) back.focus(); done(v); };
+    f.addEventListener('submit', e => { e.preventDefault(); end(inp ? inp.value : true); });
+    b.addEventListener('click', e => { if(e.target===b || e.target.closest('[data-ask="no"]')) end(no); });
+    b.addEventListener('keydown', e => { e.stopPropagation(); if(e.key==='Escape'){ e.preventDefault(); end(no); return; } if(e.key!=='Tab') return; const L = [...f.querySelectorAll('input,button')], i = L.indexOf(document.activeElement), to = e.shiftKey ? (i <= 0 ? L.length - 1 : i - 1) : (i + 1) % L.length; e.preventDefault(); L[to].focus(); });
+    (inp || b.querySelector(o.danger ? '[data-ask="no"]' : '[data-ask="ok"]')).focus(); if(inp) inp.select();
+  });
+}
 const rbRealDate = d => typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10)===d;
 // The last check before writing. '' = fine. A voucher whose lines, date and type were not touched is not looked at again,
 // so an old voucher that does not balance neither changes nor stops other work.
@@ -17892,6 +17919,7 @@ function rbVoucherWrong(v, wasRaw, L){
   if(was && was.date===v.date && was.type===v.type && JSON.stringify(was.entries || [])===JSON.stringify(E)) return '';
   if(!Array.isArray(E)) return 'it has no lines'; // none at all moves no money: the screens decide about that
   if(!rbRealDate(v.date)) return 'the date is missing or is not a real date';
+  if(rbBeforeBooks(v.date) && !(was && was.date===v.date)) return rbBeforeSay(v.date); // what is already there from before stays
   if(lock && (v.date <= lock || (was && was.date <= lock))) return `entries dated on or before ${lock} are locked`;
   if(E.some(e => !Number.isFinite(rbAmt(e.dr)) || !Number.isFinite(rbAmt(e.cr)))) return 'an amount is not a valid number';
   if(!hpActive() && E.some(e => !L.has(e.ledgerId))) return 'one of its ledgers does not exist any more';
@@ -17980,6 +18008,7 @@ async function rbPendDrop(ids){
   return ok;
 }
 async function rbPendAdd(list, quiet){
+  const early = list.find(x => rbBeforeBooks(x.date)); if(early){ if(!quiet) toast(rbBeforeSay(early.date), { type:'error', duration:9000 }); return false; }
   const cid = currentCompany.id, was = rbCopy(state.pendingVouchers); list.forEach(pv => { const i = state.pendingVouchers.findIndex(p => p.id===pv.id); if(i > -1) state.pendingVouchers[i] = rbCopy(pv); else state.pendingVouchers.push(rbCopy(pv)); });
   const now = rbCopy(state.pendingVouchers), ok = await savePendingVouchers(quiet);
   if(!ok && currentCompany && currentCompany.id===cid){ state.pendingVouchers = rbRowsBack(state.pendingVouchers, was, now); rbUnsavedDrop(cid, ['pendingVouchers']); }
@@ -21933,6 +21962,7 @@ async function generateDueVouchers(){
     let guard = 0;
     while(t.nextDueDate && t.nextDueDate<=today && guard<60){
       if(currentCompany.lockDate && t.nextDueDate<=currentCompany.lockDate){ toast(`${t.name}: ${rbDate(t.nextDueDate)} is in the locked period, so it was left out`); break; }
+      if(rbBeforeBooks(t.nextDueDate)){ toast(`${t.name}: ${rbDate(t.nextDueDate)} is before the day your books begin (${rbDate(currentCompany.booksFrom)}), so it was left out. Please change its next date`, { type:'error', duration:9000 }); break; }
       if(t.type==='Sales' && t.items && t.items.length){
         if(t.partyLedgerId && t.taxableLedger){
           const v = {
@@ -22002,7 +22032,7 @@ function runAutoPostDueTemplates(){
     while(t.nextDueDate && t.nextDueDate<=today && guard<60){
       const amt = autoPostEligibleAmount(t);
       if(!(amt>0) || amt>ceiling) break; // leave it for the manual "Generate Due" button instead
-      if(currentCompany.lockDate && t.nextDueDate<=currentCompany.lockDate) break; // locked period -- a human should handle this one
+      if((currentCompany.lockDate && t.nextDueDate<=currentCompany.lockDate) || rbBeforeBooks(t.nextDueDate)) break; // locked period or before the books begin -- a human should handle this one
       let type, entries, extra={};
       if(t.type==='Sales' && t.items && t.items.length){
         if(!t.partyLedgerId || !t.taxableLedger) break;
@@ -29960,7 +29990,7 @@ function abHItemProfit(S){
     csv: { header: ['Item', 'Qty sold', `Sales (${abCurCode()})`, `Est. cost (${abCurCode()})`, `Profit (${abCurCode()})`, 'Margin %'], rows: rows.map(r => [r.name, String(r.qty), r.amt.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2), r.m == null ? '' : (r.m * 100).toFixed(1)]), filename: 'profit-by-item.csv' } });
 }
 // What's due: customer payments, supplier bills, recurring entries, tax and filing dates from the Calendar.
-const AB_DUE_KIND = { invoiceDue: ['💰', 'Customer payment due'], billDue: ['🧾', 'Supplier bill due'], recurring: ['🔁', 'Recurring entry'], tds: ['🏛️', 'Tax payment'], gstFiling: ['🏛️', 'Tax return'], prepaid: ['📆', 'Prepaid amortisation'], closeChecklist: ['✅', 'Month-end close'] };
+const AB_DUE_KIND = { invoiceDue: ['💰', 'Customer payment due'], billDue: ['🧾', 'Supplier bill due'], recurring: ['🔁', 'Recurring entry'], tds: ['🏛️', 'Tax payment'], gstFiling: ['🏛️', 'Tax return'], prepaid: ['📆', 'Prepaid amortisation'], closeChecklist: ['✅', 'Month-end close'], gstReturn: ['🏛️', 'Tax return'], roc: ['📜', 'Company filing'], filing: ['🏛️', 'Tax or company filing'] };
 function abDueRange(q){
   const t = abToday(), dow = (abD(t).getUTCDay() + 6) % 7, m = q.match(/\bnext (\d{1,3}) days?\b/);
   if(/\btoday\b/.test(q)) return { from: t, to: t, label: 'today' };
@@ -50927,7 +50957,7 @@ function voucherFormIssues(){
   if(!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) add('error', 'Choose a date', '#vdate', { field:'date' });
   else if(currentCompany && currentCompany.lockDate && d <= currentCompany.lockDate) add('error', 'Books are locked up to ' + rbDate(currentCompany.lockDate) + ' — use a later date', '#vdate', { field:'date' });
   else if(d > today) add('warn', 'This date is in the future', '#vdate', { field:'date' });
-  else if(currentCompany && currentCompany.booksFrom && d < currentCompany.booksFrom) add('warn', 'This date is before your books begin (' + rbDate(currentCompany.booksFrom) + ')', '#vdate', { field:'date' });
+  else if(rbBeforeBooks(d)){ const was = vform.id && state.vouchers.find(v => v.id===vform.id); if(was && was.date===d) add('warn', 'This entry is from before your books begin (' + rbDate(currentCompany.booksFrom) + ')', '#vdate', { field:'date' }); else add('error', rbBeforeSay(d), '#vdate', { field:'date' }); }
 
   if(voucherEntryMode() === 'single'){
     const s = vform.single || {};
@@ -51896,11 +51926,7 @@ function quickAddLedgerModal(){
           <div class="field" style="max-width:160px;"><label>GST Rate</label>
             <select id="quickLedgerGST">
               <option value="">— None —</option>
-              <option value="0">0%</option>
-              <option value="5">5%</option>
-              <option value="12">12%</option>
-              <option value="18">18%</option>
-              <option value="28">28%</option>
+              ${rbTaxRates().map(r=>`<option value="${r}">${gstRateLabel(r)}</option>`).join('')}
             </select>
           </div>
           <button class="btn" id="quickAddLedgerSubmit" type="button" style="margin-top:6px;">Create Ledger</button>
@@ -51936,11 +51962,7 @@ function quickAddItemModal(){
             <div class="field" style="max-width:140px;"><label>GST Rate</label>
               <select id="quickItemGST">
                 <option value="">— None —</option>
-                <option value="0">0%</option>
-                <option value="5">5%</option>
-                <option value="12">12%</option>
-                <option value="18">18%</option>
-                <option value="28">28%</option>
+              ${rbTaxRates().map(r=>`<option value="${r}">${gstRateLabel(r)}</option>`).join('')}
               </select>
             </div>
           </div>
@@ -55167,12 +55189,12 @@ function calEventColor(severity){
   return ({overdue:'var(--debit)', dueSoon:'var(--gold)', upcoming:'var(--accent1)', pastInfo:'var(--ink-faint)'})[severity] || 'var(--ink-faint)';
 }
 function calEventIcon(type){
-  return ({invoiceDue:'💰', billDue:'🧾', recurring:'🔁', gstFiling:'🧮', tds:'🏛️', prepaid:'🗓', closeChecklist:'✅', roc:'📜', gstReturn:'🧮', voiceReminder:'⏰'})[type] || '📌';
+  return ({invoiceDue:'💰', billDue:'🧾', recurring:'🔁', gstFiling:'🧮', tds:'🏛️', prepaid:'🗓', closeChecklist:'✅', roc:'📜', gstReturn:'🧮', filing:'🏛️', voiceReminder:'⏰'})[type] || '📌';
 }
 // Human label for each event type -- used by the Agenda filter chips (round 3) and nowhere else, so
 // adding a new event type only means adding one line here, not updating multiple places.
 function calEventTypeLabel(type){
-  return ({invoiceDue:'Receivables', billDue:'Payables', recurring:'Recurring', gstFiling:'GST', tds:'TDS/TCS', prepaid:'Prepaid', closeChecklist:'Month-End Close', roc:'ROC / MCA', gstReturn:'GST', voiceReminder:'Reminders'})[type] || type;
+  return ({invoiceDue:'Receivables', billDue:'Payables', recurring:'Recurring', gstFiling:'GST', tds:'TDS/TCS', prepaid:'Prepaid', closeChecklist:'Month-End Close', roc:'ROC / MCA', gstReturn:'GST', filing:'Tax and filings', voiceReminder:'Reminders'})[type] || type;
 }
 function calEventSeverityLabel(severity){
   return ({overdue:'Overdue', dueSoon:'Due soon', upcoming:'Upcoming', pastInfo:'Reference'})[severity] || '';
@@ -55424,6 +55446,7 @@ function calEventNavTarget(e){
   if(e.type==='closeChecklist') return 'closeChecklist';
   if(e.type==='roc') return 'roc';
   if(e.type==='gstReturn') return 'gst';
+  if(e.type==='filing') return 'cos';
   return '';
 }
 // The "Record Payment"/"Record Receipt" quick action (round 3) -- only the two due-date types that
@@ -55465,6 +55488,7 @@ function goToCalEventTarget(nav){
   }
   if(nav==='recurring'){ recurringDraft = null; modal = 'recurring'; render(); return; }
   if(nav==='gst'){ goToTab('gst'); return; }
+  if(nav==='cos'){ goToTab('cos'); return; }
   if(nav==='roc'){ rocSubTab = 'calendar'; goToTab('roc'); return; }
   if(nav==='tds'){ openPinnedReport('tdsTcs'); return; }
   if(nav==='prepaid'){ modal = 'prepaidDue'; render(); return; }
@@ -56278,11 +56302,7 @@ function viewCOA(){
               <div class="field" style="max-width:140px;"><label>GST Rate</label>
                 <select id="newLedgerGST">
                   <option value="">— None —</option>
-                  <option value="0">0%</option>
-                  <option value="5">5%</option>
-                  <option value="12">12%</option>
-                  <option value="18">18%</option>
-                  <option value="28">28%</option>
+              ${rbTaxRates().map(r=>`<option value="${r}">${gstRateLabel(r)}</option>`).join('')}
                 </select>
               </div>
               <div class="field" style="max-width:220px;"><label>MSME Supplier?</label>
@@ -62120,16 +62140,17 @@ function gstccFyY(iso){ const d = new Date(iso+'T00:00:00'); return d.getMonth()
 // ahead: also list the returns of this many coming months (for reminders)
 function gstccReturns(ahead){
   const today = gstccToday(), s = gstccSettings(), rec = gstccData().returns;
-  const key = [currentCompany&&currentCompany.id, currentCompany&&currentCompany.gstin, (state.vouchers||[]).length, typeof rbDataVersion!=='undefined'?rbDataVersion:0, today, JSON.stringify(gstccData()).length, JSON.stringify(s)].join('|');
+  const key = [currentCompany&&currentCompany.id, currentCompany&&currentCompany.gstin, (state.vouchers||[]).length, typeof rbDataVersion!=='undefined'?rbDataVersion:0, today, JSON.stringify(gstccData()).length, JSON.stringify(s), cosS().from || '', Object.keys(cosS().done).join()].join('|');
   if(!ahead && gstccCache.key===key) return gstccCache.list;
   const out = [];
   const tm = today.slice(0,7);
   const back12 = (()=>{ const [y,m] = tm.split('-').map(Number); const d = new Date(y, m-13, 1); return `${d.getFullYear()}-${gstPad2(d.getMonth()+1)}`; })();
-  const first = gstccFirstMonth();
-  let from = s.trackFrom || (first && first>back12 ? first : back12);
+  const first = gstccFirstMonth(), books = rbBooksStart().slice(0,7), cos = cosS();
+  let from = s.trackFrom || [first || '', back12, books].sort().pop(); // never before the books begin
   if(s.freq==='quarterly' && s.regType!=='composition') from = gstPeriodKeyForMonth(from,'quarterly').slice(0,7);
   const add = o => {
-    const r = rec[o.key] || null;
+    if(cos.from && o.due < cos.from && !rec[o.key]) return; // tracked from a later date in Compliance OS
+    const mk = cos.done[rbGstKey(o)], r = rec[o.key] || (mk || rbDemoFiled(o.due) ? { status:'filed', filedOn:'', arn:'', note:'', auto:mk ? 'cos' : 'demo' } : null);
     o.rec = r;
     if(o.optional && !r) o.status = 'optional';
     else if(r && r.status==='filed') o.status = 'filed';
@@ -62187,6 +62208,7 @@ function gstccReturns(ahead){
     o.late = 0; o.fee = 0; o.interest = 0;
     const until = (o.rec && o.rec.status==='filed' && o.rec.filedOn) ? o.rec.filedOn : today;
     o.late = Math.max(0, gstccDays(o.due, until));
+    if(o.status==='filed' && !o.rec.filedOn) o.late = 0; // filed, the day is not known
     if(!o.late || o.status==='na' || o.status==='optional') return;
     if(o.form==='GSTR-1' || o.form==='GSTR-3B'){
       const k = o.period.key; let d = periodCache[k];
@@ -62514,7 +62536,7 @@ function wireGstcc(){
     gstccForm = null; persist('Recorded as filed');
   });
   document.querySelectorAll('[data-gstcc-na]').forEach(el=>el.addEventListener('click', ()=>{ if(!guard()) return; rec()[el.dataset.gstccNa] = { status:'na', by:by(), at:new Date().toISOString() }; persist('Marked not applicable'); }));
-  document.querySelectorAll('[data-gstcc-undo]').forEach(el=>el.addEventListener('click', ()=>{ if(!guard()) return; delete rec()[el.dataset.gstccUndo]; persist('Back on the calendar'); }));
+  document.querySelectorAll('[data-gstcc-undo]').forEach(el=>el.addEventListener('click', ()=>{ if(!guard()) return; const o = gstccReturns().find(x => x.key===el.dataset.gstccUndo); delete rec()[el.dataset.gstccUndo]; if(o) rbUnmark(rbGstKey(o)); persist('Back on the calendar'); }));
   document.querySelectorAll('[data-gstcc-filter]').forEach(el=>el.addEventListener('click', ()=>{ gstccRetFilter = el.dataset.gstccFilter; render(); }));
   document.querySelectorAll('[data-gstcc-guide]').forEach(el=>el.addEventListener('click', ()=>{ gstccGuide = gstccGuide===el.dataset.gstccGuide ? '' : el.dataset.gstccGuide; render(); }));
   document.querySelectorAll('[data-gstcc-guide-open]').forEach(el=>el.addEventListener('click', ()=>{ gstccGuide = el.dataset.gstccGuideOpen; gstccRetFilter = 'all'; render(); document.querySelector(`[data-gstcc-key="${CSS.escape(gstccGuide)}"]`)?.scrollIntoView({block:'center'}); }));
@@ -65422,7 +65444,7 @@ function viewAssets(){
    employee-specific needs to be pre-configured.
    Running payroll posts one Journal voucher PER EMPLOYEE for the month (not one combined voucher):
    Dr the shared Employee Salary ledger for that employee's gross pay, Cr the chosen Cash/Bank ledger
-   for their net pay, and Cr a shared Salary Deductions Payable ledger for anything withheld (PF, ESI,
+   for their net pay, and Cr one payable ledger per authority (rbPayAuth) for anything withheld (PF, ESI,
    Professional Tax, TDS, other deductions -- sits as a liability until paid out separately, same as
    real statutory dues). Because each employee gets their own voucher with their own name in the
    narration, the Employee Salary ledger's statement shows every employee's name and amount as its
@@ -65435,6 +65457,47 @@ const EMPLOYER_CONTRIB_PAYABLE_LEDGER_NAME = 'Employer Contributions Payable';
 const EMPLOYEE_LOAN_LEDGER_NAME = 'Employee Loans & Advances';
 const FNF_SETTLEMENT_LEDGER_NAME = 'Full & Final Settlements';
 const EMPLOYMENT_TYPES = ['Full-time','Part-time','Contract','Intern'];
+// h143: one payable ledger for each authority, so the balance is what its return says. [key, label, ledger name, group, amount
+// in the payslip]. Balances in the two shared ledgers of before stay there; another ledger can be chosen for each one.
+function rbPayAuth(){
+  const n = k => s => +s[k] || 0, sum = (...k) => s => r2(k.reduce((t, x) => t + (+s[x] || 0), 0)), core = id => (ledgerOf(id) || {}).name, L = [];
+  const add = (k, label, name, get, group) => L.push({ k, label, name, get, group:group || 'duties' }), paye = nm => add('tds', 'PAYE', nm || 'PAYE Payable', n('tds'));
+  if(rbIsUae()) add('pf', 'Pension (GPSSA)', 'GPSSA Pension Payable', sum('pf', 'employerPF'), 'curl');
+  else if(rbIsKe()){ paye(); add('pf', 'NSSF', 'NSSF Payable', sum('pf', 'employerPF')); add('esi', 'SHIF', 'SHIF / NHIF Payable', n('esi')); add('pt', 'Housing Levy', 'Housing Levy Payable', sum('pt', 'employerESI')); }
+  else if(rbIsGh()){ paye(); add('pf', 'SSNIT and Tier 2', 'SSNIT & Tier 2 Payable', sum('pf', 'employerPF')); }
+  else if(rbIsNg()){ paye(core('l_paye_pay') || 'PAYE Payable (State IRS)'); add('pf', 'Pension (PFA)', core('l_pen_pay') || 'Pension Contributions Payable (PFA)', sum('pf', 'employerPF')); add('esi', 'NHF', 'NHF Payable', n('esi')); add('nsitf', 'NSITF', core('l_nsitf_pay') || 'NSITF / NHF Payable', n('employerESI')); }
+  else if(rbIsRu()){ add('tds', 'NDFL', 'NDFL withheld — payable (68.01)', n('tds')); add('pf', 'Insurance contributions', 'Insurance contributions payable (69)', sum('pf', 'employerPF')); add('esi', 'Injury insurance', 'Injury insurance payable — Social Fund (69.11)', sum('esi', 'employerESI')); }
+  else if(rbIsSa()) add('pf', 'GOSI', 'GOSI Payable', sum('pf', 'employerPF'));
+  else if(rbIsAf()){ paye(); add('pf', 'Pension', 'Pension Contributions Payable', sum('pf', 'employerPF'), 'curl'); }
+  else if(rbIsUs()){ const u = s => s.us || {}, un = s => r2((+u(s).futa || 0) + (+u(s).suta || 0));
+    add('tds', 'Federal income tax', core('us_pr_fit') || 'Federal Income Tax Withheld', n('tds')); add('esi', 'Social Security and Medicare', core('us_pr_fica') || 'Social Security & Medicare Payable', s => r2((+s.esi || 0) + (+s.employerESI || 0) - un(s))); add('pt', 'State and local tax', core('us_pr_sit') || 'State Income Tax Withheld', n('pt'));
+    add('futa', 'FUTA', core('us_pr_futa') || 'FUTA Payable', s => +u(s).futa || 0); add('suta', 'State unemployment', core('us_pr_suta') || 'SUTA Payable', s => +u(s).suta || 0); add('pf', '401(k)', core('us_pr_401k') || '401(k) Deferrals Payable', sum('pf', 'employerPF'), 'curl'); }
+  else if(rbIsGi()){ add('tds', rbIsIe() ? 'Revenue' : 'HMRC', core(giLid('paye')) || (rbIsIe() ? 'PAYE, USC & PRSI Payable (Revenue)' : 'PAYE & NIC Payable (HMRC)'), sum('tds', 'esi', 'pt', 'employerESI')); add('pf', 'Pension provider', core(giLid('pen')) || 'Pension Contributions Payable', sum('pf', 'employerPF'), 'curl'); }
+  else { add('pf', 'PF (EPFO)', 'PF Payable', sum('pf', 'employerPF'), 'curl'); add('esi', 'ESI (ESIC)', 'ESI Payable', sum('esi', 'employerESI'), 'curl'); add('pt', 'Professional tax', 'Professional Tax Payable', n('pt'), 'curl'); add('tds', 'TDS on salary', 'TDS on Salary Payable', n('tds'), 'curl'); }
+  const own = (currentCompany && currentCompany.payrollLedgers) || {};
+  return L.map(a => { const l = (own[a.k] && ledgerOf(own[a.k])) || state.ledgers.find(x => x.name.toLowerCase()===a.name.toLowerCase()); return { ...a, id:l ? l.id : '' }; });
+}
+// [ledger id, amount] for one payslip; what belongs to no authority goes to the shared "Salary Deductions Payable"
+function rbPayPosts(sv){
+  const out = new Map(), put = (id, a) => { if(a > 0) out.set(id, r2((out.get(id) || 0) + a)); }; let left = r2(['pf','esi','pt','tds','otherDeductions','employerPF','employerESI'].reduce((t, k) => t + (+sv[k] || 0), 0));
+  rbPayAuth().forEach(a => { const x = r2(a.get(sv)); if(x > 0){ put(a.id || ensureLedgerByName(a.name, a.group).ledger.id, x); left = r2(left - x); } });
+  if(left > 0) put(ensureLedgerByName(SALARY_DEDUCTIONS_LEDGER_NAME, 'curl').ledger.id, left);
+  return [...out];
+}
+// the account salaries were paid from last time in this company; for the first time a bank account
+function rbPayFrom(){
+  const L = state.ledgers.filter(l => ['bank','cash'].includes(bucketOf(l))), has = id => L.some(l => l.id===id), last = (state.salaryVouchers || []).reduce((a, s) => s.payFromLedgerId && has(s.payFromLedgerId) && (!a || (s.generatedAt || '') >= (a.generatedAt || '')) ? s : a, null);
+  return last ? last.payFromLedgerId : (L.find(l => l.id==='l_bank' && bucketOf(l)==='bank') || L.find(l => bucketOf(l)==='bank') || L[0] || {}).id || null;
+}
+// the working behind a payslip (US, UK, Ireland, Russia): the returns are made from it, so it is stored with the payslip
+function rbPayDetail(sv, emp, mk){ const k = emp + '|' + mk; let r; if(rbIsUs() && (r = US_PAY.run[k])) sv.us = r.us; else if(rbIsGi() && (r = GI_PAY.run[k])) sv.gi = r.gi; else if(rbIsRu() && (r = RU_PAY.run[k])) sv.ru = { taxable:r.taxable, kids:r.kids, ins:r.ins, inj:r.inj }; }
+function rbPayAuthPanel(mk){
+  const S = (state.salaryVouchers || []).filter(s => s.month===mk), V = new Map(state.vouchers.map(v => [v.id, v])), ro = isReadOnlyMode() ? 'disabled' : '', can = state.ledgers.filter(l => ['curl','duties'].includes(l.group) && !GST_LEDGER_IDS.has(l.id));
+  const rows = rbPayAuth().map(a => { const due = r2(S.reduce((t, s) => t + a.get(s), 0)), put = a.id ? r2(S.reduce((t, s) => t + (((V.get(s.voucherId) || {}).entries || []).filter(e => e.ledgerId===a.id).reduce((x, e) => x + (+e.cr || 0) - (+e.dr || 0), 0)), 0)) : 0; return { ...a, due, put, bal:a.id ? -ledgerBalance(a.id) : 0 }; });
+  return `<details class="disclosure pay-auth"><summary>What is owed to each authority</summary><div class="disclosure-body"><div class="table-scroll"><table class="rb-card-table"><tr><th>Authority</th><th>Ledger</th><th class="num">Payslips of ${escapeHtml(mk)}</th><th class="num">In the books</th><th class="num">Still to pay</th></tr>
+    ${rows.map(a => `<tr><td class="ccard-title" data-label="Authority">${escapeHtml(a.label)}</td><td data-label="Ledger"><select data-pay-auth="${a.k}" aria-label="Ledger for ${escapeAttr(a.label)}" ${ro}>${a.id ? '' : `<option value="">${escapeHtml(a.name)}</option>`}${can.map(l => `<option value="${escapeAttr(l.id)}" ${l.id===a.id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}</select></td><td class="num" data-label="Payslips">₹${fmt(a.due)}</td><td class="num" data-label="In the books">₹${fmt(a.put)}${Math.abs(a.due - a.put) > 0.01 ? ' ⚠' : ''}</td><td class="num" data-label="Still to pay">₹${fmt(a.bal)}</td></tr>`).join('')}</table></div>
+    <p class="muted" style="font-size:12px;">The employer's share is included. ⚠ means that this month was posted to another ledger, for example to the shared “${SALARY_DEDUCTIONS_LEDGER_NAME}” before each authority had its own. Those entries stay as they are.</p></div></details>`;
+}
 function ensureLedgerByName(name, groupId){
   let l = state.ledgers.find(x=>x.name.toLowerCase()===name.toLowerCase());
   let created = false;
@@ -65714,7 +65777,7 @@ function viewPayroll(){
   const totalMonthlyPayroll = activeEmployees.reduce((s,e)=>s+employeeNetPay(e),0);
   const totalMonthlyCTC = activeEmployees.reduce((s,e)=>s+employeeCTC(e),0);
   const payFromOptions = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l)));
-  if(!payFromOptions.find(l=>l.id===payrollPayFromLedgerId)) payrollPayFromLedgerId = payFromOptions[0]?payFromOptions[0].id:null;
+  if(payrollPayFromCo!==currentCompany.id || !payFromOptions.find(l=>l.id===payrollPayFromLedgerId)){ payrollPayFromLedgerId = rbPayFrom(); payrollPayFromCo = currentCompany.id; }
   const years = Array.from(new Set(state.salaryVouchers.map(sv=>sv.month.slice(0,4)))).sort((a,b)=>b.localeCompare(a));
   const filteredPayslips = state.salaryVouchers.filter(sv=> payslipYearFilter==='all' || sv.month.startsWith(payslipYearFilter));
   const recentPayslips = filteredPayslips.slice().sort((a,b)=> b.month.localeCompare(a.month) || b.generatedAt.localeCompare(a.generatedAt));
@@ -65907,6 +65970,7 @@ function viewPayroll(){
           ${(()=>{ let n=0,e2=0,t=0; activeEmployees.forEach(e=>{ const lop=Math.max(0,Number(payrollLopDays[e.id])||0); const pr=proratedSalaryFigures(e,Math.max(0,totalDaysThisMonth-lop),totalDaysThisMonth); const emi=Math.min(employeeLoanEmiDue(e.id),pr.netPay); n+=pr.netPay; e2+=emi; t+=r2(pr.netPay-emi); });
             return `<tr class="totals-row"><td class="ccard-title" data-label="Employee">Total · ${activeEmployees.length} employee${activeEmployees.length===1?'':'s'}</td><td></td><td></td><td class="num" data-label="Prorated Net">₹${fmt(r2(n))}</td><td class="num" data-label="Loan EMI">${e2>0?'− ₹'+fmt(r2(e2)):'—'}</td><td class="num" data-label="Take-Home">₹${fmt(r2(t))}</td><td></td></tr>`; })()}
         </table></div>
+        ${rbPayAuthPanel(payrollMonth)}
         <button class="btn" id="generatePayrollBtn" type="button" style="margin-top:10px;" ${payFromOptions.length?'':'disabled'}>Generate Payroll for ${payrollMonth}</button>
         <p class="muted" style="font-size:12px;margin-top:8px;">LOP Days = days of unpaid leave this month. Earnings and statutory deductions are prorated straight-line by payable days; Bonus and loan EMI are not prorated.</p>
         ` : `<p class="muted" style="font-size:12px;margin-top:8px;">Add an active employee above first.</p>`}
@@ -65953,7 +66017,7 @@ function viewPayroll(){
         </table></div>${searchedPayslips.length>payslipLimit ? `<div class="table-more"><button class="btn secondary" id="payslipShowMoreBtn" type="button">Show ${Math.min(searchedPayslips.length-payslipLimit,PAYSLIP_PAGE)} more (${searchedPayslips.length-payslipLimit} not shown)</button></div>` : ''}` : (recentPayslips.length ? `<div class="empty">No payslips match. <button class="btn small secondary" id="payslipClearBtn" type="button">Clear search</button></div>` : emptyState({icon:'💰', title:'No payroll run yet', text:'Run payroll above to see settlements here.'}))}
       </div>
     </div>
-    <p class="muted" style="font-size:12px;">Running payroll posts one Journal voucher per employee for the month: the shared "${EMPLOYEE_SALARY_LEDGER_NAME}" ledger (Indirect Expenses) is debited with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, "${SALARY_DEDUCTIONS_LEDGER_NAME}" is credited with anything withheld (PF/ESI/PT/TDS/other), and "${EMPLOYEE_LOAN_LEDGER_NAME}" is credited with any loan EMI recovered. If Employer PF/ESI apply, "${EMPLOYER_CONTRIB_LEDGER_NAME}" is also debited and "${EMPLOYER_CONTRIB_PAYABLE_LEDGER_NAME}" credited for the company's own contribution. Every employee's name and amount shows as its own line in these ledgers' statements, and all reports (P&amp;L, Trial Balance, Cash/Bank Book) pick it up automatically. Use "Void" on a payslip to reverse just that employee's entry for the month — it deletes the linked voucher and restores any loan balance it had recovered. The Bank Transfer File is a plain CSV (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration) for the month's take-home pay, ready to upload to most banks' bulk NEFT/RTGS portals — employees missing bank details are skipped and listed in a warning.</p>
+    <p class="muted" style="font-size:12px;">Running payroll posts one Journal voucher per employee for the month: the shared "${EMPLOYEE_SALARY_LEDGER_NAME}" ledger (Indirect Expenses) is debited with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, the ledger of each authority is credited with what is owed to it, other deductions go to "${SALARY_DEDUCTIONS_LEDGER_NAME}", and "${EMPLOYEE_LOAN_LEDGER_NAME}" is credited with any loan EMI recovered. If Employer PF/ESI apply, "${EMPLOYER_CONTRIB_LEDGER_NAME}" is also debited, and the same ledgers of the authorities are credited, for the company's own contribution. Every employee's name and amount shows as its own line in these ledgers' statements, and all reports (P&amp;L, Trial Balance, Cash/Bank Book) pick it up automatically. Use "Void" on a payslip to reverse just that employee's entry for the month — it deletes the linked voucher and restores any loan balance it had recovered. The Bank Transfer File is a plain CSV (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration) for the month's take-home pay, ready to upload to most banks' bulk NEFT/RTGS portals — employees missing bank details are skipped and listed in a warning.</p>
 
     <div class="section-title">Reports &amp; Analytics <span class="muted" style="font-weight:400;font-size:12px;">— ${escapeHtml(payrollReportLabel)}${years.length>1?' (use the "All years"/year selector above to change this)':''}</span></div>
     <div class="panel">
@@ -67798,7 +67862,7 @@ function attachHandlers(){
     document.getElementById('newLoanBtn')?.addEventListener('click', ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const firstEmp = state.employees.find(e=>e.active!==false);
-      const payFrom = state.ledgers.find(l=>['bank','cash'].includes(bucketOf(l)));
+      const payFrom = ledgerOf(rbPayFrom());
       loanDraft = { employeeId: firstEmp?firstEmp.id:'', principal:0, emiAmount:0, payFromLedgerId: payFrom?payFrom.id:'', date: new Date().toISOString().slice(0,10) };
       render();
     });
@@ -67832,7 +67896,7 @@ function attachHandlers(){
     document.querySelectorAll('[data-run-fnf]').forEach(el=>{
       el.addEventListener('click', ()=>{
         if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-        const payFrom = state.ledgers.find(l=>['bank','cash'].includes(bucketOf(l)));
+        const payFrom = ledgerOf(rbPayFrom());
         fnfDraft = { employeeId: el.dataset.runFnf, date: new Date().toISOString().slice(0,10), leaveEncashment:0, otherDues:0, payFromLedgerId: payFrom?payFrom.id:'' };
         payrollSubTab = 'settlements'; // "Run F&F" lives on the Employees tab, but its form renders under Settlements -- switch tabs so it's visible
         render();
@@ -67904,6 +67968,7 @@ function attachHandlers(){
     });
     document.getElementById('payrollMonthInput')?.addEventListener('change', e=>{ payrollMonth = e.target.value; payrollLopDays = {}; render(); });
     document.getElementById('payrollPayFromInput')?.addEventListener('change', e=>{ payrollPayFromLedgerId = e.target.value; });
+    document.querySelectorAll('[data-pay-auth]').forEach(el => el.addEventListener('change', async () => { if(!el.value) return; if(await uaeSaveCompanyFields({ payrollLedgers:{ ...(currentCompany.payrollLedgers || {}), [el.dataset.payAuth]:el.value } })){ toast('Saved'); render(); const d = document.querySelector('.pay-auth'); if(d) d.open = true; } }));
     document.getElementById('payslipYearFilter')?.addEventListener('change', e=>{ payslipYearFilter = e.target.value; render(); });
     document.getElementById('downloadPayrollBtn')?.addEventListener('click', ()=>{
       const month = document.getElementById('payrollDownloadMonth').value;
@@ -67941,6 +68006,8 @@ function attachHandlers(){
         toast(`FY containing ${payrollMonth} is locked. Clear the lock from Edit Company to run payroll for it.`);
         return;
       }
+      if(rbBeforeBooks(voucherDate)){ toast(rbBeforeSay(voucherDate), { type:'error', duration:9000 }); return; }
+      if(!(await rbFarOk([voucherDate]))) return;
       const alreadyPaid = new Set(state.salaryVouchers.filter(sv=>sv.month===payrollMonth).map(sv=>sv.employeeId));
       const eligible = state.employees.filter(e=>e.active!==false && !alreadyPaid.has(e.id) && !(typeof giPaidByRuns==='function' && giPaidByRuns(e)));
       if(!eligible.length){ toast('Everyone active has already been paid for this month'); return; }
@@ -67959,16 +68026,14 @@ function attachHandlers(){
         const loanEmi = Math.min(employeeLoanEmiDue(e.id), p.netPay);
         const takeHome = r2(p.netPay - loanEmi);
         const employerContrib = employeeEmployerContribBreakdown(e);
-        const employerContribTotal = r2((employerContrib.pf+employerContrib.esi)*p.ratio);
+        const erPF = r2(employerContrib.pf*p.ratio), erESI = r2(employerContrib.esi*p.ratio), employerContribTotal = r2(erPF + erESI);
+        const sal = { pf: p.pf, esi: p.esi, pt: p.pt, tds: p.tds, otherDeductions: p.otherDeductions, employerPF: erPF, employerESI: erESI };
+        rbPayDetail(sal, e.id, payrollMonth);
         const entries = [
           {ledgerId: salariesLedger.id, dr: r2(p.gross), cr:0},
           {ledgerId: payrollPayFromLedgerId, dr:0, cr: takeHome},
         ];
-        if(p.totalDed>0){
-          const ded = ensureLedgerByName(SALARY_DEDUCTIONS_LEDGER_NAME, 'curl');
-          if(ded.created) anyLedgerCreated = true;
-          entries.push({ledgerId: ded.ledger.id, dr:0, cr: p.totalDed});
-        }
+        rbPayPosts(sal).forEach(([id, amt])=> entries.push({ledgerId: id, dr:0, cr: amt}));
         if(loanEmi>0){
           const loanLedger = ensureLedgerByName(EMPLOYEE_LOAN_LEDGER_NAME, 'loanadv');
           if(loanLedger.created) anyLedgerCreated = true;
@@ -67978,10 +68043,8 @@ function attachHandlers(){
         }
         if(employerContribTotal>0){
           const contribExp = ensureLedgerByName(rbIsUae() ? UAE_PENSION_EXP : rbIsAf() ? afEmployerContribName() : rbIsUs() ? 'Payroll Tax Expense (employer FICA, FUTA, SUTA)' : rbIsGi() ? _giEmployerName() : EMPLOYER_CONTRIB_LEDGER_NAME, 'iexp');
-          const contribPayable = ensureLedgerByName(EMPLOYER_CONTRIB_PAYABLE_LEDGER_NAME, 'curl');
-          if(contribExp.created || contribPayable.created) anyLedgerCreated = true;
+          if(contribExp.created) anyLedgerCreated = true;
           entries.push({ledgerId: contribExp.ledger.id, dr: employerContribTotal, cr:0});
-          entries.push({ledgerId: contribPayable.ledger.id, dr:0, cr: employerContribTotal});
         }
         const lopNote = lopDays>0 ? ` — LOP ${lopDays}d, payable ${payableDays}/${totalDaysThisMonth}` : '';
         const v = { id: uid('v'), date: voucherDate, type:'Journal', narration:`Salary - ${e.name}${e.code?' ('+e.code+')':''} - ${payrollMonth}${lopNote}`, entries, createdAt: now };
@@ -67989,8 +68052,7 @@ function attachHandlers(){
         state.salaryVouchers.push({
           id: uid('sal'), employeeId: e.id, month: payrollMonth,
           basic: p.basic, hra: p.hra, allowances: p.allowances, bonus: p.bonus,
-          pf: p.pf, esi: p.esi, pt: p.pt, tds: p.tds, otherDeductions: p.otherDeductions,
-          employerPF: r2(employerContrib.pf*p.ratio), employerESI: r2(employerContrib.esi*p.ratio), loanDeduction: loanEmi,
+          ...sal, loanDeduction: loanEmi,
           lopDays, payableDays, totalDaysInMonth: totalDaysThisMonth,
           netPay: takeHome, voucherId: v.id, generatedAt: now,
           payFromLedgerId: payrollPayFromLedgerId,
@@ -68059,6 +68121,7 @@ function attachHandlers(){
       const d = recurringDraft;
       if(!d.name.trim()){ toast('Enter a name for this template'); return; }
       if(!d.nextDueDate){ toast('Select a start date'); return; }
+      if(rbBeforeBooks(d.nextDueDate)){ toast(rbBeforeSay(d.nextDueDate), { type:'error', duration:9000 }); return; }
       if(d.type==='Sales'){
         const items = (d.items||[]).filter(it=>it.name && (Number(it.qty)||0)>0);
         if(!d.partyLedgerId || !d.taxableLedger){ toast('Select a customer and a Sales ledger'); return; }
@@ -69086,6 +69149,8 @@ function attachHandlers(){
         toast(`Vouchers dated on or before ${currentCompany.lockDate} are locked. Change the date, or clear the lock from Edit Company.`);
         return;
       }
+      if(rbBeforeBooks(F.date) && (state.vouchers.find(v => v.id===F.id) || {}).date!==F.date){ toast(rbBeforeSay(F.date), { type:'error', duration:9000 }); return; }
+      if(!(await rbFarOk([F.date]))) return;
       // Foreign-currency vouchers: every amount entered above (single amount, double-entry rows, or
       // items fed through the GST Calculator into F.entries) was entered in F.currency. Convert
       // to INR once, right here, before validation/posting -- ledgers and every downstream report stay
@@ -73502,6 +73567,8 @@ function aiFileToBase64(file){ return new Promise((res, rej) => { const r = new 
 async function aiPostVoucher(type, date, narration, lines, extra){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return null; }
   if(currentCompany.lockDate && date <= currentCompany.lockDate){ toast(`Can't post — vouchers dated on or before ${currentCompany.lockDate} are locked.`); return null; }
+  if(rbBeforeBooks(date)){ toast(rbBeforeSay(date), { type:'error', duration:9000 }); return null; }
+  if(!(await rbFarOk([date]))) return null;
   const entries = lines.filter(l => l.ledgerId && (Math.abs(l.dr||0)>0.004 || Math.abs(l.cr||0)>0.004)).map(l => ({ ledgerId:l.ledgerId, dr:r2(l.dr||0), cr:r2(l.cr||0) }));
   const dr = r2(entries.reduce((s,e)=>s+e.dr,0)), cr = r2(entries.reduce((s,e)=>s+e.cr,0));
   if(entries.length<2 || Math.abs(dr-cr)>0.004){ toast('That entry does not balance — check the amounts'); return null; }
@@ -74124,7 +74191,7 @@ function aiBuildBrief(){
   if(!chase.length){ chase = aiCreditScores().filter(c => c.overdue>0).sort((a,b) => b.overdue-a.overdue).slice(0,3).map(c => ({ ledger:c.l, invoice:{ remaining:c.overdue }, daysOverdue:c.maxLate })); }
   const pay = []; state.ledgers.filter(aiIsSupplier).forEach(l => { const terms = l.creditDays!=null && l.creditDays!=='' ? +l.creditDays : 30; partyOutstandingInvoices(l.id).forEach(inv => { const due = addDays(inv.date, terms); if(due <= addDays(today, 7)) pay.push({ name:l.name.replace(/\s*\(creditor\)/i,''), amt:inv.remaining, due, late: due < today }); }); });
   pay.sort((a,b) => a.due<b.due ? -1 : 1);
-  let dues = [], overdueRet = []; try{ const open = gstccReturns().filter(o => !(o.rec && (o.rec.filedOn || o.rec.status==='filed')) && o.due && !o.optional); overdueRet = open.filter(o => o.due < today).sort((a,b) => a.due<b.due ? -1 : 1); dues = open.filter(o => o.due >= today && o.due <= addDays(today, 10)).sort((a,b) => a.due<b.due ? -1 : 1); }catch(e){}
+  let dues = [], overdueRet = []; try{ overdueRet = rbRetLate(); dues = rbReturns().filter(o => !o.done && o.due >= today && o.due <= addDays(today, 10)).sort((a,b) => a.due<b.due ? -1 : 1); }catch(e){ console.error(e); }
   const mtd = aiMonthKey(end), pm = aiAddMonths(mtd, -1), dayN = +end.slice(8,10);
   const prof = (from, to) => rbPnl(from, to).np;
   const pNow = prof(mtd + '-01', end), pPrev = prof(pm + '-01', pm + '-' + String(Math.min(dayN, +aiMonthEnd(pm).slice(8))).padStart(2,'0'));
@@ -74135,11 +74202,11 @@ function aiBuildBrief(){
   S.push({ icon:'📈', title:'Last 7 days', lines:[ salesTxt, `Collected ${aiMoney(collected)}, paid out ${aiMoney(spent)}.`, `Profit this month so far ${aiMoney(pNow)} (${pNow>=pPrev ? 'ahead of' : 'behind'} the same days last month: ${aiMoney(pPrev)}).` ] });
   S.push({ icon:'📞', title:'Who to chase', lines: chase.length ? chase.map(r => { const sc = aiCreditScores().find(c => c.l.id===r.ledger.id); return `${r.ledger.name.replace(/\s*\(debtor\)/i,'')} — ${aiMoney(r.invoice.remaining)}, ${r.daysOverdue} days late${sc && sc.when && !/Not enough/.test(sc.when) ? '. ' + sc.when : ''}`; }) : ['Nobody is overdue. 🎉'] });
   S.push({ icon:'🧾', title:'What to pay this week', lines: pay.length ? [`${pay.length} bill${pay.length===1?'':'s'} for ${aiMoney(pay.reduce((s,p) => s+p.amt, 0))}:`].concat(pay.slice(0,3).map(p => `${p.name} — ${aiMoney(p.amt)}, ${p.late ? 'overdue since' : 'due'} ${aiDateLabel(p.due)}`)) : ['No supplier bills fall due this week.'] });
-  const dueLines = dues.map(o => `${o.form} for ${o.label} — due ${aiDateLabel(o.due)}`);
-  if(overdueRet.length) dueLines.unshift(overdueRet.length===1 ? `${overdueRet[0].form} for ${overdueRet[0].label} is overdue since ${aiDateLabel(overdueRet[0].due)}.` : `${overdueRet.length} GST returns are overdue — the oldest is ${overdueRet[0].form} for ${overdueRet[0].label} (due ${aiDateLabel(overdueRet[0].due)}). Mark the ones already filed in GST.`);
+  const dueLines = dues.map(o => `${o.title} — due ${aiDateLabel(o.due)}`);
+  if(overdueRet.length) dueLines.unshift(overdueRet.length===1 ? `${overdueRet[0].title} is overdue since ${aiDateLabel(overdueRet[0].due)}.` : `${overdueRet.length} ${rbRetName(2)} are overdue — the oldest is ${overdueRet[0].title} (due ${aiDateLabel(overdueRet[0].due)}). ${rbIsIndia() ? 'Mark the ones already filed in GST.' : 'Mark the ones already filed.'}`);
   S.push({ icon:'⏰', title:'Due soon', lines: dueLines.length ? dueLines : ['No GST returns due in the next 10 days.'] });
   if(jump) S.push({ icon:'🔎', title:'Worth a look', lines:[`${jump.l.name} is up ${aiMoney(jump.diff)} (+${Math.round(jump.diff/jump.before*100)}%) this month vs last.`] });
-  const head = [ short ? 'Cash needs attention' : `Cash ${aiShort(cash)}`, !sales && avg4 ? 'no sales this week' : avg4 ? `sales ${sales>=avg4 ? 'up' : 'down'} ${Math.abs(Math.round((sales-avg4)/avg4*100))}%` : '', chase.length ? `${chase.length} to chase` : 'no one to chase', pay.length ? `${pay.length} bill${pay.length===1?'':'s'} to pay` : '', overdueRet.length ? `${overdueRet.length} GST return${overdueRet.length===1?'':'s'} overdue` : '' ].filter(Boolean).join(' · ');
+  const head = [ short ? 'Cash needs attention' : `Cash ${aiShort(cash)}`, !sales && avg4 ? 'no sales this week' : avg4 ? `sales ${sales>=avg4 ? 'up' : 'down'} ${Math.abs(Math.round((sales-avg4)/avg4*100))}%` : '', chase.length ? `${chase.length} to chase` : 'no one to chase', pay.length ? `${pay.length} bill${pay.length===1?'':'s'} to pay` : '', overdueRet.length ? `${overdueRet.length} ${rbRetName(overdueRet.length)} overdue` : '' ].filter(Boolean).join(' · ');
   const text = `*Weekly brief — ${currentCompany.name}* (week of ${aiDateLabel(aiWeekOf())})\n${head}\n\n` + S.map(s => `${s.icon} *${s.title}*\n` + s.lines.map(x => '• ' + x).join('\n')).join('\n\n');
   return { weekOf:aiWeekOf(), at:new Date().toISOString(), head, sections:S, text, asOf:end };
 }
@@ -74608,7 +74675,7 @@ function aiHealth(){
     const { bal:owed, late:od } = rbOwed(), share = owed ? od/owed : 0;
     parts.push({ k:'recv', label:'Customers paying on time', max:20, got: Math.round(20*(1-Math.min(1, share*1.5))), tip: od ? `${aiMoney(od)} of ${aiMoney(owed)} owed to you is overdue` : 'Nothing overdue from customers', go:'ai:credit' });
     // 3 GST (15)
-    let gOver = 0; try{ gOver = gstccReturns().filter(o => !(o.rec && (o.rec.filedOn || o.rec.status==='filed')) && o.due && o.due < today && !o.optional).length; }catch(e){}
+    let gOver = 0; try{ gOver = rbRetLate().length; }catch(e){ console.error(e); }
     parts.push({ k:'gst', label:'GST returns filed', max:15, got: gOver===0 ? 15 : gOver<=2 ? 9 : 3, tip: gOver ? `${gOver} return${gOver===1?'':'s'} past due (mark the filed ones in GST)` : 'No returns overdue', go:'gst' });
     // 4 up to date (15)
     const last = aiLastDataDate(), lag = last ? aiDays(last, today) : 999;
@@ -74651,8 +74718,8 @@ function aiInbox(){
     const mk = aiCloseDefaultMonth(), acc = aiAccrualSuggestions(mk), rev = aiAccrualReversals(mk);
     if(rev.length) push({ key:'rev|'+mk, sev:'med', icon:'↩', title:`Reverse ${rev.length} accrual${rev.length===1?'':'s'} from last month`, detail:'So the real bills are not counted twice', act:['Reverse now','tab:close'] });
     if(acc.length) push({ key:'acc|'+mk, sev:'low', icon:'🗓', title:`${acc.length} accrual${acc.length===1?'':'s'} suggested for ${aiMonthLabel(mk, true)}`, detail:`${aiMoney(acc.reduce((s,a) => s+a.amount, 0))} of regular costs not yet entered`, act:['Review','tab:close'] });
-    let gOver = []; try{ gOver = gstccReturns().filter(o => !(o.rec && (o.rec.filedOn || o.rec.status==='filed')) && o.due && !o.optional && o.due <= addDays(today, 5)); }catch(e){}
-    if(gOver.length) push({ key:'gst', sev: gOver.some(o => o.due < today) ? 'high' : 'med', icon:'⏰', title: gOver.some(o => o.due < today) ? `${gOver.filter(o => o.due < today).length} GST return${gOver.filter(o => o.due < today).length===1?'':'s'} overdue` : `${gOver[0].form} due ${aiDateLabel(gOver[0].due)}`, detail:'Late fee runs every day — mark returns you already filed', act:['Open GST','go:gst'] });
+    let gOver = []; try{ gOver = rbReturns().filter(o => !o.done && o.due <= addDays(today, 5)).sort((a,b) => a.due<b.due ? -1 : 1); }catch(e){ console.error(e); }
+    if(gOver.length) push({ key:'gst', sev: gOver.some(o => o.due < today) ? 'high' : 'med', icon:'⏰', title: gOver.some(o => o.due < today) ? `${gOver.filter(o => o.due < today).length} ${rbRetName(gOver.filter(o => o.due < today).length)} overdue` : `${gOver[0].form || gOver[0].title} due ${aiDateLabel(gOver[0].due)}`, detail:'Late fee runs every day — mark returns you already filed', act:rbIsIndia() ? ['Open GST','go:gst'] : ['Open','go:cos'] });
     const h = aiHealth(); const bank = h.parts.find(p => p.k==='bank');
     if(bank && bank.got < 14) push({ key:'bank', sev:'low', icon:'✓', title:'Tick off your bank entries', detail:bank.tip, act:['Reconcile','go:reconcile'] });
     if(aiBriefNeedsLook()) push({ key:'brief|'+aiWeekOf(), sev:'low', icon:'📬', title:'Your weekly brief is ready', detail:br.head, act:['Read it','tab:brief'] });
@@ -75928,7 +75995,7 @@ function uaeVatPeriodFor(date){
   return { key:sk, from:sk+'-01', to, label: sk===ek ? `${uaeMonShort(sk)} ${sk.slice(0,4)}` : `${uaeMonShort(sk)} – ${uaeMonShort(ek)} ${ek.slice(0,4)}`, due:addDays(to, 28) };
 }
 // returns are due only once the company is VAT-registered and for periods its books cover
-function uaeVatStart(){ const co = currentCompany || {}; if(!uaeTrnOk(co.trn)) return '9999-12-31'; const first = (state.vouchers||[]).reduce((m, v) => !m || v.date < m ? v.date : m, ''); return co.vatRegDate || first || aiToday(); }
+function uaeVatStart(){ const co = currentCompany || {}; if(!uaeTrnOk(co.trn)) return '9999-12-31'; const first = (state.vouchers||[]).reduce((m, v) => !m || v.date < m ? v.date : m, ''); return [co.vatRegDate, first].filter(Boolean).sort().pop() || aiToday(); } // the later of the registration and the first entry in the books
 function uaeVatDueFor(p){ return p.to >= uaeVatStart(); }
 function uaeVatPeriods(n){
   const out = []; let d = aiToday(), g = 0;
@@ -76340,7 +76407,7 @@ const UAE_VAT_TABS = [['home','Overview'],['return','VAT 201 return'],['register
 function uaePill(kind, text){ return `<span class="uae-pill is-${kind}">${escapeHtml(text)}</span>`; }
 function uaePerStatus(p){
   const f = uaeTax().filed[p.key], d = uaeDaysTo(p.due), today = aiToday();
-  if(!f && !uaeVatDueFor(p)) return { k:'muted', t: uaeTrnOk(currentCompany.trn) ? 'Before VAT registration' : 'Not VAT-registered' };
+  if(!f && !uaeVatDueFor(p)) return { k:'muted', t: uaeTrnOk(currentCompany.trn) ? (currentCompany.vatRegDate && p.to < currentCompany.vatRegDate ? 'Before VAT registration' : 'Before your books begin') : 'Not VAT-registered' };
   if(f) return { k:'ok', t:`Filed ${f.filedOn ? uaeDate(f.filedOn) : ''}`.trim() };
   if(today <= p.to) return { k:'muted', t:'Open period' };
   if(d < 0) return { k:'bad', t:`Overdue by ${-d} day${-d===1?'':'s'}` };
@@ -76348,7 +76415,7 @@ function uaePerStatus(p){
 }
 function uaeCurrentReturn(){
   // the oldest unfiled closed period, else the open one
-  const ps = uaeVatPeriods(8), t = uaeTax().filed, today = aiToday();
+  const ps = uaeVatPeriods(15), t = uaeTax().filed, today = aiToday();
   return ps.slice().reverse().find(p => !t[p.key] && p.to < today && uaeVatDueFor(p)) || ps[0];
 }
 function viewUaeVat(){
@@ -76366,7 +76433,7 @@ function uaeVatHome(){
   const ct = lastFy ? uaeCtEstimate(lastFy, { sbr:true, qfzp:!!co.uaeQfzp }) : null;
   const pct = Math.min(100, th.taxable / th.mandatory * 100);
   const att = [];
-  ps.filter(p => !uaeTax().filed[p.key] && p.to < aiToday() && uaeVatDueFor(p)).forEach(p => { const d = uaeDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 10 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${uaeDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open return' }); });
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = uaeDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 10 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${uaeDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open return' }); });
   fixes.forEach(f => att.push({ k:'warn', t:f.title, a: f.fix==='settings' ? 'vt:settings' : 'vt:register', b:'Fix' }));
   if(!uaeTrnOk(co.trn) && th.taxable >= th.mandatory) att.push({ k:'bad', t:`Taxable supplies of ${uaeAed(th.taxable)} in 12 months — VAT registration is mandatory`, a:'vt:rules', b:'Rules' });
   if(bd.length) att.push({ k:'mid', t:`${bd.length} unpaid invoice${bd.length===1?'':'s'} over 6 months old — bad-debt relief of ${uaeAed(bd.reduce((s, x) => s + x.vat, 0))} may be claimed`, a:'vt:register', b:'See' });
@@ -76580,7 +76647,7 @@ function wireUaeVat(){
   $('uaeSettle')?.addEventListener('click', () => uaePostSettlement(uaeVatPeriods(12).find(p => p.key===uaeUi.per)));
   $('uaePay')?.addEventListener('click', () => uaeRecordPayment(uaeVatPeriods(12).find(p => p.key===uaeUi.per), $('uaePayBank').value, +$('uaePayAmt').value));
   $('uaeFile')?.addEventListener('click', async () => { const per = uaeVatPeriods(12).find(p => p.key===uaeUi.per), r = uaeVat201(per); uaeTax().filed[per.key] = { filedOn:$('uaeFiledOn').value || aiToday(), ref:$('uaeFiledRef').value.trim(), amount:r.net }; if(await uaeSaveTax()){ logAutomation('🏛', `UAE VAT return ${per.label} marked as filed`); toast('Marked as filed', { type:'success' }); } render(); });
-  $('uaeUnfile')?.addEventListener('click', async () => { delete uaeTax().filed[uaeUi.per]; await uaeSaveTax(); render(); });
+  $('uaeUnfile')?.addEventListener('click', async () => { const q = uaeVatPeriods(15).find(x => x.key===uaeUi.per); delete uaeTax().filed[uaeUi.per]; await uaeSaveTax(); if(q) await rbUnmark(`uae|vat-${q.key}|${q.due}`, `vat-${q.key}|${q.due}`); render(); });
   $('uaeRetCsv')?.addEventListener('click', () => { const per = uaeVatPeriods(12).find(p => p.key===uaeUi.per), r = uaeVat201(per); const rows = [['Box','Description','Amount (AED)','VAT (AED)','Adjustment (AED)']].concat(UAE_201_OUT.map(k => [k, UAE_201_LABEL[k], r.B[k].amt, r.B[k].vat, r.B[k].adj])).concat([['8', 'Totals', r.b8.amt, r.b8.vat, r.b8.adj], ['9', UAE_201_LABEL['9'], r.B['9'].amt, r.B['9'].vat, r.B['9'].adj], ['10', UAE_201_LABEL['10'], r.B['10'].amt, r.B['10'].vat, 0], ['11', 'Totals', r.b11.amt, r.b11.vat, r.b11.adj], ['12', UAE_201_LABEL['12'], '', r.due, ''], ['13', UAE_201_LABEL['13'], '', r.rec, ''], ['14', UAE_201_LABEL['14'], '', r.net, '']]);
     uaeDownload(`VAT201_${per.key}.csv`, rows.map(x => x.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n'), 'text/csv'); });
   $('uaeRetPrint')?.addEventListener('click', () => { const t = document.querySelector('.uae-201 table'); const w = window.open('', '_blank'); if(!w || !t){ toast('Allow pop-ups to print'); return; } w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>VAT 201</title><style>${UAE_INV_CSS} input{border:0;font:inherit;text-align:right;width:100%}.linklike{border:0;background:none;font:inherit;padding:0;text-align:left}</style></head><body><h2>${escapeHtml(currentCompany.name)} — VAT 201</h2><p>TRN ${escapeHtml(uaeTrnClean(currentCompany.trn))} · ${escapeHtml((uaeVatPeriods(12).find(p => p.key===uaeUi.per)||{}).label || '')}</p>${t.outerHTML}<script>setTimeout(function(){print()},300)<\/script></body></html>`); w.document.close(); });
@@ -76633,7 +76700,7 @@ function uaeCorpObligations(){
   if(!uaeTrnOk(co.ctTrn)) add({ id:'ctreg', cat:'Tax', title:'Register for corporate tax', due: (co.incorporationDate && co.incorporationDate >= '2024-03-01') ? uaeAddMonthsDate(co.incorporationDate, 3) : null, law:'Federal Decree-Law No. 47 of 2022; FTA Decision No. 3 of 2024', pen:'AED 10,000 for late registration.', how:'Register on EmaraTax and record the corporate tax TRN under VAT & Tax → Settings.', fix:'vat:settings' });
   const fys = uaeFyList(), lastFy = fys.find(f => fyBoundsForLabel(f).end < aiToday());
   if(lastFy){ const ct = uaeCtEstimate(lastFy, { sbr:true, qfzp:!!co.uaeQfzp }); add({ id:'ctret', cat:'Tax', title:`Corporate tax return and payment — ${uaeFyName(lastFy)}`, due:ct.due, freq:'9 months after the year end', law:'Federal Decree-Law No. 47 of 2022', pen:'Late filing and late payment penalties (Cabinet Decision No. 75 of 2023, as amended).', how:`Estimate in the books: ${uaeAed(ct.ct)}. File on EmaraTax.`, fix:'vat:ct' }); }
-  if(uaeTrnOk(co.trn)){ const ps = uaeVatPeriods(6).filter(pp => pp.to < today && !uaeTax().filed[pp.key] && uaeVatDueFor(pp)); ps.forEach(pp => add({ id:'vat-' + pp.key, cat:'Tax', title:`VAT return ${pp.label}`, due:pp.due, freq:'28 days after each period', law:'Federal Decree-Law No. 8 of 2017', pen:'AED 1,000 late filing (AED 2,000 repeat).', how:'Prepare it under VAT & Tax → VAT 201 return.', fix:'vat:return' })); }
+  if(uaeTrnOk(co.trn)){ const ps = rbRetOpen('vat').map(o => o.per); ps.forEach(pp => add({ id:'vat-' + pp.key, cat:'Tax', title:`VAT return ${pp.label}`, due:pp.due, freq:'28 days after each period', law:'Federal Decree-Law No. 8 of 2017', pen:'AED 1,000 late filing (AED 2,000 repeat).', how:'Prepare it under VAT & Tax → VAT 201 return.', fix:'vat:return' })); }
   const ph = uaeEinvPhase(); if(!co.uaeAsp && today < ph.live) add({ id:'einv', cat:'Tax', title:'Appoint an Accredited Service Provider for e-invoicing', due:ph.asp, law:'Ministerial Decisions No. 243 and 244 of 2025', pen:'AED 5,000 a month for not implementing (reported, Cabinet Decision No. 106 of 2025).', how:`E-invoicing goes live for you on ${uaeDate(ph.live)}.`, fix:'vat:einv' });
   // people
   const y = today.slice(0,4);
@@ -78153,7 +78220,7 @@ function afPerStatus(p){
   if(d < 0) return { k:'bad', t:`Overdue by ${-d} day${-d===1 ? '' : 's'}` };
   return { k: d <= 7 ? 'warn' : 'mid', t:`Due in ${d} day${d===1 ? '' : 's'}` };
 }
-function afCurrentReturn(){ const ps = afVatPeriods(8), t = afTax().filed, today = aiToday(); return ps.slice().reverse().find(p => !t[p.key] && p.to < today && afVatDueFor(p)) || ps[0]; }
+function afCurrentReturn(){ const ps = afVatPeriods(15), t = afTax().filed, today = aiToday(); return ps.slice().reverse().find(p => !t[p.key] && p.to < today && afVatDueFor(p)) || ps[0]; }
 function afBanks(){ return state.ledgers.filter(l => ['bank','cash'].includes(bucketOf(l))); }
 function afOpt(list, val, ph){ return (ph ? `<option value="">${ph}</option>` : '') + list.map(l => `<option value="${l.id}" ${val===l.id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join(''); }
 function viewAfTax(){
@@ -78166,8 +78233,8 @@ function viewAfTax(){
 function afTaxHome(){
   const A = afCfg(), s = afSettings(), cur = afCurrentReturn(), r = afVatReturn(cur), st = afPerStatus(cur), ps = afVatPeriods(8), th = afVatThreshold(), ke = rbIsKe();
   const checks = afVatChecks(r), fixes = checks.filter(c => c.lvl==='fix'), fys = afFyList(), lastFy = fys.find(f => fyBoundsForLabel(f).end < aiToday()), curFy = fys[fys.length - 1];
-  const ct = lastFy ? afCtEstimate(lastFy) : null, ctc = curFy ? afCtEstimate(curFy) : null, wht = afWhtRows().filter(x => !x.paid), att = [];
-  ps.filter(p => !afTax().filed[p.key] && p.to < aiToday() && afVatDueFor(p)).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open return' }); });
+  const ct = lastFy ? afCtEstimate(lastFy) : null, ctc = curFy ? afCtEstimate(curFy) : null, wht = rbRetOpen('wht').flatMap(o => o.rows).filter(x => !x.paid), att = [];
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open return' }); });
   fixes.forEach(f => att.push({ k:'warn', t:f.title, a:'vt:' + (f.fix || 'register'), b:'Fix' }));
   if(wht.length) att.push({ k: wht.some(x => x.due < aiToday()) ? 'bad' : 'mid', t:`${wht.length} withholding tax deduction${wht.length===1 ? '' : 's'} (${afMoney(wht.reduce((a, x) => a + x.wht, 0))}) not yet remitted to ${A.auth}`, a:'vt:wht', b:'Remit' });
   if(ctc) ctc.inst.filter(x => x.paid < x.amt - 1 && x.due >= afAddDays(aiToday(), -60) && afDaysTo(x.due) <= 45).forEach(x => att.push({ k: x.due < aiToday() ? 'bad' : 'mid', t:`${ke ? 'Instalment tax' : 'Provisional tax'} ${x.n} for ${uaeFyName(curFy)} — ${afMoney(x.amt - x.paid)} due ${afDate(x.due)}`, a:'vt:ct', b:'Open' }));
@@ -78381,7 +78448,7 @@ function wireAfTax(){
   $('afSettle')?.addEventListener('click', () => afPostSettlement(per()));
   $('afPayVat')?.addEventListener('click', () => afRecordVatPayment(per(), +$('afPayAmt').value, $('afPayBank').value));
   $('afFile')?.addEventListener('click', async () => { const p = per(), r = afVatReturn(p); afTax().filed[p.key] = { filedOn:$('afFiledOn').value || aiToday(), ref:$('afFiledRef').value.trim(), amount:r.net }; if(await afSaveTax()){ logAutomation('🧾', `VAT return ${p.label} marked as filed`); toast('Marked as filed', { type:'success' }); } rr(); });
-  $('afUnfile')?.addEventListener('click', async () => { delete afTax().filed[per().key]; await afSaveTax(); rr(); });
+  $('afUnfile')?.addEventListener('click', async () => { const p = per(); delete afTax().filed[p.key]; await afSaveTax(); await rbUnmark(`af|vat|${p.due}`, `vat|${p.due}`); rr(); });
   document.querySelectorAll('[data-af-reg]').forEach(b => b.addEventListener('click', () => { afUi.reg = b.dataset.afReg; afUi.regEdit = null; rr(); }));
   $('afRegMore')?.addEventListener('click', () => { afUi.regN += 120; rr(); });
   document.querySelectorAll('[data-af-regedit]').forEach(b => b.addEventListener('click', () => { afUi.regEdit = b.dataset.afRegedit; rr(); setTimeout(() => $('afRegIn')?.focus(), 30); }));
@@ -86197,7 +86264,8 @@ function usTaxHome(){
   const f = usCurFy(), e = usCtEstimate(f), nx = usNexus(), need = nx.filter(x => x.status==='register'), near = nx.filter(x => x.status==='near'), att = [];
   const curFy = usFyOf(aiToday()), ec = usCtEstimate(curFy);
   need.forEach(x => att.push({ k:'bad', t:`${x.name}: ${x.phys ? x.phys.toLowerCase() + ' — physical nexus' : `sales of ${usM(x.best.sales)} passed the ${usM(x.nexus)} economic-nexus threshold`} — register for sales tax`, a:'vt:nexus', b:'Nexus' }));
-  Object.keys(usTax().reg).filter(c => usTax().reg[c].on).forEach(c => usStPeriods(c, 6).filter(p => p.to < aiToday() && !usTax().filed[p.key]).forEach(p => { const d = usDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`${usStateName(c)} sales tax return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${usDate(p.due)}`} · ${usM(usStReturn(p).tax)}`, a:`st:${c}`, b:'Open' }); }));
+  Object.keys(usTax().reg).filter(c => usTax().reg[c].on).forEach(c => rbRetOpen('vat', c).map(o => o.per).forEach(p => { const d = usDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`${usStateName(c)} sales tax return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${usDate(p.due)}`} · ${usM(usStReturn(p).tax)}`, a:`st:${c}`, b:'Open' }); }));
+  rbRetOpen('941').filter(o => o.due < aiToday()).forEach(o => att.push({ k:'bad', t:`${o.title} — overdue by ${-usDaysTo(o.due)} days`, a:'tab:payroll', b:'Payroll' }));
   ec.inst.filter(x => x.paid < x.amt - 1 && usDaysTo(x.due) <= 45 && usDaysTo(x.due) >= -90).forEach(x => att.push({ k: x.due < aiToday() ? 'bad' : 'mid', t:`Federal estimated tax installment ${x.n} — ${usM(x.amt - x.paid)} due ${usDate(x.due)} (EFTPS)`, a:'vt:income', b:'Open' }));
   if(usDaysTo(e.retDue) >= -1 && usDaysTo(e.retDue) <= 120) att.push({ k:'mid', t:`${e.form} for ${f.label} due ${usDate(e.retDue)} (extension with Form 7004 to ${usDate(e.extDue)})`, a:'vt:income', b:'Open' });
   const y = +aiToday().slice(0,4), n99 = us1099(aiToday().slice(5,7) <= '02' ? y - 1 : y).filter(x => x.need && !x.tin); if(n99.length) att.push({ k:'warn', t:`${n99.length} vendor${n99.length===1 ? '' : 's'} need a Form W-9 / TIN before 1099s are filed (backup withholding 24% applies without one)`, a:'vt:f1099', b:'1099s' });
@@ -86216,7 +86284,7 @@ function usCalendarList(L){ return L.length ? `<ul class="us-tl">${L.map(x => `<
 function usFedCalendar(){
   const y = +aiToday().slice(0,4), ent = usEntity(), out = [], add = (due, t, form) => out.push({ due:usBiz(due), t, form });
   [y - 1, y, y + 1].forEach(Y => {
-    add(`${Y}-01-31`, `Forms W-2 / W-3 to SSA and employees; 1099-NEC to IRS and payees (${Y - 1})`, 'W-2, W-3, 1099-NEC'); add(`${Y}-01-31`, `Form 940 (FUTA) for ${Y - 1}; Form 941 for Q4 ${Y - 1}`, '940, 941');
+    add(`${Y}-01-31`, `Forms W-2 / W-3 to SSA and employees; 1099-NEC to IRS and payees (${Y - 1})`, 'W-2, W-3, 1099-NEC'); add(`${Y}-01-31`, `Form 940 (FUTA) for ${Y - 1}`, '940');
     add(`${Y}-02-28`, `Forms 1099-MISC to IRS on paper (${Y - 1}) — 31 Mar if e-filed`, '1099-MISC'); add(`${Y}-03-31`, `1099s e-filed with the IRS (IRIS / FIRE)`, '1099-MISC/INT/DIV');
     [[4,30,1],[7,31,2],[10,31,3]].forEach(([m, d, q]) => add(`${Y}-${String(m).padStart(2,'0')}-${d}`, `Form 941 — Q${q} ${Y}`, '941'));
     if(ent==='scorp' || ent==='partnership') add(`${Y}-03-15`, `${ent==='scorp' ? 'Form 1120-S' : 'Form 1065'} and Schedules K-1 (${Y - 1}); extension Form 7004`, ent==='scorp' ? '1120-S' : '1065');
@@ -86353,7 +86421,7 @@ function wireUsTax(){
   document.addEventListener('click', async ev => {
     const t = ev.target; if(!t || !t.closest || typeof view==='undefined' || view!=='ustax' || !rbIsUs()) return;
     const vt = t.closest('[data-us-vt]'); if(vt){ usUi.vt = vt.dataset.usVt; rr(); return; }
-    const go = t.closest('[data-us-go]'); if(go){ const [k, v] = go.dataset.usGo.split(':'); if(k==='vt') usUi.vt = v; if(k==='st'){ usUi.vt = 'sales'; usUi.st = v; } rr(); return; }
+    const go = t.closest('[data-us-go]'); if(go){ const [k, v] = go.dataset.usGo.split(':'); if(k==='tab'){ goToTab(v); return; } if(k==='vt') usUi.vt = v; if(k==='st'){ usUi.vt = 'sales'; usUi.st = v; } rr(); return; }
     const sst = t.closest('[data-us-set-st]'); if(sst){ usUi.st = sst.dataset.usSetSt; rr(); return; }
     const a = t.closest('[data-us-act]'); if(!a) return; const act = a.dataset.usAct, T = usTax();
     if(isReadOnlyMode() && !['csv1099'].includes(act)){ toast(readOnlyToastMessage()); return; }
@@ -89475,16 +89543,18 @@ function giCalendar(){
 function giCalList(L){ return L.length ? `<ul class="us-tl">${L.map(x => `<li><span class="us-due">${giDate(x.due)}</span><span><b>${escapeHtml(x.t)}</b><small>${escapeHtml(x.form || '')}</small></span>${uaePill(giDaysTo(x.due) < 0 ? 'bad' : giDaysTo(x.due) <= 14 ? 'warn' : 'muted', giDaysTo(x.due) < 0 ? 'past' : `${giDaysTo(x.due)} days`)}</li>`).join('')}</ul>` : '<p class="muted">Nothing due.</p>'; }
 function giAttention(){
   const ie = rbIsIe(), T = giTax(), att = [], today = aiToday(), co = currentCompany || {};
-  if(co.giVatOn!==false) giVatPeriods(8).filter(p => p.to < today && !T.vatFiled[p.key] && p.from >= ((co.booksFrom || '2000-01-01').slice(0,10))).forEach(p => { const d = giDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 10 ? 'warn' : 'mid', t:`${ie ? 'VAT3' : 'VAT return'} ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${giDate(p.due)}`} · ${giM(ie ? giVatReturn(p).t3 - giVatReturn(p).t4 : giVatReturn(p).b5)}`, a:'vt:vat:' + p.key, b:'Open' }); });
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = giDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 10 ? 'warn' : 'mid', t:`${ie ? 'VAT3' : 'VAT return'} ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${giDate(p.due)}`} · ${giM(ie ? giVatReturn(p).t3 - giVatReturn(p).t4 : giVatReturn(p).b5)}`, a:'vt:vat:' + p.key, b:'Open' }); });
   const th = giVatThreshold(); if(co.giVatOn===false && th.pct >= 80) att.push({ k: th.pct >= 100 ? 'bad' : 'warn', t:`Taxable turnover ${giM0(th.t)} in the last 12 months — ${th.pct >= 100 ? 'over' : Math.round(th.pct) + '% of'} the ${giM0(th.lim)} VAT registration threshold`, a:'vt:settings', b:'Settings' });
   giFyList().slice(0, 2).forEach(f => { const e = giCt(f); e.inst.filter(i => i.amt > 1 && giDaysTo(i.due) <= 60 && giDaysTo(i.due) >= -120).forEach(i => { if(e.paid >= e.inst.filter(x => x.due <= i.due).reduce((s, x) => s + x.amt, 0) - 1) return; att.push({ k: i.due < today ? 'bad' : 'mid', t:`${ie ? (i.bal ? 'Corporation tax balance' : 'Preliminary tax') : 'Corporation tax'} ${giM(i.amt)} for ${f.label} due ${giDate(i.due)}`, a:'vt:ct:' + f.start, b:'Open' }); }); if(e.s455) att.push({ k:'warn', t:`Overdrawn directors’ loan ${giM(e.dla)} at ${giDate(f.end)} — section 455 tax ${giM(e.s455)} unless repaid within 9 months`, a:'vt:ct:' + f.start, b:'CT600' }); });
-  if(giSubs().length){ const pk = giCisPeriod(giAddMonths(today, -1)), m = giCisMonth(pk); if(m.rows.length && !T.cisFiled[pk]) att.push({ k: m.due < today ? 'bad' : 'mid', t:`${ie ? 'RCT' : 'CIS'} return ${m.label}: ${giM(m.ded)} deducted, due ${giDate(m.due)}`, a:'vt:cis', b:'Open' }); }
+  rbRetOpen('cis').map(o => o.per).forEach(m => { att.push({ k: m.due < today ? 'bad' : 'mid', t:`${ie ? 'RCT' : 'CIS'} return ${m.label}: ${giM(m.ded)} deducted, ${m.due < today ? `overdue by ${-giDaysTo(m.due)} days` : `due ${giDate(m.due)}`}`, a:'vt:cis', b:'Open' }); });
+  rbRetOpen('mtd').forEach(o => att.push({ k:o.late ? 'bad' : 'mid', t:`${o.title} — ${o.late ? `overdue by ${-giDaysTo(o.due)} days` : `due ${giDate(o.due)}`}`, a:'vt:mtd', b:'Open' }));
+  rbRetOpen('oss').concat(rbRetOpen('ct61'), rbRetOpen('paye').filter(o => o.late)).forEach(o => att.push({ k:o.late ? 'bad' : 'mid', t:`${o.title} — ${o.late ? `overdue by ${-giDaysTo(o.due)} days` : `due ${giDate(o.due)}`}`, a:o.kind==='ct61' ? 'vt:ct' : 'vt:vat', b:'Open' }));
   if(!ie && !co.gbUtr) att.push({ k:'warn', t:'No corporation tax UTR recorded — add it in Settings', a:'vt:settings', b:'Settings' });
   if(ie && !co.ieVat) att.push({ k:'warn', t:'No Irish VAT / tax reference recorded — add it in Settings', a:'vt:settings', b:'Settings' });
   return att;
 }
 function giTaxHome(){
-  const f = giCurFy(), e = giCt(f), ie = rbIsIe(), att = giAttention(), next = giVatPeriods(4).find(p => !giTax().vatFiled[p.key] && p.to < aiToday()) || giVatPeriods(1)[0], vr = giVatReturn(next), th = giVatThreshold();
+  const f = giCurFy(), e = giCt(f), ie = rbIsIe(), att = giAttention(), next = (rbRetOpen('vat').pop() || {}).per || giVatPeriods(1)[0], vr = giVatReturn(next), th = giVatThreshold();
   return `<div class="uae-hero ${ie ? 'ie-hero' : 'gb-hero'}"><div class="uae-hero-l"><span class="uae-flag" aria-hidden="true">${ie ? '🇮🇪' : '🇬🇧'}</span><div><p class="uae-k">${e.form} · ${escapeHtml(f.label)}</p><h2>${giM(e.net)} corporation tax</h2><p>Taxable profit ${giM(e.ttp)} · ${ie ? '12.5% trading / 25% passive' : `effective rate ${e.rate}%`} · return due ${giDate(e.retDue)}</p></div></div>
       <div class="uae-hero-k"><button type="button" class="uae-k2" data-gi-go="vt:ct"><span>Profit before tax</span><b>${giM0(e.b.pbt)}</b></button>
       <button type="button" class="uae-k2" data-gi-go="vt:vat:${next.key}"><span>${ie ? 'VAT3' : 'VAT'} ${escapeHtml(next.label)}</span><b>${giM0(ie ? vr.t3 - vr.t4 : vr.b5)}</b></button>
@@ -90669,7 +90739,7 @@ giCorpObligations = (o => function(){
   if(giUnincorp() && giEntity()!=='llp'){
     L = []; const add = (id, t, due, cat, form) => L.push({ id, t, due, cat, form, done:C.done[id] });
     giFyList().slice(0, 2).forEach(f => { const e = giCt(f); let cum = 0; (e.inst || []).forEach(i => { cum += i.amt; add(`sa-${e.form}-${i.due}`, `${i.lab || 'Tax payment'}`, i.due, ie ? 'Revenue' : 'HMRC', e.form); if(e.paid >= cum - 1 && i.amt > 0) L[L.length - 1].done = L[L.length - 1].done || 'paid'; }); add(`ret-${e.retDue}`, `${e.sa ? e.sa.form : e.form} — ${e.sa ? e.sa.label : f.label}`, e.retDue, ie ? 'Revenue' : 'HMRC', e.form); });
-    if(!ie && giEntity()==='sole'){ const ty = gbTaxYear(today.slice(0,7)), st = gbMtdStatus(ty); if(st.req) gbMtdQuarters(ty).forEach(q => add(`mtd-${q.key}`, `MTD for Income Tax quarterly update Q${q.q} ${gbTyLabel(ty)}`, q.due, 'HMRC', 'MTD ITSA')); }
+    if(!ie && giEntity()==='sole'){ const ty = gbTaxYear(today.slice(0,7)), st = gbMtdStatus(ty); if(st.req) gbMtdQuarters(ty).forEach(q => add(`mtd-${q.key}`, `MTD for Income Tax quarterly update Q${q.q} ${gbTyLabel(ty)}`, q.due, 'HMRC', 'MTD ITSA')); L.forEach(x => { if(/^mtd-/.test(x.id)) x.done = x.done || (giTax().mtd || {})[x.id.slice(4)]; }); }
     L = L.filter((x, i, a) => a.findIndex(y => y.id===x.id)===i);
   } else L = o.apply(this, arguments);
   if(giIsCo() || giEntity()==='llp'){ giLargeDuties().list.filter(x => x.applies && x.due && x.due >= giAddDays(today, -400)).forEach(x => L.push({ id:x.id, t:x.t, due:x.due, cat: ie ? 'Revenue / CRO / DCEDIY' : 'HMRC / Companies House / DBT', form:x.code.toUpperCase(), done:x.done }));
@@ -92388,10 +92458,10 @@ function rb88TaxOpen(){
     let f = [];
     try{ const b = fyBoundsForLabel(fyLabelForDate(aiToday())); f = auditChecksStatutory({ bounds:b, vouchers:state.vouchers || [] }) || []; }catch(e){ f = []; }
     const tax = f.filter(x => (x.severity==='high' || x.severity==='medium') && /VAT|sales tax|withholding|return|filed|eTIMS|PAYE|941|1099|tax|nexus|filing/i.test(x.category || ''));
-    const overdue = tax.filter(x => /overdue|not (marked )?filed|not remitted/i.test(x.category || ''));
-    return { tax, overdue };
+    const overdue = rbRetLate().map(o => ({ category:'Return Overdue', subject:o.key, message:`${o.title} was due ${rbDate(o.due)}.`, severity:'high' })); // the same list as every other screen
+    return { tax:tax.filter(x => !/((return|declaration|vat3) overdue|not (marked )?filed|not remitted|update not sent)/i.test(x.category || '')).concat(overdue), overdue };
   };
-  try{ return typeof aiCache==='function' ? aiCache('rb88tax|' + (currentCompany && currentCompany.id), run) : run(); }catch(e){ return run(); }
+  try{ return typeof aiCache==='function' ? aiCache('rb88tax|' + (currentCompany && currentCompany.id) + '|' + rbRetLate().length, run) : run(); }catch(e){ return run(); }
 }
 
 /* ---------- 2. health badge ---------- */
@@ -93229,8 +93299,8 @@ afTaxHome = (o => function(){
   if(!rbIsRu()) return o.apply(this, arguments);
   if(afUi.vt==='adv') return ruAdvView();
   const A = afCfg(), s = afSettings(), S = ruSettings(), cur = afCurrentReturn(), r = afVatReturn(cur), st = afPerStatus(cur), ps = afVatPeriods(8), fys = afFyList(), lastFy = fys.find(f => fyBoundsForLabel(f).end < aiToday()), curFy = ruFyCur();
-  const ct = lastFy ? afCtEstimate(lastFy) : null, ctc = curFy ? afCtEstimate(curFy) : null, checks = afVatChecks(r).filter(c => c.lvl==='fix'), wht = afWhtRows().filter(x => !x.paid), att = [], y = +aiToday().slice(0,4);
-  ps.filter(p => !afTax().filed[p.key] && p.to < aiToday() && afVatDueFor(p)).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT declaration ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
+  const ct = lastFy ? afCtEstimate(lastFy) : null, ctc = curFy ? afCtEstimate(curFy) : null, checks = afVatChecks(r).filter(c => c.lvl==='fix'), wht = rbRetOpen('wht').flatMap(o => o.rows).filter(x => !x.paid), att = [], y = +aiToday().slice(0,4);
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT declaration ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
   checks.forEach(f => att.push({ k:'warn', t:f.title, a:'vt:' + (f.fix || 'vat'), b:'Fix' }));
   if(wht.length) att.push({ k: wht.some(x => x.due < aiToday()) ? 'bad' : 'mid', t:`${wht.length} amount(s) withheld as tax agent (${afMoney(wht.reduce((a, x) => a + x.wht, 0))}) not yet paid`, a:'vt:wht', b:'Pay' });
   if(ctc) ctc.inst.filter(x => x.paid < x.amt - 1 && x.due >= afAddDays(aiToday(), -60) && afDaysTo(x.due) <= 45).forEach(x => att.push({ k: x.due < aiToday() ? 'bad' : 'mid', t:`${afInstLabel()} ${x.label} ${uaeFyName(curFy)} — ${afMoney(x.amt - x.paid)} due ${afDate(x.due)}`, a:'vt:ct', b:'Open' }));
@@ -94503,8 +94573,8 @@ function saWave(){
 afTaxHome = (o => function(){
   if(!rbIsSa()) return o.apply(this, arguments);
   const A = afCfg(), s = afSettings(), S = saSettings(), cur = afCurrentReturn(), r = afVatReturn(cur), st = afPerStatus(cur), ps = afVatPeriods(8), fys = afFyList(), lastFy = fys.find(f => fyBoundsForLabel(f).end < aiToday()), curFy = saFyCur();
-  const zk = lastFy ? afCtEstimate(lastFy) : null, th = afVatThreshold(), wv = saWave(), wht = afWhtRows().filter(x => !x.paid), att = [];
-  ps.filter(p => !afTax().filed[p.key] && p.to < aiToday() && afVatDueFor(p)).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
+  const zk = lastFy ? afCtEstimate(lastFy) : null, th = afVatThreshold(), wv = saWave(), wht = rbRetOpen('wht').flatMap(o => o.rows).filter(x => !x.paid), att = [];
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
   afVatChecks(r).filter(c => c.lvl==='fix').forEach(f => att.push({ k:'warn', t:f.title, a:'vt:' + (f.fix || 'vat'), b:'Fix' }));
   if(wht.length) att.push({ k: wht.some(x => x.due < aiToday()) ? 'bad' : 'mid', t:`${wht.length} withholding tax deduction(s) (${afMoney(wht.reduce((a, x) => a + x.wht, 0))}) not yet paid — due the 10th`, a:'vt:wht', b:'Pay' });
   if(zk && aiToday() <= zk.retDue && afDaysTo(zk.retDue) <= 150) att.push({ k: afDaysTo(zk.retDue) <= 30 ? 'warn' : 'mid', t:`Zakat and income tax return for ${uaeFyName(lastFy)} due ${afDate(zk.retDue)} — Zakat ${afMoney(zk.zakat)}, income tax ${afMoney(zk.cit)}`, a:'vt:ct', b:'Open' });
@@ -96485,8 +96555,8 @@ afTaxHome = (o => function(){
   if(!rbIsNg()) return o.apply(this, arguments);
   if(afUi.vt==='ca') return ngCaView();
   const A = afCfg(), s = afSettings(), cur = afCurrentReturn(), r = afVatReturn(cur), st = afPerStatus(cur), ps = afVatPeriods(8), fys = afFyList(), lastFy = fys.find(f => fyBoundsForLabel(f).end < aiToday());
-  const ct = lastFy ? afCtEstimate(lastFy) : null, th = afVatThreshold(), wv = ngWave(), wht = afWhtRows().filter(x => !x.paid), att = [], today = aiToday();
-  ps.filter(p => !afTax().filed[p.key] && p.to < today && afVatDueFor(p)).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
+  const ct = lastFy ? afCtEstimate(lastFy) : null, th = afVatThreshold(), wv = ngWave(), wht = rbRetOpen('wht').flatMap(o => o.rows).filter(x => !x.paid), att = [], today = aiToday();
+  rbRetOpen('vat').map(o => o.per).forEach(p => { const d = afDaysTo(p.due); att.push({ k: d < 0 ? 'bad' : d <= 7 ? 'warn' : 'mid', t:`VAT return ${p.label} — ${d < 0 ? `overdue by ${-d} days` : `due ${afDate(p.due)} (${d} days)`}`, a:`ret:${p.key}`, b:'Open' }); });
   afVatChecks(r).filter(c => c.lvl==='fix').forEach(f => att.push({ k:'warn', t:f.title, a:'vt:' + (f.fix || 'vat'), b:'Fix' }));
   if(wht.length) att.push({ k: wht.some(x => x.due < today) ? 'bad' : 'mid', t:`${wht.length} withholding tax deduction(s) (${afMoney(wht.reduce((a, x) => a + x.wht, 0))}) not yet remitted — due the 21st`, a:'vt:wht', b:'Remit' });
   if(ct && today <= ct.retDue && afDaysTo(ct.retDue) <= 180) att.push({ k: afDaysTo(ct.retDue) <= 30 ? 'warn' : 'mid', t:`Income tax return for ${uaeFyName(lastFy)} due ${afDate(ct.retDue)} — tax ${afMoney(ct.cit)}, ${ct.levyName.toLowerCase()} ${afMoney(ct.levy)}`, a:'vt:ct', b:'Open' });
@@ -99825,7 +99895,7 @@ function x99Law(){ return X99_LAW[x99Cc()] || X99_LAW.KE; }
 function x99NextOpen(p){ const ps = afVatPeriods(14).slice().reverse(), t = afTax().filed; return ps.find(x => x.from > p.to && !t[x.key]) || null; }
 function x99Corrections(){
   const t = afTax().filed, C = x99().corr, cc = x99Cc(), today = x99Today();
-  return afVatPeriods(12).filter(p => t[p.key]).map(p => {
+  return afVatPeriods(12).filter(p => t[p.key] && !t[p.key].auto).map(p => {
     // compare the period's own tax (before any credit brought forward) when a baseline was saved; otherwise the net,
     // ignoring a difference that is only the credit carried in from the previous period
     const f = t[p.key], r = afVatReturn(p), filed = r2(+f.amount || 0), now = r2(r.net), own = r2(r.net + (r.cbf || 0)), c = C[p.key] || null;
@@ -99876,7 +99946,7 @@ function x99BadDebts(){
 
 /* ---------- 4. refund claims ---------- */
 const X99_RFD_ST = [['draft','Draft'],['filed','Applied'],['audit','Under audit / review'],['approved','Approved'],['paid','Paid / offset'],['rejected','Rejected']];
-function x99RefundCandidates(){ const t = afTax().filed, have = new Set(x99().refunds.map(r => r.per)); return afVatPeriods(12).filter(p => t[p.key] && afVatReturn(p).net < -0.5 && !have.has(p.key)); }
+function x99RefundCandidates(){ const t = afTax().filed, have = new Set(x99().refunds.map(r => r.per)); return afVatPeriods(12).filter(p => t[p.key] && !t[p.key].auto && afVatReturn(p).net < -0.5 && !have.has(p.key)); }
 
 /* ---------- 5. Kenya excise duty (Excise Duty Act 2015): monthly return due on the 20th ---------- */
 function x99KexMonths(n){ const out = []; let mk = x99Today().slice(0, 7); for(let k = 0; k < (n || 12); k++){ out.push(mk); mk = aiAddMonths(mk, -1); } return out; }
@@ -101850,6 +101920,8 @@ function vxImpBuild(){
     const date = vxParseDate(v.date);
     if(!date) issues.push('No date'); else if(date==='bad') issues.push(`Can't read the date “${v.date}”`);
     else if(currentCompany.lockDate && date <= currentCompany.lockDate) issues.push('Date is in the locked period');
+    else if(rbBeforeBooks(date)) issues.push(`Date is before your books begin (${rbDate(currentCompany.booksFrom)})`);
+    else if(rbFarAhead(date)) warns.push('Date is more than a year ahead');
     let type = vxParseType(v.type);
     if(type==='bad'){ issues.push(`Unknown voucher type “${v.type}”`); type = ''; }
     const entries = [];
@@ -102518,6 +102590,7 @@ function vxGridCheck(r){
   const issues = [];
   if(!r.date || vxParseDate(r.date)==='bad') issues.push('date');
   else if(currentCompany.lockDate && r.date <= currentCompany.lockDate) issues.push('locked date');
+  else if(rbBeforeBooks(r.date)) issues.push('before your books begin');
   const dr = vxGridResolve(r.dr), cr = vxGridResolve(r.cr), amt = vxParseAmt(r.amt);
   if(!dr) issues.push(r.dr ? `“${r.dr}” not found` : 'Dr ledger');
   if(!cr) issues.push(r.cr ? `“${r.cr}” not found` : 'Cr ledger');
@@ -102546,6 +102619,8 @@ function vxGridOvHtml(){
     <div class="vx-row" style="justify-content:space-between;margin-top:10px;flex-wrap:wrap;gap:8px"><span id="vxGridCount"><span class="pill">✓ ${ready} ready</span>${bad ? ` <span class="pill vx-pill-bad">✕ ${bad} to fix</span>` : ''}</span><span class="vx-row"><button type="button" class="btn small secondary" data-vx-ov="gridAdd">＋ Row</button><button type="button" class="btn small" data-vx-ov="gridPost" ${ready && !isReadOnlyMode() ? '' : 'disabled'}>Post ${ready} voucher${ready===1 ? '' : 's'}</button></span></div>`;
 }
 async function vxPostMany(list, label){
+  const old = list.find(x => rbBeforeBooks(x.date)); if(old){ toast(rbBeforeSay(old.date), { type:'error', duration:9000 }); return { posted:[], pending:[] }; }
+  if(!(await rbFarOk(list.map(x => x.date)))) return { posted:[], pending:[] };
   const now = new Date().toISOString(), posted = [], pending = [];
   list.forEach(x => {
     const entries = x.entries.map(e => ({ ledgerId: e.ledgerId, dr: r2(e.dr), cr: r2(e.cr) }));
@@ -102599,7 +102674,7 @@ function vxBulkOvHtml(){
 function vxBulkChange(v){
   const op = vxOv.op || 'ledger';
   if(op==='ledger'){ if(!vxOv.from || !vxOv.to || vxOv.from===vxOv.to || !v.entries.some(e => e.ledgerId===vxOv.from)) return null; return Object.assign({}, v, { entries: v.entries.map(e => e.ledgerId===vxOv.from ? Object.assign({}, e, { ledgerId: vxOv.to }) : e) }); }
-  if(op==='date'){ let d = vxOv.date || ''; if(!d && Number(vxOv.shift)){ const x = new Date(v.date + 'T00:00:00'); x.setDate(x.getDate() + Number(vxOv.shift)); d = rbLocalYMD(x); } if(!d || d===v.date) return null; if(currentCompany.lockDate && d <= currentCompany.lockDate) return null; return Object.assign({}, v, { date: d }); }
+  if(op==='date'){ let d = vxOv.date || ''; if(!d && Number(vxOv.shift)){ const x = new Date(v.date + 'T00:00:00'); x.setDate(x.getDate() + Number(vxOv.shift)); d = rbLocalYMD(x); } if(!d || d===v.date) return null; if((currentCompany.lockDate && d <= currentCompany.lockDate) || rbBeforeBooks(d)) return null; return Object.assign({}, v, { date: d }); }
   if(op==='narr'){ const t = vxOv.text || '', m = vxOv.nmode || 'set'; let n = v.narration || ''; if(m==='set'){ if(!t) return null; n = t; } else if(m==='append'){ if(!t) return null; n = (n ? n + ' ' : '') + t; } else { if(!vxOv.find || !n.includes(vxOv.find)) return null; n = n.split(vxOv.find).join(t); } if(n===(v.narration || '')) return null; return Object.assign({}, v, { narration: n.slice(0, 240) }); }
   if(op==='cc'){ if((v.costCenterId || '')===(vxOv.cc || '')) return null; const nv = Object.assign({}, v); if(vxOv.cc) nv.costCenterId = vxOv.cc; else delete nv.costCenterId; delete nv.costAllocations; return nv; }
   return null;
@@ -102609,6 +102684,8 @@ function vxBulkPreview(){
   t.ok.forEach(({ v }) => { const nv = vxBulkChange(v); if(!nv) return; n++; if(!eg){ eg = (vxOv.op==='date') ? `e.g. ${rbDate(v.date)} → ${rbDate(nv.date)}` : (vxOv.op==='narr') ? `e.g. “${(nv.narration || '').slice(0, 60)}”` : ''; } });
   if(vxOv.op==='ledger' && vxOv.to && vxOv.from){ const a = ledgerOf(vxOv.from), b = ledgerOf(vxOv.to); if(a && b && vxCat(a)!==vxCat(b)) warn = `${a.name} is ${vxCat(a) || 'a different kind'} but ${b.name} is ${vxCat(b) || 'a different kind'} — check this is right`; }
   if(vxOv.op==='date' && vxOv.date && currentCompany.lockDate && vxOv.date <= currentCompany.lockDate) warn = 'That date is in the locked period';
+  if(vxOv.op==='date' && rbBeforeBooks(vxOv.date)) warn = 'That date is before your books begin';
+  if(vxOv.op==='date' && rbFarAhead(vxOv.date)) warn = 'That date is more than a year ahead';
   return { n, eg, warn };
 }
 async function vxBulkApply(){
@@ -105315,25 +105392,25 @@ let cosEarlier = 0; // filings left out because they fell due before the books b
 // the first day filings are tracked: the user's own choice, else the later of "books from" and the month of the first entry
 function cosFirstEntry(){ let m = ''; for(const v of state.vouchers){ if(v.date && (!m || v.date < m)) m = v.date; } return m; }
 function cosPeriodEnd(t){ const m = [...String(t || '').matchAll(/\b(January|February|March|April|May|June|July|August|September|October|November|December) (\d{4})\b/g)].pop(); return m ? aiMonthEnd(m[2] + '-' + String(['January','February','March','April','May','June','July','August','September','October','November','December'].indexOf(m[1]) + 1).padStart(2, '0')) : ''; }
-function cosTrackFrom(){ const own = cosS().from; if(own) return own; const co = currentCompany || {}, b = co.booksFrom || co.fyStart || '', f = cosFirstEntry(), fm = f ? f.slice(0, 7) + '-01' : cosToday(); return b > fm ? b : fm; }
+function cosTrackFrom(){ return cosS().from || rbBooksStart(); }
 function cosObligations(){
   const out = [], C = cosS(), today = cosToday(), seen = new Set(), start = cosTrackFrom(), auto = !C.from, demo = !!currentCompany && typeof isSharedDemoId==='function' && isSharedDemoId(currentCompany.id), demoTo = afAddDays(today, -45);
   cosEarlier = 0;
   const push = o => { if(!o || !o.title || seen.has(o.key)) return; seen.add(o.key);
-    if(o.due && start && o.due < start && !C.done[o.key] && !/^own\|/.test(o.key)){ if(o.due < today) cosEarlier++; return; } // due before this company's books began
-    if(o.due && auto && !C.done[o.key] && !/^own\|/.test(o.key)){ const pe = cosPeriodEnd(o.title); if(pe && pe < start){ if(o.due < today) cosEarlier++; return; } } // for a month or year before the books began
+    if(!o.ret && o.due && start && o.due < start && !C.done[o.key] && !/^own\|/.test(o.key)){ if(o.due < today) cosEarlier++; return; } // due before this company's books began
+    if(!o.ret && o.due && auto && !C.done[o.key] && !/^own\|/.test(o.key)){ const pe = cosPeriodEnd(o.title); if(pe && pe < start){ if(o.due < today) cosEarlier++; return; } } // for a month or year before the books began
     const same = o.title + '|' + (o.due || ''); if(seen.has(same)) return; seen.add(same); // the same filing listed by two modules
-    const doneOn = C.done[o.key] || (o.done ? (typeof o.done==='string' ? o.done : 'yes') : '') || (demo && o.due && o.due < demoTo ? 'yes' : ''), days = o.due ? cosDays(o.due) : null;
+    const doneOn = C.done[o.key] || (o.done ? (typeof o.done==='string' ? o.done : 'yes') : '') || (!o.ret && demo && o.due && o.due < demoTo ? 'yes' : ''), days = o.due ? cosDays(o.due) : null;
     o.status = doneOn ? 'done' : !o.due ? 'info' : days < 0 ? 'overdue' : days <= 30 ? 'soon' : 'later'; o.days = days; o.doneOn = doneOn; o.owner = C.own[o.key] || ''; o.ev = C.ev[o.key] || null; out.push(o); };
+  try{ rbReturns().forEach(o => push({ key:o.key, title:o.title, cat:o.cat, due:o.due, done:o.done, law:o.law, pen:o.pen, fine:o.fine, ret:true })); }catch(e){ console.error('rbReturns', e); }
   try{
     if(rbIsIndia()){
-      (typeof rocObligationsNow==='function' ? rocObligationsNow() : []).forEach(o => push({ key:'roc|' + o.key, title:o.title || o.form, cat:'Company law', due:o.due, done: o.rec && o.rec.status==='filed' ? (o.rec.filedOn || 'yes') : '', law:'Companies Act 2013', pen: o.kind==='filing' ? 'Additional fee ₹100 a day (MCA)' : '' }));
-      calendarAllDataEvents().filter(e => /gst|tax|roc|itr|epf|esi/i.test(e.type || '')).forEach(e => push({ key:'cal|' + e.type + '|' + e.title + '|' + e.date, title:e.title, cat: /gst/i.test(e.type) ? 'GST' : /roc/i.test(e.type) ? 'Company law' : 'Tax', due:e.date, done: e.done || e.severity==='pastInfo' ? 'yes' : '', law:'', pen: /gst/i.test(e.type) ? 'Late fee ₹50 a day (₹20 nil) + 18% interest' : '' }));
+      (typeof rocObligationsNow==='function' ? rocObligationsNow() : []).forEach(o => push({ key:'roc|' + o.key, title:o.title || o.form, cat:'Company law', due:o.due, done: o.rec && o.rec.status==='filed' ? (o.rec.filedOn || 'yes') : '', law:'Companies Act 2013', pen: o.kind==='filing' ? 'Additional fee ₹100 a day (MCA)' : '', fine: o.status==='overdue' ? rocLateFee(o, today).amt : 0 }));
       cosIndiaDues(today).forEach(push);
-    } else if(rbIsUae()) uaeCorpObligations().forEach(o => push({ key:'uae|' + o.key, title:o.title, cat:o.cat, due:o.due, done:o.done, law:o.law, pen:o.pen }));
-    else if(rbIsUs()){ const D = (usCorp() || {}).done || {}; usCorpObligations().filter(o => !o.due || o.due >= afAddDays(today, -400)).forEach(o => push({ key:'us|' + o.id, title:o.t || o.title, cat:o.cat, due:o.due, done:D[o.id] || '', law:o.law, pen:'' })); }
-    else if(rbIsGi()) giCorpObligations().forEach(o => push({ key:'gi|' + o.id, title:o.t || o.title, cat:o.cat, due:o.due, done:o.done || '', law:o.form || '', pen: /CS01|confirmation/i.test(o.t || '') ? 'Offence; company can be struck off' : /accounts|AA\b/i.test(o.t || '') ? 'Late filing penalty £150 to £1,500' : '' }));
-    else if(rbIsAf()) afCorpObligations().forEach(o => push({ key:'af|' + o.key, title:o.title, cat:o.cat, due:o.due, done:o.done, law:o.law, pen:o.pen }));
+    } else if(rbIsUae()) uaeCorpObligations().filter(o => !/^vat-/.test(o.key)).forEach(o => push({ key:'uae|' + o.key, title:o.title, cat:o.cat, due:o.due, done:o.done, law:o.law, pen:o.pen }));
+    else if(rbIsUs()){ const D = (usCorp() || {}).done || {}; usCorpObligations().filter(o => !/^Fed\|Form 941 — Q/.test(o.id) && (!o.due || o.due >= afAddDays(today, -400))).forEach(o => push({ key:'us|' + o.id, title:o.t || o.title, cat:o.cat, due:o.due, done:D[o.id] || '', law:o.law, pen:'' })); }
+    else if(rbIsGi()) giCorpObligations().filter(o => !/^mtd-/.test(o.id)).forEach(o => push({ key:'gi|' + o.id, title:o.t || o.title, cat:o.cat, due:o.due, done:o.done || '', law:o.form || '', pen: /CS01|confirmation/i.test(o.t || '') ? 'Offence; company can be struck off' : /accounts|AA\b/i.test(o.t || '') ? 'Late filing penalty £150 to £1,500' : '' }));
+    else if(rbIsAf()) afCorpObligations().filter(o => !/^vat\|/.test(o.key)).forEach(o => push({ key:'af|' + o.key, title:o.title, cat:o.cat, due:o.due, done:o.done, law:o.law, pen:o.pen }));
   }catch(e){ console.error('cosObligations', e); }
   (C.custom || []).forEach(o => push({ ...o, key:'own|' + o.id, cat:o.cat || 'Own' }));
   return out.filter(o => !o.due || o.status!=='done' || cosDays(o.due) >= -400).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
@@ -105350,23 +105427,91 @@ function cosIndiaDues(today, ahead){
     if(d.TCS) L.push({ key:'in|tcs|' + mk, title:`TCS payment for ${ml(mk)}`, cat:'TDS', due:tdsDueDateForDeductionMonth(y, m - 1), law:'Income-tax Act', pen:'Interest 1% a month' });
     if(p.pf > 0) L.push({ key:'in|pf|' + mk, title:`PF (ECR) payment for ${ml(mk)}`, cat:'Payroll', due:`${aiAddMonths(mk, 1)}-15`, law:'EPF Scheme — by the 15th', pen:'Interest 12% a year plus damages' });
     if(p.esi > 0) L.push({ key:'in|esi|' + mk, title:`ESI payment for ${ml(mk)}`, cat:'Payroll', due:`${aiAddMonths(mk, 1)}-15`, law:'ESI Regulations — by the 15th', pen:'Interest 12% a year' });
-    const qm = Math.ceil(m / 3) * 3, qk = `${y}-${String(qm).padStart(2, '0')}`, q = Q.get(qk) || {}; if(d.TDS) q.s = 1; if(p.tds > 0) q.e = 1; if(d.TCS) q.c = 1; Q.set(qk, q); });
-  Q.forEach((q, qk) => { const y = +qk.slice(0, 4), m = +qk.slice(5), due = `${m===12 ? y + 1 : y}-${QE[m]}`, lab = `quarter to ${ml(qk)}`, n = act25(qk);
-    if(q.s) L.push({ key:'in|qs|' + qk, title:`TDS return ${n ? 'Form 140 (was 26Q)' : 'Form 26Q'} — ${lab}`, cat:'TDS', due, law:'Quarterly TDS statement', pen:'Late fee ₹200 a day' });
-    if(q.e) L.push({ key:'in|qe|' + qk, title:`Salary TDS return ${n ? 'Form 138 (was 24Q)' : 'Form 24Q'} — ${lab}`, cat:'TDS', due, law:'Quarterly TDS statement', pen:'Late fee ₹200 a day' });
-    if(q.c) L.push({ key:'in|qc|' + qk, title:`TCS return ${n ? 'Form 143 (was 27EQ)' : 'Form 27EQ'} — ${lab}`, cat:'TDS', due:m===12 ? `${y + 1}-01-15` : `${y}-${{ 3:'05-15', 6:'07-15', 9:'10-15' }[m]}`, law:'Quarterly TCS statement', pen:'Late fee ₹200 a day' }); });
+    const qm = Math.ceil(m / 3) * 3, qk = `${y}-${String(qm).padStart(2, '0')}`, q = Q.get(qk) || {}; if(d.TDS) q.s = (q.s || 0) + d.TDS; if(p.tds > 0) q.e = (q.e || 0) + p.tds; if(d.TCS) q.c = (q.c || 0) + d.TCS; Q.set(qk, q); });
+  Q.forEach((q, qk) => { const y = +qk.slice(0, 4), m = +qk.slice(5), due = `${m===12 ? y + 1 : y}-${QE[m]}`, lab = `quarter to ${ml(qk)}`, n = act25(qk), fine = (on, tax) => on < today ? r2(Math.min(tax, 200 * -cosDays(on))) : 0;
+    if(q.s) L.push({ key:'in|qs|' + qk, title:`TDS return ${n ? 'Form 140 (was 26Q)' : 'Form 26Q'} — ${lab}`, cat:'TDS', due, law:'Quarterly TDS statement', pen:'Late fee ₹200 a day, at most the tax of the quarter', fine:fine(due, q.s) });
+    if(q.e) L.push({ key:'in|qe|' + qk, title:`Salary TDS return ${n ? 'Form 138 (was 24Q)' : 'Form 24Q'} — ${lab}`, cat:'TDS', due, law:'Quarterly TDS statement', pen:'Late fee ₹200 a day, at most the tax of the quarter', fine:fine(due, q.e) });
+    const cd = m===12 ? `${y + 1}-01-15` : `${y}-${{ 3:'05-15', 6:'07-15', 9:'10-15' }[m]}`; if(q.c) L.push({ key:'in|qc|' + qk, title:`TCS return ${n ? 'Form 143 (was 27EQ)' : 'Form 27EQ'} — ${lab}`, cat:'TDS', due:cd, law:'Quarterly TCS statement', pen:'Late fee ₹200 a day, at most the tax of the quarter', fine:fine(cd, q.c) }); });
   // advance tax: only the next instalment (whether it applies depends on the year's tax, so it is never counted as late)
   const y = +today.slice(0, 4), nx = [`${y}-03-15`, `${y}-06-15`, `${y}-09-15`, `${y}-12-15`, `${y + 1}-03-15`].find(d => d >= today);
   (ahead ? [0, 1].flatMap(n => ['03-15','06-15','09-15','12-15'].map(x => `${y + n}-${x}`)).filter(d => d >= today) : [nx]).forEach(nx => {L.push({ key:'in|adv|' + nx, title:'Advance tax instalment — if tax for the year is ₹10,000 or more', cat:'Income tax', due:nx, law:'Income-tax Act — 15 June, September, December and March', pen:'Interest 1% a month' }); });
   if(/company|limited|llp|\bltd\b/i.test((currentCompany || {}).constitution || '')){ const fy = today >= `${y}-04-01` ? y : y - 1; L.push({ key:'in|itr|' + fy, title:`Income-tax return for the year ended 31 March ${fy}`, cat:'Income tax', due:`${fy}-10-31`, law:'Companies and audited businesses — 31 October', pen:'Late fee up to ₹5,000 plus interest' }); }
   return L;
 }
+/* ---------- h143: one list of the returns a company has to file. Every screen that counts late returns reads it: the tax
+   screens, Compliance OS, the calendar, the Dashboard, Financial OS, reminders and Reko.
+   A return is filed when the tax screen says so, or when it was marked done in Compliance OS. The mark is carried over to
+   the tax screen when it is read (kept apart in autoMarks, so Undo takes it back); nothing in the books changes. ---------- */
+function rbBooksStart(){ const co = currentCompany || {}, b = co.booksFrom || co.fyStart || '', f = cosFirstEntry(), fm = f ? f.slice(0, 7) + '-01' : cosToday(); return b > fm ? b : fm; }
+function rbDemoFiled(due, us){ return !!currentCompany && typeof isSharedDemoId==='function' && isSharedDemoId(currentCompany.id) && !!due && due < afAddDays(cosToday(), us ? 0 : -45); } // sample companies: older returns count as filed (the five states of the US sample file every month, so there as soon as they are due)
+let rbCarryOn = false, rbCarryT = null, rbCarrySig = '';
+function rbRetRows(){ // one row for each period: f, k = where the tax screen keeps its own "filed" mark
+  const L = [], co = currentCompany || {}, today = cosToday(), lo = afAddDays(today, -400), start = rbBooksStart(), ml = mk => aiMonthLabel(mk, true);
+  const add = o => { if(o.due && o.due >= lo) L.push(o); }, per = (ps, f, pre, title, x) => ps.forEach(p => add({ key:`${pre}${x.id ? x.id(p) : p.key}`, title:title(p), cat:'Tax', due:p.due, per:p, kind:'vat', f, k:p.key, ...x, id:undefined }));
+  if(rbIsUae()){ per(uaeVatPeriods(15).filter(uaeVatDueFor), 'filed', 'uae|', p => `VAT return ${p.label}`, { id:p => `vat-${p.key}|${p.due}`, corp:p => `vat-${p.key}|${p.due}`, law:'Federal Decree-Law No. 8 of 2017', pen:'AED 1,000 late filing (AED 2,000 repeat).' }); }
+  else if(rbIsAf()){
+    const A = afCfg(), pen = rbIsRu() ? '5% of the unpaid tax a month (minimum 1,000 roubles); the bank account can be blocked after 10 working days.' : rbIsSa() ? '5%–25% of the VAT due for a late return; 5% a month for late payment.' : rbIsNg() ? 'NGN 100,000 for the first month, NGN 50,000 for each later month; 10% plus interest on late VAT.' : rbIsGh() ? 'Penalties and interest under Act 915 — see Tax & Returns.' : 'Late filing and late payment penalties — see Tax & Returns.';
+    per(afVatPeriods(15).filter(afVatDueFor), 'filed', 'af|', p => `${rbIsRu() ? 'VAT declaration' : rbIsGh() ? 'VAT, NHIL & GETFund return' : 'VAT return'} ${p.label}`, { id:p => 'vat|' + p.due, corp:p => 'vat|' + p.due, law:A.vatLaw, pen });
+    const W = new Map(); afWhtRows().forEach(r => { const k = r.due; if(!W.has(k)) W.set(k, []); W.get(k).push(r); });
+    W.forEach((rows, due) => add({ key:(rbIsNg() ? 'af|whtm|' : 'af|wht|') + due, title:`Withholding tax for ${ml(rows[rows.length - 1].v.date.slice(0, 7))}`, cat:'Tax', due, kind:'wht', rows, own:rows.every(r => r.paid) ? 'yes' : '', law:'Withholding tax deducted from payments', pen:rbIsNg() ? '40% of tax not deducted; 10% plus interest if not remitted.' : 'Penalty and interest for late payment.' }));
+  } else if(rbIsUs()){
+    const T = usTax(); Object.keys(T.reg).filter(c => T.reg[c].on).forEach(c => per(usStPeriods(c, 15).filter(p => p.to >= (T.reg[c].from > start ? T.reg[c].from : start)), 'filed', 'us|', p => `${usStateName(c)} sales tax return ${p.label}`, { id:p => 'st|' + p.key, cat:'State', code:c, law:'State sales tax law', pen:'State late-filing penalty and interest.' }));
+    const y = +today.slice(0, 4); [y - 1, y].forEach(Y => [1, 2, 3, 4].forEach(n => { const q = `${Y}-Q${n}`, x = us941(q); if(x.l12 > 0) add({ key:`us|Fed|Form 941 — Q${n} ${Y}|${x.due}`, corp:`Fed|Form 941 — Q${n} ${Y}|${x.due}`, title:`Form 941 — Q${n} ${Y}`, cat:'Federal', due:x.due, kind:'941', f:'f941', k:q, day:1, law:'941', pen:'5% of the unpaid tax a month, up to 25%.' }); }));
+  } else if(rbIsGi()){
+    const ie = rbIsIe(), y = +today.slice(0, 4), day = 1;
+    if(co.giVatOn!==false) per(giVatPeriods(15).filter(p => p.from >= (co.booksFrom || '2000-01-01').slice(0, 10) && p.to >= start), 'vatFiled', 'gi|', p => `${ie ? 'VAT3' : 'VAT return'} ${p.label}`, { id:p => 'vat-' + p.key, law:ie ? 'VAT3 via ROS' : 'MTD VAT return + payment', pen:ie ? 'Interest 0.0219% a day; fixed penalty for a late return.' : 'A penalty point for each late return, £200 at the limit, and late-payment interest.' });
+    if(giSubs().length) for(let i = 0; i < 14; i++){ const pk = giCisPeriod(giAddMonths(today, -i)), m = giCisMonth(pk); if(m.rows.length) add({ key:'gi|cis-' + pk, title:`${ie ? 'RCT' : 'CIS'} return ${m.label}`, cat:'Tax', due:m.due, per:m, kind:'cis', f:'cisFiled', k:pk, day, law:ie ? 'Relevant Contracts Tax' : 'Construction Industry Scheme', pen:ie ? 'Penalty and interest for late payment.' : '£100 late-filing penalty, then more after 2 months.' }); }
+    (ie ? [y - 1, y].flatMap(ieMonthly) : [gbTaxYear(today.slice(0, 7)) - 1, gbTaxYear(today.slice(0, 7))].flatMap(gbP32)).filter(m => m.due > 0).forEach(m => add({ key:'gi|paye-' + m.key, title:`${ie ? 'PAYE, USC and PRSI' : 'PAYE and National Insurance'} for ${ml(m.mk)}`, cat:'Payroll', due:m.dueDate, kind:'paye', f:'p32', k:m.key, day, law:ie ? 'Payroll submission to Revenue' : 'PAYE Regulations — by the 22nd', pen:'Late-payment penalty and interest.' }));
+    if(!ie && giEntity()==='sole'){ const ty = gbTaxYear(today.slice(0, 7)); [ty - 1, ty].forEach(Y => { if(gbMtdStatus(Y).req) gbMtdQuarters(Y).forEach(q => add({ key:'gi|mtd-' + q.key, corp:'mtd-' + q.key, title:`MTD for Income Tax quarterly update Q${q.q} ${gbTyLabel(Y)}`, cat:'HMRC', due:q.due, per:q, kind:'mtd', f:'mtd', k:q.key, day, law:'MTD ITSA', pen:'A penalty point for each late update.' })); }); }
+    giOssQuarters(5).filter(p => giOssReturn(p).vat > 0).forEach(p => add({ key:'gi|oss-' + p.key, title:`One-Stop Shop VAT return ${p.label}`, cat:'Tax', due:p.due, per:p, kind:'oss', f:'oss', k:p.key, day, law:'EU One-Stop Shop', pen:'Reminders, then exclusion from the scheme.' }));
+    if(!ie) gbCt61Quarters(5).filter(p => gbCt61(p).tax > 0).forEach(p => add({ key:'gi|ct61-' + p.key, title:`CT61 return — ${p.label}`, cat:'Tax', due:p.due, per:p, kind:'ct61', f:'ct61f', k:p.key, day, law:'Income tax deducted from interest', pen:'Interest on late payment.' }));
+  }
+  return L;
+}
+function rbCarry(T){ // marks made in Compliance OS, shown by the tax screens as well
+  if(rbCarryOn || !currentCompany || !state || typeof cosS!=='function') return; const S = cosS(), C = rbIsUae() ? state.uaeCorp : rbIsUs() ? state.usCorp : rbIsGi() ? state.gbCorp : state.afCorp, D = (C && C.done) || {};
+  const sig = [currentCompany.id, rbDataVersion, cosToday(), state.vouchers.length, (state.salaryVouchers || []).length, S.from || '', Object.keys(S.done).join(), Object.keys(D).length].join('|'); if(rbCarryT===T && rbCarrySig===sig) return;
+  rbCarryOn = true;
+  try{
+    const old = T.autoMarks || {}, now = {}; Object.keys(old).forEach(x => { const [f, k] = x.split('~'), v = (T[f] || {})[k]; if(v && (typeof v==='object' ? v.auto : v===old[x])) delete T[f][k]; });
+    rbRetRows().forEach(o => { if(!o.f || (T[o.f] || {})[o.k]) return; const ck = typeof o.corp==='function' ? o.corp(o.per) : o.corp, m = S.done[o.key] || (ck && D[ck]), on = !m ? '' : typeof m==='object' ? m.on || '' : String(m), why = m ? 'cos' : S.from && o.due < S.from ? 'from' : rbDemoFiled(o.due, /^us\|st\|/.test(o.key)) ? 'demo' : ''; if(!why) return;
+      const day = why==='demo' ? o.due : /^\d{4}-/.test(on) ? on : ''; (T[o.f] = T[o.f] || {})[o.k] = o.day ? day || '—' : { filedOn:day, date:day, ref:(m && m.ref) || '', auto:why }; now[o.f + '~' + o.k] = o.day ? day || '—' : 1; });
+    if(Object.keys(now).length) T.autoMarks = now; else delete T.autoMarks;
+  }catch(e){ console.error('rbCarry', e); } finally { rbCarryOn = false; rbCarryT = T; rbCarrySig = sig; }
+}
+uaeTax = (o => function(){ const T = o.apply(this, arguments); if(rbIsUae()) rbCarry(T); return T; })(uaeTax);
+afTax = (o => function(){ const T = o.apply(this, arguments); if(rbIsAf()) rbCarry(T); return T; })(afTax);
+usTax = (o => function(){ const T = o.apply(this, arguments); if(rbIsUs()) rbCarry(T); return T; })(usTax);
+giTax = (o => function(){ const T = o.apply(this, arguments); if(rbIsGi()) rbCarry(T); return T; })(giTax);
+// Undo on a tax screen also takes back the mark made in Compliance OS
+async function rbUnmark(key, ck){ const S = cosS(), C = rbIsUae() ? uaeCorp() : rbIsAf() ? afCorp() : null; if(S.done[key]){ delete S.done[key]; S.bulk = (S.bulk || []).filter(k => k!==key); await cosSave(); } if(C && ck && C.done[ck]){ delete C.done[ck]; await (rbIsUae() ? uaeSaveCorp() : afSaveCorp()); } }
+const rbGstKey = o => `cal|gstReturn|${o.form} — ${o.label}|${o.due}`;
+// the calendar shows the open filings of Compliance OS as well (India: those it does not already list)
+calendarAllDataEvents = (o => function(){
+  const L = o.apply(this, arguments); if(!currentCompany) return L; const t = cosToday();
+  try{ (rbIsIndia() ? cosObligations().filter(x => /^in\|(?!tds|tcs)/.test(x.key)) : fosObl()).forEach(x => { if(x.due && ['overdue','soon','later'].includes(x.status)) L.push({ date:x.due, type:'filing', severity:x.status==='overdue' ? 'overdue' : x.due <= addDays(t, 3) ? 'dueSoon' : 'upcoming', title:x.title, detail:[x.law, x.pen].filter(Boolean).join('. ') }); }); }catch(e){ console.error(e); }
+  return L;
+})(calendarAllDataEvents);
+let rbRetMemo = { k:'', v:null };
+function rbReturns(){
+  const today = cosToday(), S = cosS(); let L;
+  if(rbIsIndia()){ if(!(currentCompany && currentCompany.gstin)) return []; L = gstccReturns().filter(o => ['overdue','soon','upcoming','filed'].includes(o.status)).map(o => ({ key:rbGstKey(o), title:`${o.form} — ${o.label}`, form:o.form, label:o.label, cat:'GST', due:o.due, per:o.period, kind:'gst', done:o.status==='filed' ? (o.rec.filedOn || 'yes') : '', law:'', fine:r2((o.fee || 0) + (o.interest || 0)), pen:rbGstPen(o) })); }
+  else { const T = rbIsUae() ? uaeTax() : rbIsAf() ? afTax() : rbIsUs() ? usTax() : giTax(), k = rbCarrySig + '|' + ['filed','f941','vatFiled','cisFiled','p32','mtd','oss','ct61f'].map(f => T[f] ? Object.keys(T[f]).length : 0).join();
+    if(rbRetMemo.k===k) L = rbRetMemo.v; else { rbCarryOn = true; try{ L = rbRetRows(); } finally { rbCarryOn = false; } rbRetMemo = { k, v:L }; }
+    L = L.map(o => { const m = o.f ? (T[o.f] || {})[o.k] : o.own || S.done[o.key] || (rbDemoFiled(o.due, /^us\|st\|/.test(o.key)) || (S.from && o.due < S.from) ? 'yes' : ''); return { ...o, done:!m ? '' : typeof m==='object' ? m.filedOn || m.date || 'yes' : m==='—' ? 'yes' : m }; }); }
+  return L.filter(o => !S.from || o.due >= S.from || S.done[o.key]).map(o => ({ ...o, late:!o.done && o.due < today }));
+}
+// the open returns of finished periods, the newest first, for the "Needs your attention" lists
+function rbRetOpen(kind, code){ const t = cosToday(); return rbReturns().filter(o => !o.done && (!kind || o.kind===kind) && (!code || o.code===code) && (!o.per || o.per.to < t)).sort((a, b) => b.due.localeCompare(a.due)); }
+function rbRetLate(){ return rbReturns().filter(o => o.late).sort((a, b) => a.due.localeCompare(b.due)); }
+const rbRetName = n => `${rbIsIndia() ? 'GST return' : 'return'}${n===1 ? '' : 's'}`;
+function rbGstPen(o){ const m = x => gstccMoney(x); const year = o.form==='GSTR-9' || o.form==='GSTR-9C'; if(o.fee || o.interest) return `${year ? 'Late fee' : 'Late fee ₹50 a day (₹20 nil):'} ${m(o.fee)}${o.interest ? ` + interest ${m(o.interest)}` : ''} so far`; if(year) return 'Late fee for each day, up to a share of turnover'; const c = ({ 'lt1.5':2000, '1.5to5':5000 })[gstccSettings().aato] || 10000; return `Late fee ₹50 a day (₹20 nil), at most ${m(c)} (nil ₹500) + 18% interest on unpaid tax`; }
 function cosPenAmt(pen){ const m = String(pen || '').match(/(₹|AED|KES|KSh|GH₵|P\s?|SAR|SR|₦|NGN|\$|£|€|roubles?\s|RUB\s)\s?([\d,]+(?:\.\d+)?)/i); return m ? { cur:m[1].trim(), amt:cosN(m[2].replace(/,/g, '')), day:/^\s*(a|per) day/i.test(pen.slice(m.index + m[0].length)) } : null; }
 function cosScore(L){
-  L = L || cosObligations(); const tr = L.filter(o => o.due && cosDays(o.due) >= -365 && cosDays(o.due) <= 60), over = tr.filter(o => o.status==='overdue'), soon = tr.filter(o => o.status==='soon');
+  L = L || cosObligations(); const tr = L.filter(o => o.due && (o.status==='overdue' || (cosDays(o.due) >= -365 && cosDays(o.due) <= 60))), over = tr.filter(o => o.status==='overdue'), soon = tr.filter(o => o.status==='soon');
   const noEv = tr.filter(o => o.status==='done' && !o.ev && cosS().done[o.key] && !(cosS().bulk || []).includes(o.key)).length, unseen = cosUnseen(COS_CC()).length;
   const s = Math.max(0, Math.min(100, Math.round(100 - over.length * 12 - soon.length * 2 - Math.min(10, noEv) - Math.min(6, unseen * 2))));
-  const pen = {}; over.forEach(o => { const p = cosPenAmt(o.pen); if(p) pen[p.cur] = (pen[p.cur] || 0) + p.amt * (p.day ? Math.min(-o.days, 200) : 1); }); // a daily fee grows with the days late
+  const pen = {}; over.forEach(o => { if(o.fine!=null){ if(o.fine) pen['₹'] = r2((pen['₹'] || 0) + o.fine); return; } const p = cosPenAmt(o.pen); if(p) pen[p.cur] = (pen[p.cur] || 0) + p.amt * (p.day ? Math.min(-o.days, 200) : 1); }); // a daily fee grows with the days late
   return { score:s, grade: s >= 90 ? 'A' : s >= 75 ? 'B' : s >= 60 ? 'C' : s >= 40 ? 'D' : 'E', tracked:tr.length, over, soon, noEv, unseen, pen };
 }
 function cosSnapKey(){ return 'rb_cos_snap_' + ((currentUser || {}).id || 'anon'); }
@@ -109536,7 +109681,7 @@ function arpIntRows(){ return arpSide('c').P.map(p => { const L = p.open.map(i =
 const arpCanPost = () => memberModuleAccess('voucher')==='full';
 function arpDateBad(d){
   if(!/^\d{4}-\d\d-\d\d$/.test(d || '')) return 'Choose the date'; if(d > aiToday()) return 'Choose today or an earlier date';
-  if((currentCompany.lockDate && d <= currentCompany.lockDate) || isPeriodLocked(d.slice(0, 7))) return `The books are locked for ${uaeDate(d)}. Choose a later date`; return '';
+  if((currentCompany.lockDate && d <= currentCompany.lockDate) || isPeriodLocked(d.slice(0, 7))) return `The books are locked for ${uaeDate(d)}. Choose a later date`; return rbBeforeBooks(d) ? rbBeforeSay(d) : '';
 }
 async function arpPost(list, label){
   if(!cosGuard()) return null; if(!arpCanPost()){ toast('You need access to Voucher Entry to do this'); return null; }
