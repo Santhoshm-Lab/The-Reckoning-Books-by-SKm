@@ -1119,6 +1119,7 @@
   .v-issue.warn{border-color:color-mix(in srgb, var(--gold) 55%, var(--border));background:color-mix(in srgb, var(--gold) 14%, var(--surface));}
   .v-issue.warn .vi-ico{color:var(--gold-ink);}
   .v-issues-ok{font-weight:700;color:var(--credit);}
+  .v-after{display:flex;align-items:center;gap:8px;margin-top:12px;min-height:24px;width:fit-content;font-size:13px;color:var(--ink-soft);cursor:pointer;}
   .v-keys{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:12px;color:var(--ink-faint);}
   .totals-line{align-items:center;}
   .totals-line.idle{color:var(--ink-soft);}
@@ -12203,11 +12204,11 @@ function addSidebarGroup(label){
   sidebarAddGroupDraft = '';
   render();
 }
-function removeSidebarGroup(groupId){
+async function removeSidebarGroup(groupId){
   const layout = ensureSidebarLayout();
   const idx = layout.groups.findIndex(g=>g.id===groupId);
   if(idx<0 || layout.groups[idx].builtin) return; // the 4 default groups can't be removed, only reordered into
-  const ok = window.confirm(`Remove the "${layout.groups[idx].label}" group? Its modules will move back into Vouchers & Entry.`);
+  const ok = await rbAsk(`Remove the "${layout.groups[idx].label}" group? Its modules will move back into Vouchers & Entry.`, { ok:'Remove group' });
   if(!ok) return;
   const [removed] = layout.groups.splice(idx,1);
   if(layout.groups.length) layout.groups[0].moduleIds.push(...removed.moduleIds);
@@ -12464,7 +12465,7 @@ async function handleEmailLinkReturn(linkArg){
   const draft = await loadPendingSignupDraft();
   let email = draft && draft.email ? draft.email : '';
   if(!email){
-    email = (window.prompt('Confirm the email address you signed up with, to finish verifying it:') || '').trim();
+    email = (await rbAsk('Confirm the email address you signed up with, to finish verifying it:', { ok:'Continue', input:'', type:'email' }) || '').trim();
   }
   try{
     if(!email) throw Object.assign(new Error('No email provided'), { code:'auth/missing-email' });
@@ -14449,12 +14450,6 @@ let qaOpen = false;      // whether the floating Q&A chat panel is expanded
 let qaMessages = [];     // [{role:'user'|'assistant', content:string}] — this browser session's conversation, not persisted
 let qaLoading = false;   // currently always false — kept for when/if the AI-powered backend below is wired back in
 let qaError = '';        // inline error message shown in the chat panel, if a question ever fails
-// Nov 2026 -- a second, lighter front-end onto the exact same local answerQuestionLocallyRich()/
-// qaBuildCsvForAnswer() engine the floating "Ask Your Books" widget already uses, surfaced directly
-// on the Reports landing page instead of a chat bubble you have to open separately. Deliberately its
-// own tiny state (not qaMessages) -- this is a single answer inline on the page, not a conversation.
-let reportsAskQuestion = '';
-let reportsAskAnswer = null; // {content, chartHtml?, entityHtml?, csv?} | null
 // NOT CURRENTLY USED — askQA() below answers locally (see answerQuestionLocally), no network call, no cost.
 // This is where the URL would go if you later deploy the optional AI-powered backend in functions/
 // (functions/README.md) and switch askQA() back to calling it — `firebase deploy --only functions`
@@ -15838,7 +15833,7 @@ function subRender(){
 function subWire(){
   const root = document.getElementById('subRoot'); if(!root) return;
   const busyStep = subUi && (subUi.step==='confirming');
-  document.getElementById('subCloseBtn')?.addEventListener('click', ()=>{ if(busyStep && !confirm('Your payment is still being confirmed. Close anyway? It will finish in the background.')) return; closeSubscribe(); });
+  document.getElementById('subCloseBtn')?.addEventListener('click', async ()=>{ if(busyStep && !await rbAsk('Your payment is still being confirmed. Close anyway? It will finish in the background.', { ok:'Close', no:'Keep waiting' })) return; closeSubscribe(); });
   document.getElementById('subScrim')?.addEventListener('click', ()=>{ if(!busyStep) closeSubscribe(); });
   root.querySelectorAll('[data-sub-plan]').forEach(b=>b.addEventListener('click', ()=>{ subUi.plan = b.dataset.subPlan; subUi.msg = ''; subRender(); root.querySelector('[data-sub-plan].is-on')?.focus(); }));
   document.getElementById('subPayBtn')?.addEventListener('click', subPay);
@@ -17903,15 +17898,53 @@ function rbAsk(text, o){
   if([...document.querySelectorAll('.rb-ask')].some(x => x.dataset.q===String(text))) return Promise.resolve(o.input!==undefined ? null : false); // asked already: a second press does not ask twice
   return new Promise(done => {
     const b = document.createElement('div'), id = uid('ask'); b.dataset.q = String(text); b.className = 'modal-overlay rb-ask'; b.setAttribute('role', o.input!==undefined ? 'dialog' : 'alertdialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-labelledby', id + 't'); if(rest.length) b.setAttribute('aria-describedby', id + 'd');
-    b.innerHTML = `<form class="modal-card ss-card"><div class="panel-body"><h2 class="rb-ask-t" id="${id}t">${escapeHtml(head)}</h2>${rest.length ? `<div id="${id}d">${rest.map(x => `<p class="muted">${escapeHtml(x)}</p>`).join('')}</div>` : ''}${o.input!==undefined ? `<input type="text" class="rb-ask-i" aria-labelledby="${id}t" value="${escapeAttr(o.input || '')}">` : ''}
+    b.innerHTML = `<form class="modal-card ss-card"><div class="panel-body"><h2 class="rb-ask-t" id="${id}t">${escapeHtml(head)}</h2>${rest.length ? `<div id="${id}d">${rest.map(x => `<p class="muted">${escapeHtml(x)}</p>`).join('')}</div>` : ''}${o.input!==undefined ? `<input type="${o.type || 'text'}" class="rb-ask-i" aria-labelledby="${id}t" value="${escapeAttr(o.input || '')}"${o.type==='password' ? ' autocomplete="off"' : ''}>` : ''}
       <div class="rb-ask-b"><button type="button" class="btn secondary" data-ask="no">${escapeHtml(o.no || 'Cancel')}</button><button type="submit" class="btn${o.danger ? ' danger' : ''}" data-ask="ok">${escapeHtml(o.ok || 'OK')}</button></div></div></form>`;
     document.body.appendChild(b); const f = b.querySelector('form'), inp = b.querySelector('.rb-ask-i'), no = o.input!==undefined ? null : false;
     const end = v => { if(!b.isConnected) return; b.remove(); if(back && back.isConnected && back.focus) back.focus(); done(v); };
     f.addEventListener('submit', e => { e.preventDefault(); end(inp ? inp.value : true); });
     b.addEventListener('click', e => { if(e.target===b || e.target.closest('[data-ask="no"]')) end(no); });
-    b.addEventListener('keydown', e => { e.stopPropagation(); if(e.key==='Escape'){ e.preventDefault(); end(no); return; } if(e.key!=='Tab') return; const L = [...f.querySelectorAll('input,button')], i = L.indexOf(document.activeElement), to = e.shiftKey ? (i <= 0 ? L.length - 1 : i - 1) : (i + 1) % L.length; e.preventDefault(); L[to].focus(); });
+    b.rbEsc = () => end(no); b.addEventListener('keydown', e => e.stopPropagation());
     (inp || b.querySelector(o.danger ? '[data-ask="no"]' : '[data-ask="ok"]')).focus(); if(inp) inp.select();
   });
+}
+/* ---------- h143: the keyboard in pop-ups ----------
+   Tab and Shift+Tab stay inside the pop-up on top, whatever kind it is; Escape answers "no" to a question. This listener is
+   the first one on the page, so nothing below an open question gets its keys. */
+const RB_DLG = '.modal-overlay,[aria-modal="true"]';
+function rbTopDialog(){
+  const ask = [...document.querySelectorAll('.rb-ask')].pop(); if(ask) return ask;
+  const z = e => { let m = 0; for(; e && e!==document.body; e = e.parentElement){ const v = Number(getComputedStyle(e).zIndex); if(v > m) m = v; } return m; };
+  let top = null, best = -1; for(const d of document.querySelectorAll(RB_DLG)){ if(!d.getClientRects().length || getComputedStyle(d).visibility==='hidden' || (top && top.contains(d))) continue; const v = z(d); if(v >= best){ best = v; top = d; } } return top;
+}
+const rbTabStops = d => [...d.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex],[contenteditable="true"]')].filter(e => { if(e.disabled || e.tabIndex < 0 || e.type==='hidden' || !e.getClientRects().length || getComputedStyle(e).visibility==='hidden') return false; if(e.type==='radio' && !e.checked && e.name){ const g = [...d.querySelectorAll('input[type="radio"]')].filter(x => x.name===e.name); return !g.some(x => x.checked); } return true; });
+window.addEventListener('keydown', e => {
+  if(e.key!=='Tab' && e.key!=='Escape') return; const d = rbTopDialog(); if(!d) return;
+  if(e.key==='Escape'){ if(d.rbEsc){ e.preventDefault(); e.stopImmediatePropagation(); d.rbEsc(); } return; }
+  if(e.ctrlKey || e.altKey || e.metaKey) return; const L = rbTabStops(d); if(!L.length){ e.preventDefault(); return; }
+  const a = document.activeElement, i = L.indexOf(a), out = !d.contains(a), to = out ? (e.shiftKey ? L.length - 1 : 0) : e.shiftKey ? (i===0 || (i < 0 && !L.some(x => x.compareDocumentPosition(a) & 4)) ? L.length - 1 : -1) : i===L.length - 1 || (i < 0 && !L.some(x => x.compareDocumentPosition(a) & 2)) ? 0 : -1;
+  if(to >= 0){ e.preventDefault(); if(out) e.stopImmediatePropagation(); L[to].focus(); }
+}, true);
+// When a pop-up closes, the keyboard goes back to the button that opened it. The page is drawn anew each time, so the button is remembered by its marks.
+const rbFrom = { modal:null, el:null, press:null };
+document.addEventListener('pointerdown', e => { rbFrom.press = e.target && e.target.closest ? e.target.closest('button,a,[role="button"],summary,[tabindex]') : null; }, true);
+function rbMark(e){ if(!e || !e.matches || e===document.body || e.closest(RB_DLG)) return null; const t = (e.textContent || '').trim().slice(0, 80), d = [...e.attributes].filter(a => /^data-/.test(a.name) && a.name!=='data-lp').map(a => [a.name, a.value]); return { id:e.id, tag:e.tagName, t, d, label:e.getAttribute('aria-label') }; }
+function rbMarked(m){
+  if(m.id){ const e = document.getElementById(m.id); if(e) return e; } const L = [...document.getElementsByTagName(m.tag)].filter(e => e.getClientRects().length);
+  return (m.d.length && L.find(e => m.d.every(([k, v]) => e.getAttribute(k)===v))) || L.find(e => (m.t || m.label) && (e.textContent || '').trim().slice(0, 80)===m.t && e.getAttribute('aria-label')===m.label) || null;
+}
+const rbFocusWrap = o => function(){
+  const now = typeof modal==='undefined' ? null : modal, was = rbFrom.modal; if(now && !was){ const a = document.activeElement; rbFrom.el = rbMark(a && a!==document.body && a.id!=='mainContent' ? a : rbFrom.press); }
+  const r = o.apply(this, arguments); rbFrom.modal = modal; const a = document.activeElement;
+  if(!modal && was && rbFrom.el && (!a || a===document.body) && !rbTopDialog()){ const e = rbMarked(rbFrom.el); rbFrom.el = null; if(e) try{ e.focus({ preventScroll:true }); }catch(x){} } return r;
+};
+// Single letters open a screen, but never while something is being entered. They can be switched off (your account, at the top right).
+const rbKeysOn = () => { try{ return localStorage.getItem('rb_keys')!=='off'; }catch(e){ return true; } };
+function rbKeysSet(on){ try{ if(on) localStorage.removeItem('rb_keys'); else localStorage.setItem('rb_keys', 'off'); }catch(e){} }
+function rbFormStarted(){
+  if(view==='voucher' && vform){ const s = vform.single || {}; if(vform.id || (vform.narration || '').trim() || Number(s.amount) || s.ledgerA || s.ledgerB || (vform.entries || []).some(e => e && (e.ledgerId || Number(e.dr) || Number(e.cr))) || (vform.gst && (vform.gst.party || (vform.gst.lines || []).some(l => l && (l.itemId || Number(l.rate)))))) return true; }
+  if(view==='pos' && pos && (pos.lines || pos.items || []).some(l => l && (l.itemId || l.id))) return true;
+  return [...document.querySelectorAll('#mainContent input:not([type="search"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),#mainContent textarea')].some(e => e.value!==e.defaultValue && !/search|filter/i.test(e.id + e.className + e.placeholder) && !e.closest('.lp') && e.getClientRects().length);
 }
 const rbRealDate = d => typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10)===d;
 // The last check before writing. '' = fine. A voucher whose lines, date and type were not touched is not looked at again,
@@ -18068,6 +18101,17 @@ function rbFormOffer(){
 }
 window.addEventListener('click', e => { if(rbBusy() && e.target && e.target.closest && e.target.closest('#saveVoucher,#resetVoucher,#printBillBtn,#downloadBillPdfBtn')){ e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 // form: the form on screen (only used to know which one it is). F: the copy that is saved. x: what the checks made of it.
+// ---------- after a save: the next empty voucher of the same type and date, or the Day Book ----------
+let rbNextForm = null;
+function rbNextOn(){ try{ return localStorage.getItem('rb_after_save')!=='daybook'; }catch(e){ return true; } }
+function rbToDayBook(){ goToTab('daybook'); }
+function rbNextHtml(){ return isReadOnlyMode() || !vform || vform.id ? '' : `<label class="v-after"><input type="checkbox" data-after-save ${rbNextOn() ? 'checked' : ''}> After saving, open the next empty voucher</label>`; }
+document.addEventListener('change', e => { if(!e.target.matches || !e.target.matches('[data-after-save]')) return; try{ localStorage.setItem('rb_after_save', e.target.checked ? 'next' : 'daybook'); }catch(x){} toast(e.target.checked ? 'After a save the next empty voucher opens' : 'After a save the Day Book opens'); });
+// the first box of the new form is in view, also when Save was pressed at the bottom of the page
+function rbFormTop(){
+  const el = document.activeElement && document.activeElement.closest('#mainContent') ? document.activeElement : document.querySelector('#mainContent .vtype-tabs'), r = el && el.getBoundingClientRect();
+  if(r && (r.top < 80 || r.bottom > window.innerHeight - 80)) el.scrollIntoView({ block:'center', behavior:'instant' });
+}
 function rbSaveVoucherForm(form, F, x){ return rbForm.run = rbFormSave(form, F, x); }
 async function rbFormSave(form, F, x){
   const co = currentCompany, cid = co.id, B = rbVB.cur, park = x.park, now = new Date().toISOString(), old = F.id ? state.vouchers.find(v => v.id===F.id) : null, before = old ? voucherAuditSnapshot(old) : null;
@@ -18115,6 +18159,7 @@ async function rbFormSave(form, F, x){
     if(on){ rbFormUnlock(); refreshVoucherInlineState(); document.getElementById('saveVoucher')?.focus({ preventScroll:true }); document.getElementById('vIssues')?.scrollIntoView({ block:'center' }); }
     return { ok:false };
   }
+  const next = here && rbNextOn() && !F.id && !conv; // the next empty voucher opens, unless the person prefers the Day Book
   s.done = true; rbFormForget(id, cid); if(conv && pendingConvertDoc && pendingConvertDoc.id===conv.id) pendingConvertDoc = null;
   if(!here && extra) toast(`The note, reversal or bill mark of this voucher was not added, because another company was opened. Please add it in ${co.name}.`, { type:'error', duration:15000 });
   if(park){
@@ -18124,7 +18169,8 @@ async function rbFormSave(form, F, x){
     if(here && typeof dxAutoPostApproval==='function') dxAutoPostApproval(v);
   } else {
     if(here){ rbForm.ctx = ctx; try{ logVoucherAudit(F.id ? 'update' : 'create', id, before, voucherAuditSnapshot(v)); } finally { rbForm.ctx = null; } }
-    toast(!here ? `Saved in ${co.name}` : F.id ? '✓ Voucher updated' : rbSavedAs(id, x.type), { type:'success' });
+    if(next) toastStack.filter(t => t.action && t.action.run===rbToDayBook).forEach(t => dismissToast(t.id)); // one message for the last voucher, not a pile
+    toast(!here ? `Saved in ${co.name}` : F.id ? '✓ Voucher updated' : rbSavedAs(id, x.type), { type:'success', action: next ? { label:'Go to Day Book', run:rbToDayBook } : null });
     if(files.length){
       // Attachments staged during entry get written now, once the voucher is stored
       let bad = 0; for(const pa of files) try{ await att.add({ ...attKey, filename:pa.filename, mimeType:pa.mimeType, size:pa.size, dataUrl:pa.dataUrl, uploadedAt:new Date().toISOString(), uploadedBy:(currentUser && currentUser.name) || '' }); }catch(e){ bad++; }
@@ -18135,13 +18181,14 @@ async function rbFormSave(form, F, x){
     x.entries.forEach(e => trackLedgerUsage(x.type, e.ledgerId)); // sharpens "Recently Used" for this voucher type
   }
   const on = () => currentCompany && currentCompany.id===cid && vform===form && view==='voucher' && screen==='app';
-  if(on() && !park){
+  if(on() && !park && !next){
     // a brief "saved" on the button and the balance bar before Day Book opens; everything is stored already
     const b = document.getElementById('saveVoucher'); s.label = '✓ ' + rbSavedAs(id, x.type); if(b){ b.textContent = s.label; b.classList.add('save-success-pulse'); }
     document.querySelector('.totals-line.sticky-balance')?.classList.add('just-saved'); await new Promise(r => setTimeout(r, 420));
   }
   rbForm.busy.delete(form);
-  if(on()){ vform = null; view = 'daybook'; render(); } else { if(vform===form) vform = null; if(here && screen==='app') teamRedraw(); }
+  if(on() && next){ vform = null; rbNextForm = { type:F.type, date:F.date, mode:F.mode }; render(); rbFormTop(); }
+  else if(on()){ vform = null; view = 'daybook'; render(); } else { if(vform===form) vform = null; if(here && screen==='app') teamRedraw(); }
   return { ok:true, id, park, edited:!!F.id };
 }
 function rbUnsavedLists(){ return [...rbUnsavedOf().values()].some(f => !f.form); }
@@ -18149,7 +18196,7 @@ function rbUnsavedLists(){ return [...rbUnsavedOf().values()].some(f => !f.form)
 async function rbLeaveOk(ask){
   if(!currentCompany || !rbUnsavedLists()) return true;
   await Promise.race([rbRetryUnsaved(), new Promise(r => setTimeout(r, 4000))]); if(!rbUnsavedLists()) return true;
-  return !ask || window.confirm(`Some changes in ${currentCompany.name} are not saved yet, and leaving now loses them.\n\nLeave anyway?`);
+  return !ask || await rbAsk(`Some changes in ${currentCompany.name} are not saved yet, and leaving now loses them.\n\nLeave anyway?`, { ok:'Leave and lose them', no:'Stay here', danger:true });
 }
 document.addEventListener('click', e => { const el = e.target && e.target.closest && e.target.closest('#sidebarSyncStatus'); if(el) rbSyncClick(); });
 document.addEventListener('keydown', e => { if((e.key==='Enter' || e.key===' ') && e.target && e.target.id==='sidebarSyncStatus'){ e.preventDefault(); rbSyncClick(); } });
@@ -18187,7 +18234,7 @@ async function deleteCompanyById(id){
   // Administrator). See canDeleteCompanyQuick()'s comment for the matching Firestore rule this
   // mirrors. Belt-and-braces: the UI controls that call this are already gated the same way.
   if(!canDeleteCompanyQuick(c)){ toast("Only your group's Support administrator can delete this company."); return false; }
-  const ok = window.confirm(`Delete company "${c.name}" and all its ledgers and vouchers?\n\nThis cannot be undone.`);
+  const ok = await rbAsk(`Delete company "${c.name}" and all its ledgers and vouchers?\n\nThis cannot be undone.`, { ok:'Delete company', no:'Keep it', danger:true });
   if(!ok) return false;
   try{ await ivlStopAll(c); await firmForget(c); await db.collection('companies').doc(id).delete(); }
   catch(e){ toast('Could not delete company'); return false; }
@@ -18201,7 +18248,7 @@ async function deleteCompanyById(id){
 async function deleteGroupCompanyById(id){
   const c = groupCompanies.find(x=>x.id===id);
   if(!c) return false;
-  const ok = window.confirm(`Delete company "${c.name}" and all its ledgers and vouchers?\n\nThis cannot be undone.`);
+  const ok = await rbAsk(`Delete company "${c.name}" and all its ledgers and vouchers?\n\nThis cannot be undone.`, { ok:'Delete company', no:'Keep it', danger:true });
   if(!ok) return false;
   try{ await ivlStopAll(c); await firmForget(c); await db.collection('companies').doc(id).delete(); }
   catch(e){ toast('Could not delete company'); return false; }
@@ -18220,7 +18267,7 @@ async function deleteGroupCompanyById(id){
 async function deleteGroupMemberById(uid){
   const u = groupMembers.find(x=>x.id===uid);
   if(!u) return false;
-  const ok = window.confirm(`Delete the account "${u.name}" (@${u.username})?\n\nThey will immediately lose access, and this cannot be undone. Any company they created stays in your group, untouched.`);
+  const ok = await rbAsk(`Delete the account "${u.name}" (@${u.username})?\n\nThey will immediately lose access, and this cannot be undone. Any company they created stays in your group, untouched.`, { ok:'Delete account', no:'Keep it', danger:true });
   if(!ok) return false;
   try{
     await teamForget(uid, groupCompanies); // h137: off the teams first
@@ -19352,9 +19399,7 @@ async function enterCompanyApp(company, opts={}){
   if(view==='dashboard') dashCountersAnimated = false;
   screen = 'app';
   modal = distinctFYsInVouchers().length > 1 ? 'fyPicker' : null;
-  // Offer the first-run tour only when nothing else needs the user's attention first (the FY
-  // picker, when it shows, takes priority over it).
-  if(!modal && shouldOfferTour()) tourStep = 0;
+  // A new company opens on its first steps ("Get your books started"); both tours start only from the buttons there.
   render();
   pushHistory();
   return true;
@@ -19550,7 +19595,7 @@ async function rejectPendingVoucher(pvId){
   const idx = state.pendingVouchers.findIndex(p=>p.id===pvId);
   if(idx<0) return;
   const pv = state.pendingVouchers[idx];
-  if(!confirm(`Reject this ${pv.type} voucher for ₹${fmt(pv.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))}? It will not be posted.`)) return;
+  if(!await rbAsk(`Reject this ${pv.type} voucher for ₹${fmt(pv.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))}? It will not be posted.`, { ok:'Reject', no:'Go back', danger:true })) return;
   if(!(await rbPendDrop([pvId]))){ renderCurrentScreen(); return; }
   logAutomation('🚫', `Rejected ${pv.type} voucher for ₹${fmt(pv.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${pv.submittedByName||'a user'}) by ${currentUser.name||currentUser.username}`);
   toast('Voucher rejected', {type:'success'});
@@ -35442,7 +35487,7 @@ async function rbvAiEnable(){ // ticking "AI mode" in settings
   if(!aiAppCheckOn()){ rbvSetPref('ai', false); rbv.note = 'Cloud AI isn’t set up on this site.'; return; }
   if(aiGeminiOn()) return;
   if(rbvAiRo()){ rbvSetPref('ai', false); rbv.note = 'These books are read-only, so cloud AI can’t be turned on for this company here.'; return; }
-  if(!confirm('Turn on AI mode?\n\nTo understand you, the words you say, the screen you’re on and your account and item names will be sent to Google’s Gemini AI (Firebase AI Logic, free tier). Google may use free-tier data to improve its products. Your balances, reports and vouchers are not sent.\n\nThis also turns on cloud AI for this company — the same switch as in AI Accountant. You can turn either off any time.')){ rbvSetPref('ai', false); return; }
+  if(!await rbAsk('Turn on AI mode?\n\nTo understand you, the words you say, the screen you’re on and your account and item names will be sent to Google’s Gemini AI (Firebase AI Logic, free tier). Google may use free-tier data to improve its products. Your balances, reports and vouchers are not sent.\n\nThis also turns on cloud AI for this company — the same switch as in AI Accountant. You can turn either off any time.', { ok:'Turn on AI mode', no:'Not now' })){ rbvSetPref('ai', false); return; }
   const b = aiBook(); b.settings.gemini = true; b.settings.geminiBy = currentUser && currentUser.id; b.settings.geminiAt = new Date().toISOString();
   try{ await aiSaveBook(); }catch(e){}
 }
@@ -36027,15 +36072,6 @@ function wireQAWidget(){
   panel.addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-ab-voucher],tr[data-ab-ledger],tr[data-open-party],tr[data-ab-ask],.ab-hb.click,.ab-colhit')){ e.preventDefault(); e.target.click(); } });
 }
 
-function askReportsBooks(question){
-  question = (question||'').trim();
-  if(!question) return;
-  reportsAskQuestion = question;
-  const rich = answerQuestionLocallyRich(question);
-  const csv = qaBuildCsvForAnswer(question);
-  reportsAskAnswer = { content: rich.content, chartHtml: rich.chartHtml || null, entityHtml: rich.entityHtml || null, csv: csv || null };
-  render();
-}
 // A couple of shared-chrome controls (theme toggle, the Ask Your Books bubble) are styled as
 // <span>/<div>, not <button>, so browsers don't fire a click on Enter/Space for them the way they
 // would for a real button. This makes those keyboard-activatable without changing their markup/CSS.
@@ -36050,7 +36086,7 @@ const TOUR_STEPS = [
   { tab:'reports', selector:'[data-tab="reports"]', title:'Reports', text:'Trial Balance, P&L, Balance Sheet and more — generated live from your entries, never a static template.' },
 ];
 /* Nov 2026: a first-run tour of the 10 modules -- one card per module with its features and a button that
-   opens the screen where it lives. Offered once after the spotlight tour, and any time from the
+   opens the screen where it lives. Opened from the
    "Get your books started" card. Purely navigational. */
 let moduleTourIdx = 0;
 const MODULE_TOUR_TABS = { accounting:['voucher','Open Voucher entry'], compliance:['gst','Open GST'], inventory:['inventory','Open Inventory'], sales:['orders','Open Orders'], payroll:['payroll','Open Payroll'], reports:['reports','Open Reports'], ai:['reports','Open Reports & AI'], agents:['reports','Open AI Agents'], security:['dashboard','Stay on Dashboard'], productivity:['dashboard','Try Ctrl+K'] };
@@ -36079,11 +36115,6 @@ function moduleTourModal(){
 }
 function openModuleTour(){ moduleTourIdx = 0; modal = 'moduleTour'; render(); }
 function endModuleTour(){ try{ localStorage.setItem('rb_moduleTourDone','1'); }catch(e){} modal = null; render(); }
-function shouldOfferModuleTour(){ if(isReadOnlyMode()) return false; try{ return localStorage.getItem('rb_moduleTourDone')!=='1'; }catch(e){ return false; } }
-function shouldOfferTour(){
-  if(isReadOnlyMode()) return false;
-  try{ return localStorage.getItem('rb_tourDone')!=='1'; }catch(e){ return false; }
-}
 function startTour(){
   tourStep = 0;
   if(TOUR_STEPS[0].tab) view = TOUR_STEPS[0].tab;
@@ -36092,7 +36123,6 @@ function startTour(){
 function endTour(markDone){
   tourStep = -1;
   if(markDone){ try{ localStorage.setItem('rb_tourDone','1'); }catch(e){} }
-  if(markDone && !modal && shouldOfferModuleTour()){ moduleTourIdx = 0; modal = 'moduleTour'; }
   render();
 }
 function tourNext(){
@@ -36408,7 +36438,7 @@ function wireDIWidget(){
   document.getElementById('dxEditBox')?.addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); document.getElementById('dxEditSave')?.click(); } });
   document.getElementById('dxEditCancel')?.addEventListener('click', ()=>{ dxEditing = null; rr(); });
   document.getElementById('dxEditSave')?.addEventListener('click', ()=>{ if(!dxEditing) return; const text = dxEditing.text.trim(); const id = dxEditing.id; dxEditing = null; if(!text){ rr(); return; } dxSendEvent(parts, { type:'edit', target:id, text }); });
-  document.querySelectorAll('[data-dx-delete]').forEach(el=> el.addEventListener('click', ()=>{ if(!window.confirm('Delete this message for everyone?')) return; dxStickBottom = false; dxSendEvent(parts, { type:'delete', target: el.dataset.dxDelete }); }));
+  document.querySelectorAll('[data-dx-delete]').forEach(el=> el.addEventListener('click', async ()=>{ if(!await rbAsk('Delete this message for everyone?', { ok:'Delete message', no:'Keep it', danger:true })) return; dxStickBottom = false; dxSendEvent(parts, { type:'delete', target: el.dataset.dxDelete }); }));
   document.querySelectorAll('[data-dx-task-toggle]').forEach(el=> el.addEventListener('click', ()=>{ const m = dxView(tid).byId[el.dataset.dxTaskToggle]; if(!m) return; dxStickBottom = false; dxSendEvent(parts, { type:'task', target: m.id, status: m.taskStatus==='done' ? 'open' : 'done' }); }));
   document.querySelectorAll('[data-dx-open-card]').forEach(el=> el.addEventListener('click', ()=>{ try{ dxOpenCard(JSON.parse(el.dataset.dxOpenCard)); }catch(e){} }));
   document.querySelectorAll('[data-dx-mention-user]').forEach(el=> el.addEventListener('click', ()=>{ diInputDraft = (diInputDraft ? diInputDraft.replace(/\s*$/,' ') : '') + '@' + el.dataset.dxMentionUser + ' '; dxPane='chat'; rr(); setTimeout(()=>{ const b=document.getElementById('diInputBox'); if(b){ b.focus(); b.setSelectionRange(b.value.length,b.value.length); } }, 0); }));
@@ -36534,6 +36564,7 @@ function toggleTheme(){
 }
 /* ---------------- rendering ---------------- */
 function render(){
+  if(lpState && lpState.view!==view) lpClose(false); // an open ledger list belongs to its screen
   rbMemoDepth++; if(rbMemoDepth===1) rbMemo = new Map();
   try{ return renderPaint(); }
   finally{ rbMemoDepth--; if(rbMemoDepth===0) rbMemo = null; }
@@ -36960,20 +36991,20 @@ function renderPaint(){
     document.getElementById('editCoPayrollOverrideClear')?.addEventListener('change', e=> editCoDraft.payrollOverrideClear = e.target.checked);
     document.querySelectorAll('[data-close-fy]').forEach(el=>{
       el.addEventListener('click', async ()=>{
-        if(!confirm(`Close FY ${el.dataset.closeFy}? This locks every voucher dated on or before that year's end — you can reopen it again later if needed.`)) return;
+        if(!await rbAsk(`Close FY ${el.dataset.closeFy}? This locks every voucher dated on or before that year's end — you can reopen it again later if needed.`, { ok:'Close the year', no:'Not now' })) return;
         await closeFY(el.dataset.closeFy);
       });
     });
     document.querySelectorAll('[data-reopen-fy]').forEach(el=>{
       el.addEventListener('click', async ()=>{
-        if(!confirm(`Reopen FY ${el.dataset.reopenFy}? This unlocks its vouchers for editing again.`)) return;
+        if(!await rbAsk(`Reopen FY ${el.dataset.reopenFy}? This unlocks its vouchers for editing again.`, { ok:'Reopen the year', no:'Not now' })) return;
         await reopenFY(el.dataset.reopenFy);
       });
     });
     document.querySelectorAll('[data-archive-fy]').forEach(el=>{
       el.addEventListener('click', async ()=>{
         const fy = el.dataset.archiveFy;
-        if(!confirm(`Archive FY ${fy}? Its vouchers move out of the live document into a read-only archive — ledger and stock balances carry forward automatically, nothing is lost, but it can no longer be edited. This can't be easily undone.`)) return;
+        if(!await rbAsk(`Archive FY ${fy}? Its vouchers move out of the live document into a read-only archive — ledger and stock balances carry forward automatically, nothing is lost, but it can no longer be edited. This can't be easily undone.`, { ok:'Archive the year', no:'Not now' })) return;
         await archiveFY(fy);
       });
     });
@@ -37501,7 +37532,7 @@ function tab(id,label,shortcutLetter,opts={}){
   const titleBits = [label];
   if(gated) titleBits.push('Paid-plan feature');
   else if(viewOnly) titleBits.push('View Only for your account');
-  else if(shortcutLetter) titleBits.push('Shortcut: '+shortcutLetter);
+  else if(shortcutLetter && rbKeysOn()) titleBits.push('Shortcut: '+shortcutLetter);
   // Oct 10, 2026 round 3: a richer hover flyout, shown ONLY while the rail is collapsed -- the full
   // label plus whatever live badge/gating info the plain icon alone can't show. NOT rendered as a
   // child of .navtab-row: .tabstrip only declares `overflow-y:auto`, and per the CSS overflow spec a
@@ -37638,21 +37669,27 @@ function sidebarFilterHasNoMatches(){
 // (Orders/Reconcile/GST today -- sidebarTabBadge() already owns that list, so a future new badge
 // shows up here automatically with no separate wiring) instead of having to scan each icon for a
 // dot. Purely a read of existing badge data; nothing new is computed or stored.
+// What the number stands for (h143): things that are late, due this week or waiting for an answer. Unmatched
+// bank lines are one thing to do, however many there are; company filings are already in the Calendar's list;
+// an open order is not late.
+const BELL_ONE = { reconcile:n=>`${n} bank line${n===1?'':'s'} to match` };
 function sidebarNotificationItems(){
+  const cal = !isModuleHidden('calendar');
   return SIDEBAR_MODULE_ORDER
-    .filter(id=>!isModuleHidden(id))
+    .filter(id=>!isModuleHidden(id) && id!=='orders' && !(cal && id==='roc'))
     .map(id=>({ id, meta: SIDEBAR_MODULE_LABELS[id], badge: sidebarTabBadge(id) }))
-    .filter(x=>x.badge);
+    .filter(x=>x.badge)
+    .map(x=>({ ...x, n: x.badge.type==='count' && !BELL_ONE[x.id] ? x.badge.value : 1, say: x.badge.type==='dot' ? 'Needs attention' : BELL_ONE[x.id] ? BELL_ONE[x.id](x.badge.value) : x.id==='spend' ? `${x.badge.value} pending` : `${x.badge.value} late or due this week` }));
 }
 function sidebarNotificationBell(){
   const items = sidebarNotificationItems(), ap = document.body && typeof tpApprovals==='function' && tpApprovals() ? state.pendingVouchers.length : 0, on = sidebarPopoverOpen==='bell';
-  const total = items.reduce((s,x)=> s + (x.badge.type==='count' ? x.badge.value : 1), 0) + ap;
+  const total = items.reduce((s,x)=> s + x.n, 0) + ap;
   return `<div class="tp-w sidebar-bell-wrap">
     <button type="button" class="tp-ib" id="sidebarBellBtn" title="Notifications" aria-haspopup="true" aria-expanded="${on}" aria-label="Notifications${total?`, ${total} need attention`:''}">${TP_IC.bell}${total>0?`<span class="tp-n" aria-hidden="true">${total>99?'99+':total}</span>`:''}</button>
     <div class="tp-menu is-end" role="menu" aria-label="Notifications" ${on ? '' : 'hidden'}>
       <div class="tp-h">Notifications</div>
       ${ap ? `<button type="button" class="tp-mi" data-tp-click="menuApprovals" role="menuitem"><span>Approvals</span><em>${ap} pending</em></button>` : ''}
-      ${items.map(x=>`<button type="button" class="tp-mi" data-bell-goto="${x.id}" role="menuitem"><span>${escapeHtml(x.meta.label)}</span><em>${x.badge.type==='dot' ? 'Needs attention' : `${x.badge.value} pending`}</em></button>`).join('')}
+      ${items.map(x=>`<button type="button" class="tp-mi" data-bell-goto="${x.id}" role="menuitem"><span>${escapeHtml(x.meta.label)}</span><em>${x.say}</em></button>`).join('')}
       ${total ? '' : '<div class="tp-none">All caught up</div>'}
     </div>
   </div>`;
@@ -37859,6 +37896,7 @@ function sidebarUserMenu(){
       ${settingsDest ? `<button type="button" class="tp-mi" id="sidebarUserSettingsBtn" role="menuitem">${TP_IC.edit}<span>${settingsDest==='invoiceSettings' ? 'Invoice settings' : 'Settings'}</span></button>` : ''}
       <button type="button" class="tp-mi" id="themeToggleBtn" role="menuitem">${darkMode ? TP_IC.sun : TP_IC.moon}<span>${darkMode?'Switch to light mode':'Switch to dark mode'}</span></button>
       ${rbDemoSession() ? '' : `<button type="button" class="tp-mi" data-sess="open" role="menuitem">${TP_IC.phone}<span>Your devices</span></button>`}
+      <button type="button" class="tp-mi" id="menuKeys" role="menuitemcheckbox" aria-checked="${rbKeysOn()}" title="With this on, a single letter opens a screen, for example D for the Dashboard. It never does so while you are entering something.">${TP_IC.keys}<span>Letter shortcuts: ${rbKeysOn() ? 'on' : 'off'}</span></button>
       <button type="button" class="tp-mi" id="menuHelp" role="menuitem">${TP_IC.help}<span>Help and support</span></button>
       <div class="tp-line"></div>
       ${rbLangPicker()}
@@ -38018,7 +38056,7 @@ document.addEventListener('keydown', (e)=>{
   const tag = t && t.tagName;
   if(tag==='INPUT' || tag==='SELECT' || tag==='TEXTAREA' || (t && t.isContentEditable)) return;
   const id = TAB_SHORTCUTS[e.key.toLowerCase()];
-  if(!id) return;
+  if(!id || !rbKeysOn() || rbFormStarted() || rbTopDialog()) return;
   e.preventDefault();
   goToTab(id);
 });
@@ -43348,7 +43386,7 @@ function renderGateway(){
         if(!u) return;
         const nextRole = el.value;
         const roleName = nextRole==='admin' ? 'full Administrator' : (nextRole==='support' ? 'Support Admin' : 'regular User');
-        const ok = window.confirm(`Set "${u.name}" (@${u.username}) to ${roleName}?`);
+        const ok = await rbAsk(`Set "${u.name}" (@${u.username}) to ${roleName}?`, { ok:'Change role' });
         if(!ok){ renderGateway(); return; }
         el.disabled = true;
         try{
@@ -43448,12 +43486,10 @@ function renderGateway(){
         if(!u) return;
         if(u.protected){ toast('This account is protected and cannot be deleted.'); return; }
         const ownedCompanies = companies.filter(c=>c.ownerId===uid);
-        const ok = window.confirm(
-          `Delete the account "${u.name}" (${u.username})?\n\n`+
+        const ok = await rbAsk(`Delete the account "${u.name}" (${u.username})?\n\n`+
           `This permanently deletes their profile and frees up their username, along with `+
           `${ownedCompanies.length} compan${ownedCompanies.length===1?'y':'ies'} they own and all its ledgers/vouchers.\n\n`+
-          `This cannot be undone.`
-        );
+          `This cannot be undone.`, { ok:'Delete account', no:'Keep it', danger:true });
         if(!ok) return;
         el.disabled = true;
         try{
@@ -43499,7 +43535,7 @@ function renderGateway(){
         const nextBlocked = el.dataset.bulkStatus === 'blocked';
         const uids = Object.keys(selectedUserIds).filter(id=>selectedUserIds[id] && !(currentUser && id===currentUser.id));
         if(!uids.length) return;
-        const ok = window.confirm(`${nextBlocked?'Block':'Unblock'} ${uids.length} account${uids.length===1?'':'s'}?`);
+        const ok = await rbAsk(`${nextBlocked?'Block':'Unblock'} ${uids.length} account${uids.length===1?'':'s'}?`, { ok:'Yes, go on' });
         if(!ok) return;
         el.disabled = true;
         try{
@@ -43532,12 +43568,10 @@ function renderGateway(){
         }
         if(!targets.length) return;
         const totalCompanies = targets.reduce((s,u)=>s+companies.filter(c=>c.ownerId===u.id).length, 0);
-        const ok = window.confirm(
-          `Delete ${targets.length} account${targets.length===1?'':'s'}?\n\n`+
+        const ok = await rbAsk(`Delete ${targets.length} account${targets.length===1?'':'s'}?\n\n`+
           `This permanently deletes their profiles and frees up their usernames, along with `+
           `${totalCompanies} compan${totalCompanies===1?'y':'ies'} they own and all its ledgers/vouchers.\n\n`+
-          `This cannot be undone.`
-        );
+          `This cannot be undone.`, { ok:'Yes, go on' });
         if(!ok) return;
         el.disabled = true;
         try{
@@ -43832,7 +43866,7 @@ function renderGateway(){
         const newOwnerId = select.value;
         const newOwner = users.find(x=>x.id===newOwnerId);
         if(!newOwner) return;
-        const ok = window.confirm(`Reassign "${c.name}" to ${newOwner.name} (@${newOwner.username})?`);
+        const ok = await rbAsk(`Reassign "${c.name}" to ${newOwner.name} (@${newOwner.username})?`, { ok:'Reassign' });
         if(!ok) return;
         el.disabled = true;
         try{
@@ -44218,7 +44252,7 @@ function renderGateway(){
         const nextBlocked = el.dataset.groupBulkStatus === 'blocked';
         const uids = Object.keys(groupSelectedUserIds).filter(id=>groupSelectedUserIds[id]);
         if(!uids.length) return;
-        const ok = window.confirm(`${nextBlocked?'Block':'Unblock'} ${uids.length} account${uids.length===1?'':'s'}?`);
+        const ok = await rbAsk(`${nextBlocked?'Block':'Unblock'} ${uids.length} account${uids.length===1?'':'s'}?`, { ok:'Yes, go on' });
         if(!ok) return;
         el.disabled = true;
         try{
@@ -47950,7 +47984,7 @@ function firstRunHtml(){
           <h2>Get your books started</h2>
           <p>${done} of ${steps.length} done. Each step takes a minute or two, and you can do them in any order.</p>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="btn secondary small" data-module-tour>Tour the 10 modules</button><button type="button" class="btn secondary small" data-fr-hide>Hide for now</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="btn secondary small" data-tour>Show me around</button><button type="button" class="btn secondary small" data-module-tour>Tour the 10 modules</button><button type="button" class="btn secondary small" data-fr-hide>Hide for now</button></div>
       </div>
       <div class="setup-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}"><i style="width:${Math.round(done/steps.length*100)}%"></i></div>
       <div class="setup-list">
@@ -49859,7 +49893,7 @@ function wireBankRulesModal(){
   });
   document.querySelectorAll('[data-delete-bankrule]').forEach(el=>{
     el.addEventListener('click', async ()=>{
-      if(!window.confirm('Delete this bank rule?')) return;
+      if(!await rbAsk('Delete this bank rule?', { ok:'Delete rule', no:'Keep it', danger:true })) return;
       state.bankRules = state.bankRules.filter(x=>x.id!==el.dataset.deleteBankrule);
       await saveBankRules();
       render();
@@ -49885,7 +49919,7 @@ function wireBankRulesModal(){
     if(!ledgerId){ toast('Select a ledger to assign'); return; }
     const editingId = bankRuleDraft && bankRuleDraft.id;
     const conflict = bankRuleConflictWarning({mode,value}, editingId);
-    if(conflict && !window.confirm(conflict + '\n\nSave anyway?')) return;
+    if(conflict && !await rbAsk(conflict + '\n\nSave anyway?', { ok:'Save anyway', no:'Go back' })) return;
     if(editingId){
       const r = state.bankRules.find(x=>x.id===editingId);
       if(r){ r.name=name; r.match={mode,value}; r.ledgerId=ledgerId; r.priority=priority; }
@@ -50705,11 +50739,17 @@ function lpItemsFor(sel){
     const g = l ? groupOf(l.group) : null;
     const og = o.parentElement;
     out.push({
-      id: o.value, label: o.textContent.trim(), group: g ? g.name : '',
+      id: o.value, label: o.textContent.trim(), group: g ? g.name : '', main: rbLpMain(sel, l),
       recent: !!(og && og.tagName === 'OPTGROUP' && /recent/i.test(og.label || '')),
     });
   });
-  return out;
+  return out.some(x => x.main) ? out.filter(x => x.main).concat(out.filter(x => !x.main)) : out;
+}
+// the ledgers a calculator field is normally filled with: customers on a sale, suppliers on a purchase, sales or purchase ledgers
+function rbLpMain(sel, l){
+  if(!l || !vform || (sel.id!=='gstParty' && sel.id!=='gstTaxable')) return false;
+  const sale = vform.type==='Sales' || vform.type==='Credit Note';
+  return sel.id==='gstParty' ? (sale ? rbIsCustomer(l) : rbIsSupplier(l)) : bucketOf(l)===(sale ? 'sales' : 'purch');
 }
 function lpFilter(items, q){
   q = String(q || '').trim().toLowerCase();
@@ -50773,20 +50813,23 @@ function lpPosition(){
   if(openUp){ list.style.top = 'auto'; list.style.bottom = (window.innerHeight - r.top + 4) + 'px'; }
   else{ list.style.bottom = 'auto'; list.style.top = (r.bottom + 4) + 'px'; }
 }
+function rbLpHead(key){ const sale = vform && (vform.type==='Sales' || vform.type==='Credit Note'); return key==='#gstParty' ? (sale ? 'Customers' : 'Suppliers') : sale ? 'Sales ledgers' : 'Purchase ledgers'; }
+function rbLpAll(){ const st = lpState; st.active = st.shown.length; st.all = true; const first = st.items.findIndex(it => !it.main); lpRenderList(); if(first > -1 && first < st.shown.length){ st.active = first; lpRenderList(); } }
 function lpRenderList(){
   const st = lpState; if(!st) return;
   const q = st.query;
-  st.shown = lpFilter(st.items, q);
+  st.more = !q.trim() && !st.all && st.items.some(it => it.main) && st.items.some(it => !it.main);
+  st.shown = lpFilter(st.more ? st.items.filter(it => it.main) : st.items, q);
   const exact = st.items.some(it=>it.label.toLowerCase() === q.trim().toLowerCase());
   st.canCreate = !!q.trim() && !exact && !isReadOnlyMode();
-  const total = st.shown.length + (st.canCreate ? 1 : 0);
+  const total = st.shown.length + (st.canCreate || st.more ? 1 : 0);
   if(st.active >= total) st.active = total - 1;
   if(st.active < 0) st.active = 0;
   let html = '';
   let lastRecent = null;
   st.shown.forEach((it, i)=>{
     if(!q.trim() && it.recent !== lastRecent){
-      html += '<div class="lp-sec">' + (it.recent ? 'Recently used' : 'All ledgers') + '</div>';
+      html += '<div class="lp-sec">' + (it.recent ? 'Recently used' : st.more ? rbLpHead(st.key) : 'All ledgers') + '</div>';
       lastRecent = it.recent;
     }
     html += '<div class="lp-opt' + (i === st.active ? ' active' : '') + '" role="option" id="lpOpt' + i + '" data-lp-i="' + i + '" aria-selected="' + (i === st.active) + '">'
@@ -50799,6 +50842,7 @@ function lpRenderList(){
     html += '<div class="lp-opt lp-create' + (i === st.active ? ' active' : '') + '" role="option" id="lpOpt' + i + '" data-lp-i="' + i + '" aria-selected="' + (i === st.active) + '">'
       + '<span class="lp-name">+ Create ledger “' + escapeHtml(q.trim()) + '”</span></div>';
   }
+  if(st.more) html += '<div class="lp-opt lp-create' + (st.active === st.shown.length ? ' active' : '') + '" role="option" id="lpOpt' + st.shown.length + '" data-lp-all="1" aria-selected="' + (st.active === st.shown.length) + '"><span class="lp-name">Show all ledgers</span></div>';
   html += '<div class="lp-foot"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> choose <kbd>Esc</kbd> close</div>';
   st.list.innerHTML = html;
   st.input.setAttribute('aria-activedescendant', total ? 'lpOpt' + st.active : '');
@@ -50819,12 +50863,13 @@ function lpOpen(sel, input, query){
     list.addEventListener('pointerdown', e=> e.preventDefault());
     list.addEventListener('mousedown', e=> e.preventDefault());
     list.addEventListener('click', e=>{
+      if(lpState && e.target.closest('[data-lp-all]')){ rbLpAll(); return; }
       const row = e.target.closest('[data-lp-i]');
       if(!row || !lpState) return;
       lpState.active = Number(row.dataset.lpI);
       lpCommitActive(true);
     });
-    lpState = { key, input, list, items: lpItemsFor(sel), shown: [], active: 0, query: '' };
+    lpState = { key, input, list, view, items: lpItemsFor(sel), shown: [], active: 0, query: '' };
     input.setAttribute('aria-expanded', 'true');
     input.setAttribute('aria-controls', 'lpList');
   }
@@ -50832,7 +50877,8 @@ function lpOpen(sel, input, query){
   lpState.active = 0;
   // opening with no query: start on the currently chosen ledger, if any
   if(!lpState.query.trim() && sel.value){
-    const at = lpFilter(lpState.items, '').findIndex(it=>it.id === sel.value);
+    if(!rbLpMain(sel, ledgerOf(sel.value))) lpState.all = true;
+    const at = lpFilter(lpState.all ? lpState.items : lpState.items.filter(it => it.main).length ? lpState.items.filter(it => it.main) : lpState.items, '').findIndex(it=>it.id === sel.value);
     if(at >= 0) lpState.active = at;
   }
   lpRenderList();
@@ -50893,6 +50939,7 @@ function lpCommitActive(advance){
     if(nameEl){ nameEl.value = name; nameEl.dispatchEvent(new Event('input', { bubbles: true })); nameEl.focus(); }
     return true;
   }
+  if(st.more && st.active === st.shown.length){ rbLpAll(); return true; }
   const it = st.shown[st.active];
   if(!it) return false;
   lpSetValue(st.key, it.id, advance);
@@ -50946,7 +50993,7 @@ function enhanceLedgerPickers(){
       if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
         e.preventDefault();
         if(!open){ lpOpen(sel, input, ''); return; }
-        const total = lpState.shown.length + (lpState.canCreate ? 1 : 0);
+        const total = lpState.shown.length + (lpState.canCreate || lpState.more ? 1 : 0);
         if(!total) return;
         lpState.active = (lpState.active + (e.key === 'ArrowDown' ? 1 : -1) + total) % total;
         lpRenderList();
@@ -50994,6 +51041,135 @@ function voucherElKey(el){
 window.addEventListener('scroll', ()=>{ if(lpState) lpPosition(); }, true);
 window.addEventListener('resize', ()=>{ if(lpState) lpPosition(); });
 
+// ---------- what the tax calculator holds (h143) ----------
+// The lines of a sale, purchase or note come from the calculator. "Add to Voucher" puts them in; Save does the same when they are not in yet,
+// so nothing can be saved that differs from what the calculator shows. vform.calcDone = what the lines were made from.
+function rbCalcKind(){
+  if(!vform || !['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type)) return '';
+  return rbIsUae() ? 'uae' : rbIsAf() ? 'af' : rbIsUs() ? 'us' : rbIsGi() ? 'gi' : 'in';
+}
+function rbCalcSale(){ return vform.type==='Sales' || vform.type==='Credit Note'; }
+function rbCalcHas(){ return (vform.entries || []).some(e => e.ledgerId && ((Number(e.dr) || 0) + (Number(e.cr) || 0)) > 0); }
+function rbCalcNow(){
+  const k = rbCalcKind(); if(!k) return null;
+  if(k==='in'){
+    const g = vform.gst || {}, lot = JSON.stringify([vform.type, g.party, g.taxableLedger, Number(g.rate) || 0, g.supply]);
+    return { k, party:g.party, ledger:g.taxableLedger, net:itemsSubtotal(g.items || []), lot, key:lot + JSON.stringify((g.items || []).filter(it => (Number(it.qty) || 0) > 0 && (it.name || Number(it.rate))).map(it => [it.itemId, it.name, Number(it.qty) || 0, Number(it.rate) || 0, Number(it.disc) || 0, it.batch, it.expiry, it.serial, it.warehouseId, it.bin])) };
+  }
+  const c = k==='uae' ? uaeCalcState() : k==='af' ? afCalcState() : k==='us' ? usCalcState() : giCalcState();
+  const net = k==='us' ? r2((+c.base || 0) + (+c.ex || 0)) : (k==='uae' ? uaeCalcTotals(c) : k==='af' ? afCalcTotals(c) : giCalcTotals(c)).net;
+  return { k, party:c.party, ledger:c.ledger, net, lot:'', key:JSON.stringify([vform.type, c]) };
+}
+// '' = nothing to do, 'add' = not in the voucher yet, 'swap' = the calculator was corrected afterwards, 'ask' = could be a correction or more lines
+function rbCalcDue(n){
+  n = n || rbCalcNow(); if(!n || !n.party || !n.ledger || !(n.net > 0)) return '';
+  if(!rbCalcHas()) return 'add';
+  const d = vform.calcDone; if(d && d.key===n.key) return '';
+  return n.k!=='in' ? 'swap' : d && d.lots===1 && (d.lot===n.lot || d.type!==vform.type) ? 'swap' : 'ask';
+}
+// the lines themselves; real = they are going into the voucher, so a missing tax ledger may be made
+function rbCalcMake(real){
+  const n = rbCalcNow(), k = n.k, who = (ledgerOf(n.party) || {}).name || '';
+  if(k==='uae' || k==='af'){
+    const c = k==='uae' ? uaeCalcState() : afCalcState(), r = k==='uae' ? uaeCalcEntries() : afCalcEntries(); if(!r) return null;
+    const got = c.lines.filter(l => l.itemId && (+l.qty||0) > 0);
+    const items = got.length ? got.map(l => { const it = state.items.find(x => x.id===l.itemId) || {}; const rate = c.incl && r.T.rate ? r2((+l.rate||0)/(1 + r.T.rate/100)) : +l.rate||0; return { itemId:l.itemId, name:it.name || l.desc || 'Item', qty:+l.qty||0, rate, disc:0 }; }) : null;
+    const what = k==='uae' && c.lines[0] ? c.lines[0].desc || (state.items.find(x => x.id===c.lines[0].itemId) || {}).name || '' : '';
+    return { L:r.L, items, narr:`${vform.type} — ${who}${what ? ' — ' + what : ''}`.trim(),
+      vat: k==='uae' ? { t:c.t, em: uaeCalcSale() && c.t==='std' ? c.em : '', zr: c.t==='zero' ? c.zr : '', supply: c.supply || '' }
+        : { t:c.t, zr: c.t==='zero' ? c.zr : '', cu: uaeCalcSale() ? (c.cu || '').trim() : '', etr: !uaeCalcSale() ? (c.etr || '').trim() : '' } };
+  }
+  if(k==='us') return usCalcMake();
+  if(k==='gi') return giCalcMake(real);
+  const g = vform.gst, amt = n.net, rate = Number(g.rate)||0, taxVal = amt*rate/100, total = amt+taxVal, T = vform.type, L = [];
+  const tax = (dr, a, b, c) => { if(!(taxVal > 0)) return; (g.supply==='intra' ? [[a, taxVal/2], [b, taxVal/2]] : [[c, taxVal]]).forEach(([id, v]) => L.push({ ledgerId:id, dr:dr ? v : 0, cr:dr ? 0 : v })); };
+  // a sale or a purchase return: the party first; a purchase or a sales return: the goods first (row 1 = debit, row 2 = credit, then the tax)
+  if(T==='Sales' || T==='Debit Note') L.push({ ledgerId:g.party, dr:total, cr:0 }, { ledgerId:g.taxableLedger, dr:0, cr:amt });
+  else L.push({ ledgerId:g.taxableLedger, dr:amt, cr:0 }, { ledgerId:g.party, dr:0, cr:total });
+  if(rbCalcSale()) tax(T==='Credit Note', 'l_ocgst', 'l_osgst', 'l_oigst'); else tax(T==='Purchase', 'l_icgst', 'l_isgst', 'l_iigst');
+  return { L, items:rbCalcItems(g.items) };
+}
+function rbCalcItems(list){
+  return (list||[]).filter(it=>it.name && (Number(it.qty)||0)>0).map(it=>{
+    const a = {itemId: (it.itemId && it.itemId!=='__custom__') ? it.itemId : null, name:it.name, qty:Number(it.qty)||0, rate:Number(it.rate)||0, disc:Number(it.disc)||0};
+    ['batch','expiry','serial','warehouseId','bin'].forEach(k => { if(it[k]) a[k] = it[k]; });
+    return a;
+  });
+}
+// puts the lines in; more = keep the lines that are there (a second tax rate on the same bill). Returns true when a tax ledger had to be made.
+function rbCalcPut(more){
+  const n = rbCalcNow(), before = state.ledgers.length; ensureCoreLedgers();
+  const m = rbCalcMake(true); if(!m) return false;
+  const d = vform.calcDone, old = more ? (vform.entries || []).filter(e => e.ledgerId && (e.dr || e.cr)) : [];
+  vform.entries = old.concat(m.L); if(m.vat) vform.vat = m.vat;
+  if(n.k==='in') vform.appliedItems = more && d ? (vform.appliedItems || []).concat(m.items) : m.items; else if(m.items) vform.appliedItems = m.items;
+  if(m.narr && (!vform.narration || vform.narration===vform.calcNarr)){ vform.narration = vform.calcNarr = m.narr; const e = document.getElementById('vnarr'); if(e && document.activeElement!==e) e.value = m.narr; }
+  vform.calcDone = { key:n.key, lot:n.lot, type:vform.type, lots: more ? (d ? d.lots : 1) + 1 : 1 };
+  return state.ledgers.length!==before;
+}
+async function rbCalcAdd(more){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const n = rbCalcNow(); if(!n) return;
+  if(!n.party || !n.ledger || !(n.net > 0)){ const miss = rbCalcMiss(n)[0]; toast(miss.msg); const e = voucherFocusSelector(miss.focus); if(e) e.focus(); return; }
+  if(!rbCalcDue(n)){ toast('These lines are already in the voucher'); return; }
+  const made = rbCalcPut(more); if(made) await saveLedgers();
+  toast('Lines added — check them below and Save'); render();
+}
+function rbCalcMiss(n){
+  const sale = rbCalcSale(), F = { in:['#gstParty','#gstTaxable','.item-rate'], uae:['#uaeCParty','#uaeCLedger','[data-uae-lr]'], af:['#afCParty','#afCLedger','[data-af-lr]'], us:['#usCParty','#usCLedger','#usCBase'], gi:['#giCParty','#giCLedger','[data-gi-lr]'] }[n.k], out = [];
+  if(!n.party) out.push({ msg:sale ? 'Pick the customer' : 'Pick the supplier', focus:F[0] });
+  if(!n.ledger) out.push({ msg:sale ? 'Pick the sales ledger' : 'Pick the purchase ledger', focus:F[1] });
+  if(!(n.net > 0)) out.push({ msg:n.k==='us' ? 'Enter the amount' : 'Add an item with a quantity and a price', focus:F[2] });
+  return out;
+}
+// the lines that Save will store: what is in the voucher, or what the calculator is about to put in
+function rbFormLines(){
+  const due = rbCalcKind() && rbCalcDue(); if(due!=='add' && due!=='swap') return (vform && vform.entries) || [];
+  try{ const m = rbCalcMake(false); return m ? m.L : vform.entries || []; }catch(e){ console.error(e); return vform.entries || []; }
+}
+function rbFormSides(){ const L = rbFormLines(); return [L.reduce((s, e) => s + (Number(e.dr) || 0), 0), L.reduce((s, e) => s + (Number(e.cr) || 0), 0)]; }
+// the ledger this type of voucher is normally posted to: the one used last, or the only one there is
+function rbCalcLedger(){
+  if(vform.id || rbCalcHas()) return '';
+  const want = rbCalcSale() ? 'sales' : 'purch', ret = /Note$/.test(vform.type), ok = l => l && bucketOf(l)===want && !l.vatT && !l.vatBlocked && !l.giType && !l.afType;
+  const last = state.vouchers.reduce((b, v) => v.type===vform.type && (!b || (v.createdAt || v.date) >= (b.createdAt || b.date)) ? v : b, null);
+  const was = last && last.entries.map(e => ledgerOf(e.ledgerId)).find(ok); if(was) return was.id;
+  const all = state.ledgers.filter(ok); return all.length===1 && !ret ? all[0].id : '';
+}
+function rbCalcBtns(){
+  const due = rbCalcDue();
+  return due==='ask' ? `<button class="btn secondary small" id="applyGST" type="button">Replace the lines</button> <button class="btn secondary small" id="applyGSTMore" type="button">Add as more lines</button>`
+    : due==='swap' ? `<button class="btn secondary small" id="applyGST" type="button">Replace the lines</button>` : `<button class="btn secondary small" id="applyGST" type="button">Add to Voucher</button>`;
+}
+function rbCalcTable(){
+  const L = rbFormLines().filter(e=>e.ledgerId && ((Number(e.dr)||0) + (Number(e.cr)||0) > 0));
+  if(!L.length) return `<p class="muted" style="font-size:13px;">The lines show here as soon as the calculator above is filled in.</p>`;
+  return `<div class="ledger-entries-table">
+    <div class="entry-row entry-row-head" style="font-size:12px;color:var(--ink-faint);font-weight:700;"><span>Ledger</span><span>Debit</span><span>Credit</span><span></span></div>
+    <div id="entryRows">${L.map(e=>{ const l = ledgerOf(e.ledgerId), side = entrySide(e); return `<div class="entry-row"><span>${l?escapeHtml(l.name):'—'}</span><span>${side==='dr'?'₹'+fmt(Number(e.dr)||0):''}</span><span>${side==='cr'?'₹'+fmt(Number(e.cr)||0):''}</span><span></span></div>`; }).join('')}</div>
+  </div>`;
+}
+// after typing in the calculator: the lines, the total, the button and the list beside Save, without drawing the form again
+function rbCalcRefresh(){
+  if(typeof view==='undefined' || view!=='voucher' || !rbCalcKind()) return;
+  const put = (id, h) => { const e = document.getElementById(id); if(e){ h = rbDisplayCurrency(h); if(e.dataset.was!==h){ e.dataset.was = h; e.innerHTML = h; } } };
+  put('calcLines', rbCalcTable()); put('calcBtns', rbCalcBtns()); renderTotalsOnly();
+}
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('#applyGST,#applyGSTMore'); if(b && vform) rbCalcAdd(b.id==='applyGSTMore'); });
+// the calculators of the other countries draw again when a box is left; typing already counts before that
+document.addEventListener('input', e => {
+  const t = e.target, d = t && t.dataset; if(!d || !vform || typeof view==='undefined' || view!=='voucher') return;
+  const k = rbCalcKind(); if(!k || k==='in') return;
+  const c = k==='uae' ? vform.vatc : k==='af' ? vform.vatc : k==='us' ? vform.ustc : vform.gic, P = { uae:'uae', af:'af', gi:'gi' }[k]; if(!c) return;
+  if(k==='us'){ const f = { usCBase:'base', usCEx:'ex', usCRate:'rate' }[t.id]; if(!f) return; c[f] = t.value; }
+  else { const i = d[P + 'Lq']!=null ? ['qty', d[P + 'Lq']] : d[P + 'Lr']!=null ? ['rate', d[P + 'Lr']] : null; if(!i || !c.lines[i[1]]) return; c.lines[i[1]][i[0]] = t.value; }
+  rbCalcRefresh();
+});
+// A box that is left can draw the form again between pressing and letting go of a button. The press still counts, on the same button of the new form.
+let rbPress = null;
+document.addEventListener('pointerdown', e => { const b = e.target.closest && view==='voucher' && e.target.closest('#mainContent button[id]'); rbPress = b ? { b, x:e.clientX, y:e.clientY } : null; }, true);
+document.addEventListener('pointerup', e => { const p = rbPress; rbPress = null; if(!p || p.b.isConnected || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 12) return; const n = document.getElementById(p.b.id); if(n && !n.disabled) setTimeout(() => { if(n.isConnected && !n.disabled) n.click(); }, 0); }, true);
+
 // ---------- 2. What still stops this voucher from saving ----------
 // Each issue: { tone:'todo'|'error'|'warn', blocking, msg, focus (selector or picker key), row }
 // 'todo' = simply not filled in yet (shown calmly); 'error' = filled in wrongly (shown in red);
@@ -51026,7 +51202,8 @@ function voucherFormIssues(){
     else if(!(amt > 0)) add('todo', 'Enter the amount', '#singleAmount');
     return out;
   }
-  const entries = vform.entries || [];
+  const calc = rbCalcKind() ? rbCalcNow() : null, due = calc ? rbCalcDue(calc) : '';
+  const entries = rbFormLines();
   const gstType = ['Sales','Purchase','Credit Note','Debit Note'].includes(vform.type);
   let dr = 0, cr = 0, posted = 0;
   entries.forEach((e, i)=>{
@@ -51038,12 +51215,14 @@ function voucherFormIssues(){
   });
   const diff = Math.abs(dr - cr);
   if(dr === 0 && cr === 0){
-    add('todo', gstType ? (rbIsUae() ? 'Use the UAE VAT calculator above, then “Add to Voucher”' : rbIsAf() ? 'Use the VAT calculator above, then “Add to Voucher”' : 'Use the GST Calculator above, then “Add to Voucher”') : 'Pick the ledgers and enter the amounts', gstType ? (rbIsUae() ? '#uaeCParty' : rbIsAf() ? '#afCParty' : '#gstParty') : null);
+    if(calc) rbCalcMiss(calc).forEach(x => add('todo', x.msg, x.focus)); else add('todo', 'Pick the ledgers and enter the amounts', null);
   }else if(diff >= 0.005){
     const shortSide = dr > cr ? 'cr' : 'dr';
     add('error', (shortSide === 'cr' ? 'Credit' : 'Debit') + ' side is short by ₹' + fmt(diff), null, { field:'balance', shortSide, diff });
   }else if(posted < 2){
     add('todo', 'Add at least two lines', null);
+  }else if(due === 'ask'){
+    add('error', 'The calculator holds something else than the lines below. Choose “Replace the lines” or “Add as more lines”', '#applyGST');
   }
   return out;
 }
@@ -51321,6 +51500,8 @@ function viewVoucher(){
     vform = { type:'Payment', date:new Date().toISOString().slice(0,10), narration:'', entries:[{ledgerId:'',dr:0,cr:0,side:'dr'},{ledgerId:'',dr:0,cr:0,side:'cr'}], gst:{party:'', taxableLedger:'', amount:'', rate:18, supply:'intra', items:[]} };
     voucherAutofocusPending = true; // cursor starts in the first field of a brand-new voucher (see wireVoucherUx())
     { const rememberedMode = voucherRememberedMode(); if(rememberedMode) vform.mode = rememberedMode; }
+    if(rbNextForm && !receiptPrefill && !reorderPrefillItemId){ vform.type = rbNextForm.type; vform.date = rbNextForm.date; if(rbNextForm.mode) vform.mode = rbNextForm.mode; }
+    rbNextForm = null;
     if(receiptPrefill){
       const rp = receiptPrefill; receiptPrefill = null;
       const bank = state.ledgers.find(l=>l.id==='l_bank') || state.ledgers.find(l=>l.group==='bank') || state.ledgers.find(l=>l.id==='l_cash');
@@ -51377,8 +51558,7 @@ function viewVoucher(){
     balanced = !!(s.ledgerA && s.ledgerB && amt>0 && s.ledgerA!==s.ledgerB);
     dr = amt; cr = amt;
   } else {
-    dr = vform.entries.reduce((s,e)=>s+(Number(e.dr)||0),0);
-    cr = vform.entries.reduce((s,e)=>s+(Number(e.cr)||0),0);
+    [dr, cr] = rbFormSides();
     balanced = Math.abs(dr-cr) < 0.005 && dr > 0;
   }
   // Presentation only: the same plain-language list drives the checklist beside Save, the date
@@ -51443,29 +51623,8 @@ function viewVoucher(){
 
         ${effectiveMode==='single' ? singleEntryFields() + (['Payment','Receipt'].includes(vform.type) && rbIsIndia() ? taxDeductionPanel() : '') + (showSinglePaymentItems ? paymentPurchaseItemsPanel() : '') : showGST ? `
         <div class="section-title">Voucher Entries</div>
-        <p class="muted" style="font-size:12px;margin:0 0 8px;">${rbIsUae() ? 'The UAE VAT calculator' : rbIsAf() ? 'The VAT calculator' : 'The GST Calculator'} above is this voucher's entry screen — add the party, ledger and items there and click "Add to Voucher". The resulting ledger postings show here for review; there's nothing to fill in on this part of the form.</p>
-        ${(()=>{
-          const posted = vform.entries.filter(e=>e.ledgerId && ((Number(e.dr)||0) + (Number(e.cr)||0) > 0));
-          if(!posted.length) return `<p class="muted" style="font-size:13px;">No entries yet — use the ${rbIsUae() ? 'UAE VAT calculator' : rbIsAf() ? 'VAT calculator' : 'GST Calculator'} above, then "Add to Voucher".</p>`;
-          return `
-          <div class="ledger-entries-table">
-          <div class="entry-row entry-row-head" style="font-size:12px;color:var(--ink-faint);font-weight:700;">
-            <span>Ledger</span><span>Debit</span><span>Credit</span><span></span>
-          </div>
-          <div id="entryRows">
-            ${posted.map(e=>{
-              const l = ledgerOf(e.ledgerId);
-              const side = entrySide(e);
-              return `<div class="entry-row">
-                <span>${l?escapeHtml(l.name):'—'}</span>
-                <span>${side==='dr'?'₹'+fmt(Number(e.dr)||0):''}</span>
-                <span>${side==='cr'?'₹'+fmt(Number(e.cr)||0):''}</span>
-                <span></span>
-              </div>`;
-            }).join('')}
-          </div>
-          </div>`;
-        })()}
+        <p class="muted" style="font-size:12px;margin:0 0 8px;">These lines come from the calculator above. Save puts them into the voucher.</p>
+        <div id="calcLines">${rbCalcTable()}</div>
         ` : `
         <div class="section-title">Entries</div>
         <div class="ledger-entries-table">
@@ -51529,6 +51688,7 @@ function viewVoucher(){
           ${vform.type==='Sales' ? `<button class="btn secondary" id="printBillBtn" type="button">🖨️ Generate &amp; Print Bill</button>
           <button class="btn" id="downloadBillPdfBtn" type="button">⬇ Download PDF</button>` : ''}
         </div>
+        ${rbNextHtml()}
         <div class="v-keys" aria-hidden="true">
           <span><kbd>Enter</kbd> next field</span>
           ${effectiveMode!=='single' && !showGST ? `<span><kbd>=</kbd> fill the balancing amount</span>` : ''}
@@ -54536,6 +54696,10 @@ function convertOrderDocToVoucher(docType, id, qtys){
 function gstCalculator(){
   const g = vform.gst;
   if(!g.items) g.items = [];
+  if(!vform.id && !rbCalcHas()){ // a new form: one empty line to type in, and the ledger that is normally used
+    if(!g.items.length) g.items.push({itemId:'__custom__', name:'', qty:1, rate:0, disc:0});
+    if(!g.taxableLedger && g.asked!==vform.type){ g.asked = vform.type; g.taxableLedger = rbCalcLedger(); const l = g.taxableLedger && ledgerOf(g.taxableLedger); if(l && l.gstRate!=null) g.rate = l.gstRate; }
+  }
   const salesLike = vform.type === 'Sales' || vform.type === 'Credit Note';
   const isReturn = vform.type === 'Credit Note' || vform.type === 'Debit Note';
   const subtitle = {
@@ -54598,7 +54762,7 @@ function gstCalculator(){
           </div>
         </div>
         ${gstPreview(g)}
-        <button class="btn secondary small" id="applyGST" type="button">Add to Voucher</button>
+        <div id="calcBtns">${rbCalcBtns()}</div>
       </div>
     </div>
   `;
@@ -54937,7 +55101,7 @@ async function completePOSSale(){
   const { subtotal, taxVal, total } = posCartTotals();
 
   const stockWarning = stockWarningFor('Sales', lines, null);
-  if(stockWarning && !confirm(stockWarning + '\n\nComplete the sale anyway?')) return;
+  if(stockWarning && !await rbAsk(stockWarning + '\n\nComplete the sale anyway?', { ok:'Complete the sale', no:'Go back' })) return;
 
   // Always post a standard Sales voucher -- Dr the customer ledger for the full total, Cr Sales + GST
   // output -- identical in shape to what the GST Calculator's "Add to Voucher" button produces (see
@@ -55400,7 +55564,7 @@ function calCloseChecklistPlaceholderEvent(){
   const now = new Date();
   const lastDay = rbLocalYMD(new Date(now.getFullYear(), now.getMonth()+1, 0));
   const daysLeft = Math.round((new Date(lastDay+'T00:00:00') - new Date(today+'T00:00:00')) / 86400000);
-  const severity = openCount===0 ? 'pastInfo' : (daysLeft<=5 ? 'dueSoon' : 'upcoming');
+  const severity = openCount===0 ? 'pastInfo' : (daysLeft<=5 && state.vouchers.length ? 'dueSoon' : 'upcoming');
   return {
     date: lastDay, type:'closeChecklist', severity,
     title: openCount ? `Month-End Close Checklist — ${openCount} item${openCount===1?'':'s'} open` : 'Month-End Close Checklist — all clear',
@@ -55999,13 +56163,9 @@ function viewCalendar(){
 /* Dot color for a ledger's top-level category (Capital/Assets/Liabilities/Expenses/Income) --
    built entirely from existing tokens: green shades for capital/assets, credit-green for income,
    debit-red for expenses, gold for liabilities (an obligation, worth a touch of caution). */
-function ledgerCategoryColor(l){
-  const cat = groupOf(l.group)?.cat || '';
-  return ({
-    Assets:'var(--accent1)', Capital:'var(--accent2)', Income:'var(--credit)',
-    Expenses:'var(--debit)', Liabilities:'var(--gold)',
-  })[cat] || 'var(--ink-faint)';
-}
+// the look of a balance: the normal colour, or red with the reason when it is on the side it should never be on
+const rbBalCls = (l, b) => rbOdd(l, b) ? 'neg rb-odd' : '';
+const rbBalWhy = (l, b) => !rbOdd(l, b) ? '' : ` title="${bucketOf(l)==='cash' || bucketOf(l)==='bank' ? 'Below zero: more has gone out than came in' : 'This balance is on the unusual side for this kind of ledger'}"`;
 function viewLedgers(){
   // allowedLedgers is this user's full pickable set (every ledger, unless a ledger-group restriction
   // applies — see visibleLedgersForCurrentUser()); the list below further narrows it by search text.
@@ -56040,14 +56200,13 @@ function viewLedgers(){
               const overLimit = l.creditLimit && b > l.creditLimit;
               return `<div class="linklike ledger-row ${sel===l.id?'selected':''}" data-select-ledger="${l.id}" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px 9px 8px;border-radius:2px;${sel===l.id?'background:var(--surface-strong);':''}text-decoration:none;cursor:pointer;">
                 <span style="display:flex;align-items:flex-start;gap:7px;min-width:0;">
-                  <span style="width:7px;height:7px;border-radius:50%;background:${ledgerCategoryColor(l)};flex-shrink:0;margin-top:5px;"></span>
                   <span style="min-width:0;">
                     <div style="overflow-wrap:anywhere;">${escapeHtml(l.name)}</div>
                     <div class="muted" style="font-size:12px;">${groupOf(l.group)?escapeHtml(groupOf(l.group).name):escapeHtml(l.group||'')}</div>
                     ${od?`<span class="attn-pill neg" title="₹${fmt(od.amt)} overdue">${od.count} overdue</span>`:''}${overLimit?`<span class="attn-pill warn" title="Balance ₹${fmt(b)} is above the credit limit of ₹${fmt(l.creditLimit)}">over limit</span>`:''}
                   </span>
                 </span>
-                <span class="num ${b>=0?'pos':'neg'}" style="font-size:12px;white-space:nowrap;">${fmt(b)} ${balanceLabel(b)}</span>
+                <span class="num ${rbBalCls(l, b)}"${rbBalWhy(l, b)} style="font-size:12px;white-space:nowrap;">${fmt(b)} ${balanceLabel(b)}</span>
               </div>`;
             }).join('') || `<div class="empty" style="padding:10px;">No ledgers match "${escapeHtml(ledgerSearchQuery)}"</div>`}
           </div>
@@ -56115,7 +56274,7 @@ function ledgerStatement(ledgerId){
           <button class="btn small secondary" data-open-pie="${ledgerId}" type="button">📊 Pie Chart</button>
           <button class="btn small secondary" data-open-alter-ledger="${ledgerId}" type="button">✎ Alter</button>
           ${currentUser && currentUser.isAdmin ? `<button class="btn small danger" data-delete-ledger="${ledgerId}" type="button" title="Admin/Support only — asks for your login password">Delete</button>` : ''}
-          <span class="pill ${bal>=0?'pos':'neg'}">${fmt(bal)} ${balanceLabel(bal)}</span>
+          <span class="pill ${rbBalCls(l, bal)}"${rbBalWhy(l, bal)}>${fmt(bal)} ${balanceLabel(bal)}</span>
         </div>
       </div>
       <div class="panel-body stmt-toolbar">
@@ -56127,15 +56286,15 @@ function ledgerStatement(ledgerId){
         ${earlier>0 ? `<div class="table-more" style="border-bottom:1px solid var(--border);"><button class="btn secondary small" id="stmtShowEarlierBtn" type="button">Show earlier entries (${earlier} more)</button></div>` : ''}
         <div class="table-scroll"><table class="rb-card-table">
           <tr><th>Date</th><th>Particulars</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr>
-          ${!sq ? `<tr><td class="muted ccard-title" data-label="Date">—</td><td class="muted ccard-title" data-label="Particulars">${bfLabel}</td><td class="num" data-label="Debit">${bfLabel==='Opening Balance' && bfVal>0?fmt(bfVal):''}</td><td class="num" data-label="Credit">${bfLabel==='Opening Balance' && bfVal<0?fmt(bfVal):''}</td><td class="num ccard-amount ${bfVal>=0?'pos':'neg'}" data-label="Balance">${fmt(bfVal)} ${balanceLabel(bfVal)}</td></tr>` : ''}
+          ${!sq ? `<tr><td class="muted ccard-title" data-label="Date">—</td><td class="muted ccard-title" data-label="Particulars">${bfLabel}</td><td class="num" data-label="Debit">${bfLabel==='Opening Balance' && bfVal>0?fmt(bfVal):''}</td><td class="num" data-label="Credit">${bfLabel==='Opening Balance' && bfVal<0?fmt(bfVal):''}</td><td class="num ccard-amount ${rbBalCls(l, bfVal)}" data-label="Balance">${fmt(bfVal)} ${balanceLabel(bfVal)}</td></tr>` : ''}
           ${shown.map(r=>`<tr>
             <td class="muted ccard-title" data-label="Date">${escapeHtml(rbDate(r.date))}</td>
             <td class="ccard-title" data-label="Particulars">${escapeHtml(r.particulars)}</td>
             <td class="num" data-label="Debit">${r.dr?fmt(r.dr):''}</td>
             <td class="num" data-label="Credit">${r.cr?fmt(r.cr):''}</td>
-            <td class="num ccard-amount ${r.running>=0?'pos':'neg'}" data-label="Balance">${fmt(r.running)} ${balanceLabel(r.running)}</td>
+            <td class="num ccard-amount ${rbBalCls(l, r.running)}" data-label="Balance">${fmt(r.running)} ${balanceLabel(r.running)}</td>
           </tr>`).join('')}
-          ${shown.length ? `<tr class="stmt-totals"><td class="ccard-title" data-label="Date">—</td><td class="ccard-title" data-label="Particulars">Totals (shown entries)</td><td class="num" data-label="Debit">${fmt(totDr)}</td><td class="num" data-label="Credit">${fmt(totCr)}</td><td class="num ccard-amount ${closing>=0?'pos':'neg'}" data-label="Balance">${fmt(closing)} ${balanceLabel(closing)}</td></tr>` : ''}
+          ${shown.length ? `<tr class="stmt-totals"><td class="ccard-title" data-label="Date">—</td><td class="ccard-title" data-label="Particulars">Totals (shown entries)</td><td class="num" data-label="Debit">${fmt(totDr)}</td><td class="num" data-label="Credit">${fmt(totCr)}</td><td class="num ccard-amount ${rbBalCls(l, closing)}" data-label="Balance">${fmt(closing)} ${balanceLabel(closing)}</td></tr>` : ''}
           ${!shown.length ? `<tr><td colspan="5" class="empty">${all.length ? 'No entries match this filter.' : 'No transactions on this ledger yet.'}</td></tr>`:''}
         </table></div>
       </div>
@@ -56402,7 +56561,7 @@ function viewCOA(){
                 ? `<span data-toggle-msme="${l.id}" class="linklike" style="cursor:pointer;font-size:12px;">${l.isMSME?'✓ MSME':'Mark MSME'}</span>`
                 : '—';
               const partyLabel = l.partyType==='customer' ? '✓ Customer' : l.partyType==='supplier' ? '✓ Supplier' : 'Not a party';
-              return `<tr><td data-label="Select"><input type="checkbox" class="bulk-check" data-bulk-ledger="${l.id}" data-bulk-cat="ledger-${escapeAttr(cat)}" ${bulkLedgerSelection.has(l.id)?'checked':''} aria-label="Select ${escapeAttr(l.name)}"></td><td class="ccard-title" data-label="Ledger"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${ledgerCategoryColor(l)};margin-right:7px;"></span>${l.name}${l.isIntercompany?` <span class="pill" style="font-size:12px;padding:1px 5px;" title="Excluded from the Consolidation Report">IC</span>`:''}</td><td class="muted" data-label="Group">${groupOf(l.group).name}</td><td class="muted" data-label="GST">${l.gstRate!=null?l.gstRate+'%':'—'}</td><td class="muted" data-label="MSME">${msmeCell}</td><td class="muted" data-label="Party"><span data-cycle-party="${l.id}" class="linklike" style="cursor:pointer;font-size:12px;">${partyLabel}</span></td><td class="num ccard-amount ${b>=0?'pos':'neg'}" data-label="Balance">${fmt(b)} ${balanceLabel(b)}</td></tr>`;
+              return `<tr><td data-label="Select"><input type="checkbox" class="bulk-check" data-bulk-ledger="${l.id}" data-bulk-cat="ledger-${escapeAttr(cat)}" ${bulkLedgerSelection.has(l.id)?'checked':''} aria-label="Select ${escapeAttr(l.name)}"></td><td class="ccard-title" data-label="Ledger">${l.name}${l.isIntercompany?` <span class="pill" style="font-size:12px;padding:1px 5px;" title="Excluded from the Consolidation Report">IC</span>`:''}</td><td class="muted" data-label="Group">${groupOf(l.group).name}</td><td class="muted" data-label="GST">${l.gstRate!=null?l.gstRate+'%':'—'}</td><td class="muted" data-label="MSME">${msmeCell}</td><td class="muted" data-label="Party"><span data-cycle-party="${l.id}" class="linklike" style="cursor:pointer;font-size:12px;">${partyLabel}</span></td><td class="num ccard-amount ${rbBalCls(l, b)}"${rbBalWhy(l, b)} data-label="Balance">${fmt(b)} ${balanceLabel(b)}</td></tr>`;
             }).join('') || `<tr><td colspan="7" class="empty">No ledgers in this category yet.</td></tr>`}
           </table>
         </div>
@@ -57412,23 +57571,6 @@ function reportsLanding(){
   const groups = ['Core Financial Statements','Analysis & Insights','AI & Predictive Insights','Management Reports','Multi-Company','Compliance & Data Quality'];
   return `
     ${masthead('Reports','Choose a report to view in detail and download it individually')}
-    <div class="panel" style="margin-bottom:18px;">
-      <div class="panel-body">
-        <label style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;margin-bottom:8px;"><span class="tab-msym" style="font-size:18px;">search</span> Ask your books</label>
-        <div style="display:flex;gap:8px;">
-          <input type="text" id="reportsAskInput" value="${escapeAttr(reportsAskQuestion)}" placeholder="e.g. &quot;top 5 expense categories this quarter as a chart&quot; or &quot;who owes me the most&quot;" style="flex:1;">
-          <button class="btn secondary small" id="reportsAskBtn" type="button">Ask</button>
-        </div>
-        <p class="muted" style="font-size:12px;margin:6px 0 0;">Answers locally from your own ledgers and vouchers — the same engine as the 💬 Ask Your Books bubble, no internet connection needed.</p>
-        ${reportsAskAnswer ? `
-        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
-          <div style="font-size:12px;white-space:pre-wrap;">${escapeHtml(reportsAskAnswer.content)}</div>
-          ${reportsAskAnswer.chartHtml ? `<div style="margin-top:8px;">${reportsAskAnswer.chartHtml}</div>` : ''}
-          ${reportsAskAnswer.entityHtml ? `<div style="margin-top:8px;">${reportsAskAnswer.entityHtml}</div>` : ''}
-          ${reportsAskAnswer.csv ? `<button type="button" class="btn small secondary" id="reportsAskCsvBtn" style="margin-top:8px;">⬇ Export rows as CSV</button>` : ''}
-        </div>` : ''}
-      </div>
-    </div>
     <div class="module-toolbar" style="margin-bottom:14px;">
       ${moduleSearchBox('reportsFindInput','Find a report — e.g. balance, GST, cash, audit…',reportsFindQuery)}
       <button class="btn secondary small" id="exportExcelBtn" type="button">⬇ Report Pack (Excel)</button>
@@ -57460,7 +57602,7 @@ function reportsLanding(){
       </div>
       </div>`;
     }).join('')}
-    <div class="empty" id="reportsFindEmpty" style="display:none;">No report matches that search. <button class="btn small secondary" id="reportsFindClearBtn" type="button">Clear search</button></div>
+    <div class="empty" id="reportsFindEmpty" style="display:none;">No report matches that search. <button class="btn small secondary" data-reports-ask type="button">Ask Reko this</button> <button class="btn small secondary" id="reportsFindClearBtn" type="button">Clear search</button></div>
   `;
 }
 function stmtStatusPill(kind, text){ return `<span class="pill ${kind}">${text}</span>`; }
@@ -66406,7 +66548,7 @@ async function voidPayslip(salaryVoucherId){
   const sv = state.salaryVouchers.find(x=>x.id===salaryVoucherId);
   if(!sv) return;
   const e = state.employees.find(x=>x.id===sv.employeeId);
-  const ok = window.confirm(`Void the ${sv.month} payslip for ${e?e.name:'this former employee'}? This deletes the linked voucher and restores any loan EMI it recovered.\n\nThis cannot be undone.`);
+  const ok = await rbAsk(`Void the ${sv.month} payslip for ${e?e.name:'this former employee'}? This deletes the linked voucher and restores any loan EMI it recovered.\n\nThis cannot be undone.`, { ok:'Void it', no:'Keep it', danger:true });
   if(!ok) return;
   state.vouchers = state.vouchers.filter(v=>v.id!==sv.voucherId);
   await saveVouchers();
@@ -66493,7 +66635,7 @@ async function voidFnfSettlement(fnfId){
   const f = state.fnfSettlements.find(x=>x.id===fnfId);
   if(!f) return;
   const e = state.employees.find(x=>x.id===f.employeeId);
-  const ok = window.confirm(`Void the settlement for ${e?e.name:'this former employee'}? This deletes the linked voucher (if any) and restores any loan balance it recovered.\n\nThis cannot be undone.`);
+  const ok = await rbAsk(`Void the settlement for ${e?e.name:'this former employee'}? This deletes the linked voucher (if any) and restores any loan balance it recovered.\n\nThis cannot be undone.`, { ok:'Void it', no:'Keep it', danger:true });
   if(!ok) return;
   if(f.voucherId){
     state.vouchers = state.vouchers.filter(v=>v.id!==f.voucherId);
@@ -66872,7 +67014,7 @@ function wireApprovalsAccessTeamHandlers(){
       if(!companyTeamMemberId || companyTeamMemberId==='invite') return;
       const m = currentCompany.teamMembers && currentCompany.teamMembers[companyTeamMemberId];
       if(!m) return;
-      const ok1 = window.confirm(`Remove ${m.name||m.username} from "${currentCompany.name}"? Their login will be blocked immediately and they won't be able to sign in again.`);
+      const ok1 = await rbAsk(`Remove ${m.name||m.username} from "${currentCompany.name}"? Their login will be blocked immediately and they won't be able to sign in again.`, { ok:'Remove person', no:'Keep access', danger:true });
       if(!ok1) return;
       const removedId = companyTeamMemberId;
       const removedName = m.name || m.username;
@@ -67131,6 +67273,7 @@ function attachHandlers(){
     sidebarPopoverOpen = sidebarPopoverOpen==='profile' ? false : 'profile';
     render();
   });
+  document.getElementById('menuKeys')?.addEventListener('click', e=>{ rbKeysSet(!rbKeysOn()); sidebarPopoverOpen = false; render(); document.getElementById('sidebarUserCardBtn')?.focus(); toast(rbKeysOn() ? 'Letter shortcuts are on' : 'Letter shortcuts are off'); });
   document.getElementById('sidebarUserSettingsBtn')?.addEventListener('click', async ()=>{
     sidebarPopoverOpen = false;
     const dest = sidebarUserSettingsDestination();
@@ -67368,7 +67511,7 @@ function attachHandlers(){
     });
     document.getElementById('restoreConfirmBtn')?.addEventListener('click', async ()=>{
       if(!restoreFile) return;
-      const ok = window.confirm(`This will REPLACE all current data in "${currentCompany.name}" with the backup (${restoreFile.ledgers.length} ledgers, ${restoreFile.vouchers.length} vouchers). This cannot be undone. Continue?`);
+      const ok = await rbAsk(`This will REPLACE all current data in "${currentCompany.name}" with the backup (${restoreFile.ledgers.length} ledgers, ${restoreFile.vouchers.length} vouchers). This cannot be undone. Continue?`, { ok:'Replace the books', no:'Go back', danger:true });
       if(!ok) return;
       const btn = document.getElementById('restoreConfirmBtn'), pv = document.getElementById('restorePreview');
       if(btn){ btn.disabled = true; btn.textContent = 'Restoring…'; }
@@ -67536,7 +67679,7 @@ function attachHandlers(){
       el.addEventListener('click', async ()=>{
         const a = state.fixedAssets.find(x=>x.id===el.dataset.deleteAsset);
         if(!a) return;
-        if(!window.confirm(`Remove "${a.name}" from the Fixed Asset Register? Depreciation vouchers already posted for it will NOT be deleted.`)) return;
+        if(!await rbAsk(`Remove "${a.name}" from the Fixed Asset Register? Depreciation vouchers already posted for it will NOT be deleted.`, { ok:'Remove asset', no:'Keep it', danger:true })) return;
         state.fixedAssets = state.fixedAssets.filter(x=>x.id!==a.id);
         await saveFixedAssets();
         render();
@@ -67585,7 +67728,7 @@ function attachHandlers(){
       const [k,id] = ref.split(':'); const rec = byId(k,id); if(!rec) return;
       if(!spendCanDecide(rec)){ toast('Someone other than the person who submitted it must approve this'); return; }
       let reason = '';
-      if(status==='rejected'){ reason = (window.prompt('Reason for rejecting (shown on the record):','')||'').trim(); }
+      if(status==='rejected'){ reason = (await rbAsk('Reason for rejecting (shown on the record):', { ok:'Reject', no:'Go back', input:'' })||'').trim(); }
       rec.status = status; rec.decidedBy = currentUser&&currentUser.id; rec.decidedByName = (currentUser&&currentUser.name)||''; rec.decidedAt = new Date().toISOString(); if(reason) rec.reason = reason;
       await saveSpendControl(); toast(status==='approved' ? `${rec.no} approved` : `${rec.no} rejected`); render();
     };
@@ -67731,7 +67874,7 @@ function attachHandlers(){
         const meta = ORDER_DOC_META[ordersSubTab];
         const d = state[meta.stateKey].find(x=>x.id===el.dataset.deleteOrder);
         if(!d) return;
-        if(!window.confirm(`Delete this ${meta.label.toLowerCase()}? This cannot be undone.`)) return;
+        if(!await rbAsk(`Delete this ${meta.label.toLowerCase()}? This cannot be undone.`, { ok:'Delete', no:'Keep it', danger:true })) return;
         state[meta.stateKey] = state[meta.stateKey].filter(x=>x.id!==d.id);
         await meta.save();
         render();
@@ -67824,7 +67967,7 @@ function attachHandlers(){
         const e = state.employees.find(x=>x.id===el.dataset.toggleEmployee);
         if(!e) return;
         if(e.active!==false){
-          const resignDate = (window.prompt(`Resignation date for ${e.name} (YYYY-MM-DD):`, new Date().toISOString().slice(0,10)) || '').trim();
+          const resignDate = (await rbAsk(`Resignation date for ${e.name}`, { ok:'Save the date', input:new Date().toISOString().slice(0,10), type:'date' }) || '').trim();
           if(!resignDate) return; // cancelled
           e.active = false;
           e.resignDate = resignDate;
@@ -67855,19 +67998,19 @@ function attachHandlers(){
           // left exactly as they are and will simply show "Former employee" wherever referenced.
           let authorized = isFullAdmin();
           if(!authorized){
-            const entered = window.prompt(`"${e.name}" has payroll, loan, or settlement history, so deleting them needs authorization.\n\nEnter this company's Payroll Override Password (set in Edit Company):`);
+            const entered = await rbAsk(`"${e.name}" has payroll, loan, or settlement history, so deleting them needs authorization.\n\nEnter this company's Payroll Override Password (set in Edit Company):`, { ok:'Continue', input:'', type:'password' });
             if(entered===null) return; // cancelled
             authorized = await verifyOverridePassword(entered);
             if(!authorized){ toast('Incorrect password — employee not deleted.'); return; }
           }
-          if(!window.confirm(`Delete employee "${e.name}"? Their existing payslips, loans, and settlements will remain on record and show as "Former employee". This cannot be undone.`)) return;
+          if(!await rbAsk(`Delete employee "${e.name}"? Their existing payslips, loans, and settlements will remain on record and show as "Former employee". This cannot be undone.`, { ok:'Delete employee', no:'Keep it', danger:true })) return;
           state.employees = state.employees.filter(x=>x.id!==id);
           await saveEmployees();
           toast('Employee deleted (override authorized)');
           render();
           return;
         }
-        if(!window.confirm(`Delete employee "${e.name}"? This cannot be undone.`)) return;
+        if(!await rbAsk(`Delete employee "${e.name}"? This cannot be undone.`, { ok:'Delete employee', no:'Keep it', danger:true })) return;
         state.employees = state.employees.filter(x=>x.id!==id);
         await saveEmployees();
         toast('Employee deleted');
@@ -68235,7 +68378,7 @@ function attachHandlers(){
       el.addEventListener('click', async ()=>{
         const t = state.recurringTemplates.find(x=>x.id===el.dataset.deleteRecurring);
         if(!t) return;
-        if(!window.confirm(`Delete the recurring template "${t.name}"? This won't delete vouchers already generated from it.`)) return;
+        if(!await rbAsk(`Delete the recurring template "${t.name}"? This won't delete vouchers already generated from it.`, { ok:'Delete template', no:'Keep it', danger:true })) return;
         state.recurringTemplates = state.recurringTemplates.filter(x=>x.id!==t.id);
         await saveRecurringTemplates();
         render();
@@ -68318,8 +68461,8 @@ function attachHandlers(){
       });
     });
     document.querySelectorAll('[data-delete-attachment]').forEach(el=>{
-      el.addEventListener('click', ()=>{
-        if(!window.confirm('Delete this attachment? This cannot be undone.')) return;
+      el.addEventListener('click', async ()=>{
+        if(!await rbAsk('Delete this attachment? This cannot be undone.', { ok:'Delete attachment', no:'Keep it', danger:true })) return;
         deleteAttachment(attachmentsVoucherId, el.dataset.deleteAttachment);
       });
     });
@@ -68341,7 +68484,7 @@ function attachHandlers(){
       const monthOptions = unlockedMonthOptions();
       const targetMonth = (bookCloseMonth && monthOptions.includes(bookCloseMonth)) ? bookCloseMonth : monthOptions[0];
       const monthLabel = new Date(targetMonth+'-01T00:00:00').toLocaleDateString('en-IN', {month:'long', year:'numeric'});
-      if(!window.confirm(`Close and lock ${monthLabel}? You can re-open it later if you need to make a correction.`)) return;
+      if(!await rbAsk(`Close and lock ${monthLabel}? You can re-open it later if you need to make a correction.`, { ok:'Close and lock', no:'Not now' })) return;
       await lockBookPeriod(targetMonth);
       bookCloseMonth = null;
       render();
@@ -68350,7 +68493,7 @@ function attachHandlers(){
       e.preventDefault();
       const latest = currentCompany.bookClose && currentCompany.bookClose.history && currentCompany.bookClose.history[0];
       if(!latest) return;
-      if(!window.confirm(`Re-open ${latest.label} for corrections? You'll need to close it again when you're done.`)) return;
+      if(!await rbAsk(`Re-open ${latest.label} for corrections? You'll need to close it again when you're done.`, { ok:'Re-open', no:'Not now' })) return;
       await reopenLastBookPeriod();
       render();
     });
@@ -68439,8 +68582,8 @@ function attachHandlers(){
       });
     });
     document.querySelectorAll('[data-delete-employee-doc]').forEach(el=>{
-      el.addEventListener('click', ()=>{
-        if(!window.confirm('Delete this document? This cannot be undone.')) return;
+      el.addEventListener('click', async ()=>{
+        if(!await rbAsk('Delete this document? This cannot be undone.', { ok:'Delete document', no:'Keep it', danger:true })) return;
         deleteEmployeeDocument(employeeDocumentsEmployeeId, el.dataset.deleteEmployeeDoc);
       });
     });
@@ -68462,7 +68605,7 @@ function attachHandlers(){
       if(linkedPayslip){
         // Payroll deletes cascade into payslip + loan-EMI reversal — safer to keep the explicit
         // confirm here rather than promise a one-click undo across all three records.
-        const ok = window.confirm(`This is a payroll voucher dated ${v.date} for ₹${fmt(voucherAmount(v))}. Deleting it will also remove that payslip record (and restore any loan EMI it recovered).\n\nThis cannot be undone.`);
+        const ok = await rbAsk(`This is a payroll voucher dated ${v.date} for ₹${fmt(voucherAmount(v))}. Deleting it will also remove that payslip record (and restore any loan EMI it recovered).\n\nThis cannot be undone.`, { ok:'Delete voucher', no:'Keep it', danger:true });
         if(!ok) return;
         state.vouchers = state.vouchers.filter(x=>x.id!==id);
         await saveVouchers();
@@ -68893,6 +69036,7 @@ function attachHandlers(){
       vform.gst.party = e.target.value;
       const snapshotEl = document.getElementById('gstPartySnapshot');
       if(snapshotEl) snapshotEl.innerHTML = partySnapshotHtml(vform.gst.party);
+      rbCalcRefresh();
       // Tiered/Customer Price Lists: re-price every still-auto-priced line (one the user hasn't
       // hand-typed a rate on -- see the .item-rate handler's autoRate=false below) now that the
       // customer changed, same surgical in-place patch updateItemsTotals() already does for amounts.
@@ -68957,7 +69101,7 @@ function attachHandlers(){
       });
     });
     document.querySelectorAll('.item-name').forEach(el=>{
-      el.addEventListener('input', e=>{ vform.gst.items[+e.target.dataset.i].name = e.target.value; });
+      el.addEventListener('input', e=>{ vform.gst.items[+e.target.dataset.i].name = e.target.value; rbCalcRefresh(); });
     });
     document.querySelectorAll('.item-qty').forEach(el=>{
       el.addEventListener('input', e=>{
@@ -69031,72 +69175,6 @@ function attachHandlers(){
     });
     document.getElementById('gstRate')?.addEventListener('change', e=>{ vform.gst.rate = e.target.value; updateGSTPreview(); });
     document.getElementById('gstSupply')?.addEventListener('change', e=>{ vform.gst.supply = e.target.value; updateGSTPreview(); });
-    document.getElementById('applyGST')?.addEventListener('click', ()=>{
-      const g = vform.gst;
-      const amt = itemsSubtotal(g.items);
-      const rate = Number(g.rate)||0;
-      if(!g.party || !g.taxableLedger || !amt){ toast('Fill party, ledger, and at least one item with qty & rate'); return; }
-      const taxVal = amt*rate/100;
-      const total = amt+taxVal;
-      vform.entries = vform.entries.filter(e=> e.ledgerId || e.dr || e.cr);
-      if(vform.type==='Sales'){
-        vform.entries.push({ledgerId:g.party, dr:total, cr:0});
-        vform.entries.push({ledgerId:g.taxableLedger, dr:0, cr:amt});
-        if(g.supply==='intra' && taxVal>0){
-          vform.entries.push({ledgerId:'l_ocgst', dr:0, cr:taxVal/2});
-          vform.entries.push({ledgerId:'l_osgst', dr:0, cr:taxVal/2});
-        } else if(taxVal>0){
-          vform.entries.push({ledgerId:'l_oigst', dr:0, cr:taxVal});
-        }
-      } else if(vform.type==='Credit Note'){
-        // Reverses a Sales entry — sales return. Party (Cr) is pushed right after the taxable ledger
-        // (Dr) — before the GST lines — so the entries list stays "row0=Debit, row1=Credit, rows2+
-        // =additional split lines", matching how the Double Entry rows are now always laid out
-        // (see entryRow()); the resulting voucher entries are identical either way, only the on-screen
-        // row order changes.
-        vform.entries.push({ledgerId:g.taxableLedger, dr:amt, cr:0});
-        vform.entries.push({ledgerId:g.party, dr:0, cr:total});
-        if(g.supply==='intra' && taxVal>0){
-          vform.entries.push({ledgerId:'l_ocgst', dr:taxVal/2, cr:0});
-          vform.entries.push({ledgerId:'l_osgst', dr:taxVal/2, cr:0});
-        } else if(taxVal>0){
-          vform.entries.push({ledgerId:'l_oigst', dr:taxVal, cr:0});
-        }
-      } else if(vform.type==='Debit Note'){
-        // Reverses a Purchase entry — purchase return
-        vform.entries.push({ledgerId:g.party, dr:total, cr:0});
-        vform.entries.push({ledgerId:g.taxableLedger, dr:0, cr:amt});
-        if(g.supply==='intra' && taxVal>0){
-          vform.entries.push({ledgerId:'l_icgst', dr:0, cr:taxVal/2});
-          vform.entries.push({ledgerId:'l_isgst', dr:0, cr:taxVal/2});
-        } else if(taxVal>0){
-          vform.entries.push({ledgerId:'l_iigst', dr:0, cr:taxVal});
-        }
-      } else {
-        // Purchase — same row-order note as Credit Note above: party (Cr) right after the taxable
-        // ledger (Dr), GST lines after that.
-        vform.entries.push({ledgerId:g.taxableLedger, dr:amt, cr:0});
-        vform.entries.push({ledgerId:g.party, dr:0, cr:total});
-        if(g.supply==='intra' && taxVal>0){
-          vform.entries.push({ledgerId:'l_icgst', dr:taxVal/2, cr:0});
-          vform.entries.push({ledgerId:'l_isgst', dr:taxVal/2, cr:0});
-        } else if(taxVal>0){
-          vform.entries.push({ledgerId:'l_iigst', dr:taxVal, cr:0});
-        }
-      }
-      if(vform.entries.length<2) vform.entries.push({ledgerId:'',dr:0,cr:0,side:'dr'},{ledgerId:'',dr:0,cr:0,side:'cr'});
-      vform.appliedItems = (g.items||[]).filter(it=>it.name && (Number(it.qty)||0)>0).map(it=>{
-        const applied = {itemId: (it.itemId && it.itemId!=='__custom__') ? it.itemId : null, name:it.name, qty:Number(it.qty)||0, rate:Number(it.rate)||0, disc:Number(it.disc)||0};
-        if(it.batch) applied.batch = it.batch;
-        if(it.expiry) applied.expiry = it.expiry;
-        if(it.serial) applied.serial = it.serial;
-        if(it.warehouseId) applied.warehouseId = it.warehouseId;
-        if(it.bin) applied.bin = it.bin;
-        return applied;
-      });
-      toast('GST entries added — review below and Save');
-      render();
-    });
     // "Apply Items to Voucher" in paymentPurchaseItemsPanel() -- same items list (vform.gst.items) as
     // the GST Calculator above, but fills the Purchase ledger's Debit amount and the paid-from ledger's
     // Credit amount instead of the party/taxable-ledger pair. In Single Entry mode there's no entries
@@ -69135,15 +69213,7 @@ function attachHandlers(){
         }
       }
       crEntry.cr = total; crEntry.dr = 0;
-      vform.appliedItems = (g.items||[]).filter(it=>it.name && (Number(it.qty)||0)>0).map(it=>{
-        const applied = {itemId: (it.itemId && it.itemId!=='__custom__') ? it.itemId : null, name:it.name, qty:Number(it.qty)||0, rate:Number(it.rate)||0, disc:Number(it.disc)||0};
-        if(it.batch) applied.batch = it.batch;
-        if(it.expiry) applied.expiry = it.expiry;
-        if(it.serial) applied.serial = it.serial;
-        if(it.warehouseId) applied.warehouseId = it.warehouseId;
-        if(it.bin) applied.bin = it.bin;
-        return applied;
-      });
+      vform.appliedItems = rbCalcItems(g.items);
       toast('Items applied — Debit/Credit amounts updated, review and Save');
       render();
     });
@@ -69154,8 +69224,12 @@ function attachHandlers(){
       // blocking issue -- notably a missing date, or a line with an amount but no ledger (which the
       // filter just below would otherwise drop silently, saving a voucher whose sides don't match).
       if(voucherBlockingIssues().length){ voucherExplainBlocked(); return; }
+      const form = vform; if(rbForm.busy.has(form) || form.calcWait) return;
+      if(rbCalcKind() && ['add','swap'].includes(rbCalcDue()) && rbCalcPut()){ // a tax ledger was made: it is stored first
+        form.calcWait = true; let ok = false; try{ ok = await saveLedgers() !== false; }catch(e){ if(!e || !e.rbSave) console.error(e); } finally { delete form.calcWait; } if(!ok || vform!==form) return;
+      }
       // h142: from here on only this copy of the form is used. What is typed after the press can't reach the voucher.
-      const form = vform, F = rbFormCopy(form); if(rbForm.busy.has(form)) return;
+      const F = rbFormCopy(form);
       const singleEligible = ['Payment','Receipt','Contra'].includes(F.type);
       const effectiveMode = singleEligible ? F.mode : 'double';
       let entries;
@@ -69228,12 +69302,12 @@ function attachHandlers(){
         rbTidyLines(entries, true); // each line is rounded on its own: a cent that is left over goes to the largest line
       }
       const creditWarning = creditLimitWarningFor(F.type, entries, F.id);
-      if(creditWarning && !confirm(creditWarning + '\n\nSave anyway?')) return;
+      if(creditWarning && !await rbAsk(creditWarning + '\n\nSave anyway?', { ok:'Save anyway', no:'Go back' })) return;
       const appliedItems = (F.appliedItems && F.appliedItems.length)
         ? (foreignTotal!=null ? F.appliedItems.map(it=>({...it, rate:r2((Number(it.rate)||0)*fx)})) : F.appliedItems)
         : null;
       const stockWarning = stockWarningFor(F.type, appliedItems, F.id);
-      if(stockWarning && !confirm(stockWarning + '\n\nSave anyway?')) return;
+      if(stockWarning && !await rbAsk(stockWarning + '\n\nSave anyway?', { ok:'Save anyway', no:'Go back' })) return;
       // Cost-center split validation -- same "balanced before it can save" spirit as the Dr/Cr check,
       // just for the optional split-allocation editor (see voucherCostSplitEditor()). Only enforced
       // when the split UI is actually in use; the plain single Cost Center tag needs no such check.
@@ -69258,7 +69332,7 @@ function attachHandlers(){
       const hasPaymentItems = F.type==='Payment' && F.appliedItems && F.appliedItems.length>0;
       const effectiveType = hasPaymentItems ? 'Purchase' : F.type;
       const dupWarning = duplicatePaymentWarningFor(effectiveType, entries, F.date, F.id);
-      if(dupWarning && !confirm(dupWarning + '\n\nSave anyway?')) return;
+      if(dupWarning && !await rbAsk(dupWarning + '\n\nSave anyway?', { ok:'Save anyway', no:'Go back' })) return;
       // Maker-checker: a new voucher that meets the company's approval threshold/type rules, entered by a plain 'user'
       // account, waits in state.pendingVouchers instead of being posted -- see voucherNeedsApproval(). Edits to a voucher
       // that is already posted (F.id set) are deliberately out of scope.
@@ -70023,7 +70097,7 @@ function attachHandlers(){
       el.addEventListener('click', async ()=>{
         const c = currencyOf(el.dataset.deleteCurrency);
         if(!c) return;
-        if(!window.confirm(`Remove ${c.code} — ${c.name}? Vouchers already posted in this currency keep their stored rate and won't change.`)) return;
+        if(!await rbAsk(`Remove ${c.code} — ${c.name}? Vouchers already posted in this currency keep their stored rate and won't change.`, { ok:'Remove currency', no:'Keep it', danger:true })) return;
         state.currencies = state.currencies.filter(x=>x.id!==c.id);
         await saveCurrencies();
         render();
@@ -70055,7 +70129,7 @@ function attachHandlers(){
       el.addEventListener('click', async ()=>{
         const c = state.costCenters.find(x=>x.id===el.dataset.deleteCostcenter);
         if(!c) return;
-        if(!window.confirm(`Remove "${c.name}"? Vouchers already tagged with it keep the tag, but it won't be selectable for new ones.`)) return;
+        if(!await rbAsk(`Remove "${c.name}"? Vouchers already tagged with it keep the tag, but it won't be selectable for new ones.`, { ok:'Remove it', no:'Keep it', danger:true })) return;
         state.costCenters = state.costCenters.filter(x=>x.id!==c.id);
         await saveCostCenters();
         render();
@@ -70086,7 +70160,7 @@ function attachHandlers(){
     });
     document.querySelectorAll('[data-delete-costcategory]').forEach(el=>{
       el.addEventListener('click', async ()=>{
-        if(!window.confirm('Remove this cost category? Cost centers tagged with it fall back to "General".')) return;
+        if(!await rbAsk('Remove this cost category? Cost centers tagged with it fall back to "General".', { ok:'Remove it', no:'Keep it', danger:true })) return;
         const id = el.dataset.deleteCostcategory;
         state.costCategories = state.costCategories.filter(x=>x.id!==id);
         state.costCenters.forEach(c=>{ if(c.categoryId===id) c.categoryId = null; });
@@ -70330,7 +70404,7 @@ function attachHandlers(){
     document.getElementById('postCycleCountBtn')?.addEventListener('click', async ()=>{
       if(!cc) return;
       const uncounted = cc.lines.filter(l=>l.countedQty==null || l.countedQty==='').length;
-      if(uncounted>0 && !confirm(`${uncounted} item(s) weren't counted and will be left unchanged. Post the count anyway?`)) return;
+      if(uncounted>0 && !await rbAsk(`${uncounted} item(s) weren't counted and will be left unchanged. Post the count anyway?`, { ok:'Post the count', no:'Go back' })) return;
       const adjustmentsCreated = postCycleCount(cc.id);
       await saveCycleCounts();
       await saveStockAdjustments();
@@ -70355,7 +70429,7 @@ function attachHandlers(){
       if(d.fromWarehouseId===d.toWarehouseId){ toast('Pick two different locations'); return; }
       const item = state.items.find(i=>i.id===d.itemId);
       const available = item ? stockByWarehouseForItem(item).find(r=>r.warehouse.id===d.fromWarehouseId) : null;
-      if(available && qty>available.qty && !confirm(`Only ${fmt(available.qty)} ${item.unit||''} available at the source location. Transfer anyway?`)) return;
+      if(available && qty>available.qty && !await rbAsk(`Only ${fmt(available.qty)} ${item.unit||''} available at the source location. Transfer anyway?`, { ok:'Transfer anyway', no:'Go back' })) return;
       state.stockTransfers.push({ id: uid('xfer'), date:d.date, itemId:d.itemId, qty:r2(qty), fromWarehouseId:d.fromWarehouseId, toWarehouseId:d.toWarehouseId, remark:d.remark||'', status: d.inTransit?'in-transit':'received' });
       await saveStockTransfers();
       toast(d.inTransit ? 'Stock dispatched — mark it Received at the destination once it arrives' : 'Stock transferred');
@@ -70606,14 +70680,6 @@ function attachHandlers(){
     document.getElementById('auditTrailXlsxBtn')?.addEventListener('click', downloadAuditTrail);
     document.getElementById('auditTrailPdfBtn')?.addEventListener('click', printAuditTrailReport);
     document.getElementById('auditTrailSearch')?.addEventListener('input', e=>{ auditTrailQuery = e.target.value; auditTrailPage = 0; const c = e.target.selectionStart; render(); const el = document.getElementById('auditTrailSearch'); if(el){ el.focus(); try{ el.setSelectionRange(c,c); }catch(err){} } });
-    const reportsAskInput = document.getElementById('reportsAskInput');
-    const sendReportsAsk = ()=>{ askReportsBooks(reportsAskInput?.value||''); };
-    document.getElementById('reportsAskBtn')?.addEventListener('click', sendReportsAsk);
-    reportsAskInput?.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendReportsAsk(); } });
-    document.getElementById('reportsAskCsvBtn')?.addEventListener('click', ()=>{
-      const csv = reportsAskAnswer && reportsAskAnswer.csv;
-      if(csv) downloadCSV(csv.header, csv.rows, csv.filename);
-    });
     document.getElementById('exportExcelBtn')?.addEventListener('click', exportReportsToExcel);
     document.getElementById('exportPdfPackBtn')?.addEventListener('click', printReportPack);
     document.getElementById('exportPptxBtn')?.addEventListener('click', rbxPptxRun);
@@ -70663,6 +70729,7 @@ function attachHandlers(){
     };
     if(document.getElementById('reportsFindInput')) applyReportsFind();
     document.getElementById('reportsFindInput')?.addEventListener('input', e=>{ reportsFindQuery = e.target.value; applyReportsFind(); });
+    document.querySelector('[data-reports-ask]')?.addEventListener('click', ()=>{ const q = reportsFindQuery; reportsFindQuery = ''; rekoAsk(q); });
     document.getElementById('reportsFindClearBtn')?.addEventListener('click', ()=>{ reportsFindQuery = ''; const i = document.getElementById('reportsFindInput'); if(i){ i.value=''; i.focus(); } applyReportsFind(); });
     document.getElementById('exportTBBtn')?.addEventListener('click', exportTrialBalanceToExcel);
     document.getElementById('exportPLBtn')?.addEventListener('click', exportPLToExcel);
@@ -70712,7 +70779,7 @@ function attachHandlers(){
     document.getElementById('backToScenariosBtn')?.addEventListener('click', ()=>{ scenarioPlannerActiveId = null; scenarioVoucherDraft = null; render(); });
     document.querySelectorAll('[data-delete-scenario]').forEach(el=>{
       el.addEventListener('click', async ()=>{
-        if(!window.confirm('Delete this scenario and every provisional voucher in it? This cannot be undone (nothing here ever touched your real books).')) return;
+        if(!await rbAsk('Delete this scenario and every provisional voucher in it? This cannot be undone (nothing here ever touched your real books).', { ok:'Delete scenario', no:'Keep it', danger:true })) return;
         state.scenarios = state.scenarios.filter(s=>s.id!==el.dataset.deleteScenario);
         await saveScenarios();
         render();
@@ -70743,7 +70810,7 @@ function attachHandlers(){
         const scenario = state.scenarios.find(s=>s.id===scenarioPlannerActiveId);
         const v = scenario && scenario.vouchers.find(x=>x.id===el.dataset.convertScenarioVoucher);
         if(!v) return;
-        if(!window.confirm(`Post "${v.narration||v.type}" as a real voucher? This removes it from the scenario and adds it to your actual books.`)) return;
+        if(!await rbAsk(`Post "${v.narration||v.type}" as a real voucher? This removes it from the scenario and adds it to your actual books.`, { ok:'Post to the books', no:'Not now' })) return;
         const real = { id: uid('v'), date: v.date, type: v.type||'Journal', narration: (v.narration||'')+' (converted from What-If scenario)', entries: v.entries.map(e=>({...e})), createdAt: new Date().toISOString() };
         const K = rbKeep('scenarios'); state.vouchers.push(real);
         scenario.vouchers = scenario.vouchers.filter(x=>x.id!==v.id);
@@ -71016,6 +71083,7 @@ function attachHandlers(){
     });
   }
   document.querySelectorAll('[data-module-tour]').forEach(el=>el.addEventListener('click', openModuleTour));
+  document.querySelectorAll('[data-tour]').forEach(el=>el.addEventListener('click', startTour));
   if(modal==='moduleTour'){
     const n = LANDING_MODULE_CATEGORIES.length;
     document.getElementById('mtNextBtn')?.addEventListener('click', ()=>{ if(moduleTourIdx>=n-1){ endModuleTour(); return; } moduleTourIdx++; render(); });
@@ -71177,6 +71245,7 @@ function attachHandlers(){
 function updateGSTPreview(){
   const el = document.getElementById('gstPreviewBox');
   if(el) el.outerHTML = gstPreview(vform.gst);
+  rbCalcRefresh();
   refreshLiveInvoicePreview();
 }
 // Keeps the Live Invoice Preview panel (see liveInvoicePreviewPanel()) in sync without a full
@@ -71225,8 +71294,7 @@ function updateSingleEntryPreview(){
 function renderTotalsOnly(){
   refreshEntryBalanceMeta();
   updateEntryAmountGhosts();
-  const dr = vform.entries.reduce((s,e)=>s+(Number(e.dr)||0),0);
-  const cr = vform.entries.reduce((s,e)=>s+(Number(e.cr)||0),0);
+  const [dr, cr] = rbFormSides();
   const balanced = Math.abs(dr-cr) < 0.005 && dr > 0;
   const el = document.querySelector('.totals-line');
   if(el){
@@ -73263,7 +73331,7 @@ async function rbDeskAct(a, b, from){
   if(a==='export-pick'){ const v = (document.getElementById('rbDeskExportUser')||{}).value || rbDeskExport; if(!v){ toast('Choose a person first'); return; } rbDeskExport = v; return adminExportUserData(v); }
   if(a==='delete'){
     const u = (users||[]).find(x=>x.id===b.dataset.u); if(!u) return;
-    const typed = window.prompt(`This permanently deletes @${u.username}'s account and every company they own. It cannot be undone.\n\nType their username to confirm:`);
+    const typed = await rbAsk(`This permanently deletes @${u.username}'s account and every company they own. It cannot be undone.\n\nType their username to confirm:`, { ok:'Delete account', danger:true, input:'' });
     if(typed==null) return; if(String(typed).trim().toLowerCase()!==String(u.username||'').toLowerCase()){ toast('The username did not match — nothing was deleted.'); return; }
     const r = await adminDeleteAccountFull(u.id, b.dataset.t);
     toast(r.ok ? `Deleted @${u.username} and ${r.n} compan${r.n===1?'y':'ies'}` : r.msg, { type: r.ok ? 'success' : 'error' });
@@ -73277,10 +73345,10 @@ async function rbDeskAct(a, b, from){
   rbRepaintAny();
 }
 async function rbSwitchAct(key){
-  if(key==='maintenance'){ const on = !rbPlatform.maintenance; if(on && !window.confirm('Turn on maintenance mode? Everyone except you will be kept out until you turn it off.')) return; const r = await adminSetPlatform({ maintenance:on }, on ? 'Maintenance mode ON' : 'Maintenance mode OFF'); if(!r.ok) toast(r.msg); else toast(on ? '🛠 Maintenance mode is ON' : 'Maintenance mode is OFF', { type:'success' }); }
+  if(key==='maintenance'){ const on = !rbPlatform.maintenance; if(on && !await rbAsk('Turn on maintenance mode? Everyone except you will be kept out until you turn it off.', { ok:'Turn on', danger:true })) return; const r = await adminSetPlatform({ maintenance:on }, on ? 'Maintenance mode ON' : 'Maintenance mode OFF'); if(!r.ok) toast(r.msg); else toast(on ? '🛠 Maintenance mode is ON' : 'Maintenance mode is OFF', { type:'success' }); }
   else if(key==='signupsOff'){ const on = !rbPlatform.signupsOff; const r = await adminSetPlatform({ signupsOff:on }, on ? 'New sign-ups paused' : 'New sign-ups allowed'); toast(r.ok ? (on ? 'New sign-ups are paused' : 'New sign-ups are allowed again') : r.msg); }
   else if(key==='twoStep'){ const on = !rbPlatform.twoStep; const r = await adminSetPlatform({ twoStep:on }, on ? 'Two-step login offered' : 'Two-step login no longer offered'); toast(r.ok ? (on ? 'Two-step login is offered in the account menu' : 'Two-step login is no longer offered — accounts already using it still need their code') : r.msg); }
-  else if(key==='signout'){ if(!window.confirm('Sign everyone out now? Everyone except you will have to sign in again.')) return; const r = await adminSetPlatform({ signOutAllAt: new Date().toISOString() }, 'Signed everyone out'); toast(r.ok ? 'Everyone has been signed out' : r.msg, { type: r.ok ? 'success' : 'error' }); }
+  else if(key==='signout'){ if(!await rbAsk('Sign everyone out now? Everyone except you will have to sign in again.', { ok:'Sign everyone out', danger:true })) return; const r = await adminSetPlatform({ signOutAllAt: new Date().toISOString() }, 'Signed everyone out'); toast(r.ok ? 'Everyone has been signed out' : r.msg, { type: r.ok ? 'success' : 'error' }); }
   else if(key==='msg'){ const v = (document.getElementById('rbMaintMsg')||document.getElementById('rbaMaintMsg')||{}).value || ''; const r = await adminSetPlatform({ maintenanceMsg: v.slice(0,300) }, 'Maintenance message changed'); toast(r.ok ? 'Message saved' : r.msg); }
   rbRepaintAny();
 }
@@ -74521,7 +74589,7 @@ function wireAiAccountant(){
   // engine switch
   $('aiGeminiToggle')?.addEventListener('change', async e => {
     const b = aiBook();
-    if(e.target.checked && !confirm('Turn on Gemini for this company?\n\nBill images, bank-line text, spoken sentences and summary figures you ask about will be sent to Google (Firebase AI Logic, free tier). Google may use free-tier data to improve its products.\n\nYou can turn it off any time.')){ e.target.checked = false; return; }
+    if(e.target.checked && !await rbAsk('Turn on Gemini for this company?\n\nBill images, bank-line text, spoken sentences and summary figures you ask about will be sent to Google (Firebase AI Logic, free tier). Google may use free-tier data to improve its products.\n\nYou can turn it off any time.', { ok:'Turn on Gemini', no:'Not now' })){ e.target.checked = false; return; }
     b.settings.gemini = !!e.target.checked; b.settings.geminiBy = currentUser && currentUser.id; b.settings.geminiAt = new Date().toISOString();
     await aiSaveBook(); toast(b.settings.gemini ? 'Gemini is on for this company' : 'Gemini is off — everything stays on this device'); render();
   });
@@ -74549,7 +74617,7 @@ function wireAiAccountant(){
   if(drop){ drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); }); drop.addEventListener('dragleave', () => drop.classList.remove('is-over')); drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('is-over'); aiBillAdd(e.dataTransfer.files); }); }
   on('[data-ai-bf]', 'change', el => { const [id, k] = el.dataset.aiBf.split(':'); const b = aiUi.bills.find(x => x.id===id); if(!b || !b.data) return; b.data[k] = el.type==='number' ? r2(+el.value||0) : (k==='gstin' ? el.value.toUpperCase().trim() : el.value); if(k==='supplier' || k==='gstin') b.supplierLedgerId = aiBillSupplier(b.data); aiBillChecks(b); render(); });
   on('[data-ai-billdel]', 'click', el => { aiUi.bills = aiUi.bills.filter(x => x.id!==el.dataset.aiBilldel); render(); });
-  on('[data-ai-billdraft]', 'click', el => { const b = aiUi.bills.find(x => x.id===el.dataset.aiBilldraft); if(!b) return; if(b.dup && b.status!=='drafted' && !confirm('This bill looks like it was already entered. Create a draft anyway?')) return; aiBillDraft(b); });
+  on('[data-ai-billdraft]', 'click', async el => { const b = aiUi.bills.find(x => x.id===el.dataset.aiBilldraft); if(!b) return; if(b.dup && b.status!=='drafted' && !await rbAsk('This bill looks like it was already entered. Create a draft anyway?', { ok:'Create a draft', no:'Go back' })) return; aiBillDraft(b); });
   // 3 Voice
   on('[data-ai-vlang]', 'click', el => { aiUi.voice.lang = el.dataset.aiVlang; render(); });
   $('aiMicBtn')?.addEventListener('click', () => aiVoiceStart());
@@ -74588,7 +74656,7 @@ function wireAiAccountant(){
     if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
     const fy = aiUi.fc.fy, f = aiForecast(fy), existing = state.budgets.filter(b => b.fy===fy && !b.costCenterId);
     const rows = f.rows.filter(r => r.total > 0);
-    if(existing.length && !confirm(`Replace the ${existing.length} existing budget line${existing.length===1?'':'s'} for FY ${fy} with this forecast (${rows.length} ledgers)?`)) return;
+    if(existing.length && !await rbAsk(`Replace the ${existing.length} existing budget line${existing.length===1?'':'s'} for FY ${fy} with this forecast (${rows.length} ledgers)?`, { ok:'Replace budget', no:'Keep it', danger:true })) return;
     const keep = state.budgets.filter(b => !(b.fy===fy && !b.costCenterId));
     state.budgets = keep.concat(rows.map(r => ({ id:uid('bud'), ledgerId:r.l.id, fy, amount:Math.round(r.total), fromAi:true })));
     await saveBudgets();
@@ -74598,7 +74666,7 @@ function wireAiAccountant(){
   });
   // 8 Credit
   on('[data-ai-crf]', 'click', el => { aiUi.cr.filter = el.dataset.aiCrf; render(); });
-  on('[data-ai-limit]', 'click', async el => { const c2 = aiCreditScores().find(x => x.l.id===el.dataset.aiLimit); if(!c2 || !confirm(`Set ${c2.name}'s credit limit to ${aiMoney(c2.limit)}?`)) return; c2.l.creditLimit = c2.limit; await saveLedgers(); toast('Credit limit updated'); render(); });
+  on('[data-ai-limit]', 'click', async el => { const c2 = aiCreditScores().find(x => x.l.id===el.dataset.aiLimit); if(!c2 || !await rbAsk(`Set ${c2.name}'s credit limit to ${aiMoney(c2.limit)}?`, { ok:'Set the limit' })) return; c2.l.creditLimit = c2.limit; await saveLedgers(); toast('Credit limit updated'); render(); });
   on('[data-ai-remind]', 'click', el => { const c2 = aiCreditScores().find(x => x.l.id===el.dataset.aiRemind); if(!c2) return;
     const msg = `Dear ${c2.name},\nA gentle reminder from ${currentCompany.name}: ${aiMoney(c2.overdue)} is past due (oldest ${c2.maxLate} days over the agreed ${c2.terms} days). Kindly arrange the payment at the earliest.\nThank you.`;
     const num = rbWaNumber(c2.l.mobile); window.open('https://wa.me/' + num + '?text=' + encodeURIComponent(msg), '_blank', 'noopener'); });
@@ -74725,6 +74793,11 @@ async function aiWatchMarkOk(key){
   await aiSaveBook();
 }
 
+// how many of the returns whose day has passed are filed, in words that cannot be read as points
+function rbFiledTip(place){
+  const L = rbReturns().filter(o => o.due < cosToday()), n = L.length, done = L.filter(o => o.done).length, late = n - done;
+  return !n ? 'No returns overdue' : `${done} of ${n} filed` + (late ? ` · ${late} past due (mark the filed ones in ${place})` : '');
+}
 /* ---------- Books health score (0–100) ---------- */
 function aiHealth(){
   return aiCache('health', () => {
@@ -74737,7 +74810,7 @@ function aiHealth(){
     parts.push({ k:'recv', label:'Customers paying on time', max:20, got: Math.round(20*(1-Math.min(1, share*1.5))), tip: od ? `${aiMoney(od)} of ${aiMoney(owed)} owed to you is overdue` : 'Nothing overdue from customers', go:'ai:credit' });
     // 3 GST (15)
     let gOver = 0; try{ gOver = rbRetLate().length; }catch(e){ console.error(e); }
-    parts.push({ k:'gst', label:'GST returns filed', max:15, got: gOver===0 ? 15 : gOver<=2 ? 9 : 3, tip: gOver ? `${gOver} return${gOver===1?'':'s'} past due (mark the filed ones in GST)` : 'No returns overdue', go:'gst' });
+    parts.push({ k:'gst', label:'GST returns filed', max:15, got: gOver===0 ? 15 : gOver<=2 ? 9 : 3, tip: rbFiledTip('GST'), go:'gst' });
     // 4 up to date (15)
     const last = aiLastDataDate(), lag = last ? aiDays(last, today) : 999;
     parts.push({ k:'fresh', label:'Books up to date', max:15, got: lag<=7 ? 15 : lag<=30 ? 10 : lag<=90 ? 5 : 0, tip: last ? `Last entry ${aiDateLabel(last)}${lag>7 ? ` — ${lag} days ago` : ''}` : 'No entries yet', go:'ai:autopilot' });
@@ -74839,7 +74912,7 @@ function aiChatAnswer(raw){
   }
   if(/health|score|how (healthy|clean)/i.test(low)){
     const h = aiHealth();
-    return { text:`Your books health is **${h.score}/100 — ${h.grade}**.`, list: h.parts.filter(p => p.got < p.max).map(p => `${p.label}: ${p.got}/${p.max} — ${p.tip}`), actions:[{ label:'Open the overview', act:'tab:home' }] };
+    return { text:`Your books health is **${h.score}/100 — ${h.grade}**.`, list: h.parts.filter(p => p.got < p.max).map(p => `${p.label}: ${p.got} of ${p.max} points — ${p.tip}`), actions:[{ label:'Open the overview', act:'tab:home' }] };
   }
   if(/owe(s)? me|receivable|overdue customer|who.*(pay|owe)s? (me|us)|collect|chase|debtor/i.test(low)){
     const c = aiCreditScores().filter(x => x.outstanding > 0).sort((a,b) => b.outstanding - a.outstanding);
@@ -74982,7 +75055,7 @@ function aiHome58(){
         : `<div class="ai-allclear"><span aria-hidden="true">✓</span><b>All clear</b><p class="muted">Nothing needs you right now. Import today's bank lines or bills to keep the books fresh.</p></div>`}
     </div></section>
     <section class="panel ai-health"><div class="panel-head"><h2>Books health</h2><span class="ai-pill ${h.score>=85 ? 'is-high' : h.score>=50 ? 'is-mid' : 'is-low'}">${h.score}/100</span></div><div class="panel-body">
-      <ul class="ai-hp">${h.parts.map(p => `<li><div class="ai-hp-top"><span>${escapeHtml(p.label)}</span><b>${p.got}/${p.max}</b></div><div class="ai-hp-bar"><span style="width:${p.got/p.max*100}%" class="${p.got/p.max>=0.8 ? 'is-good' : p.got/p.max>=0.5 ? 'is-mid' : 'is-bad'}"></span></div><button type="button" class="linklike ai-hp-tip" data-ai-run="${p.go.includes(':') ? p.go.replace('ai:','tab:') : 'go:' + p.go}">${escapeHtml(p.tip)} →</button></li>`).join('')}</ul>
+      <ul class="ai-hp">${h.parts.map(p => `<li><div class="ai-hp-top"><span>${escapeHtml(p.label)}</span><b>${p.got} of ${p.max} points</b></div><div class="ai-hp-bar"><span style="width:${p.got/p.max*100}%" class="${p.got/p.max>=0.8 ? 'is-good' : p.got/p.max>=0.5 ? 'is-mid' : 'is-bad'}"></span></div><button type="button" class="linklike ai-hp-tip" data-ai-run="${p.go.includes(':') ? p.go.replace('ai:','tab:') : 'go:' + p.go}">${escapeHtml(p.tip)} →</button></li>`).join('')}</ul>
     </div></section>
   </div>
   <form class="ai-ask" id="aiAskForm" autocomplete="off"><span aria-hidden="true">✦</span><input type="text" id="aiAskText" placeholder="Ask your AI accountant — “why did expenses go up?”, “paid 2500 rent by bank”…" aria-label="Ask your AI accountant"><button type="submit" class="btn small">Ask</button></form>
@@ -76354,7 +76427,7 @@ function uaeCalcState(){
   if(vform.vatc && vform.vatc.vt!==vform.type) vform.vatc = null;
   if(!vform.vatc){
     const sale = vform.type==='Sales' || vform.type==='Credit Note', m = vform.vat || {};
-    vform.vatc = { party:'', ledger:'', t:m.t || 'std', em:m.em || '', zr:m.zr || '', incl:false, supply:m.supply || '', lines:[{ itemId:'', desc:'', qty:1, rate:'' }], vt:vform.type };
+    vform.vatc = { party:'', ledger:rbCalcLedger(), t:m.t || 'std', em:m.em || '', zr:m.zr || '', incl:false, supply:m.supply || '', lines:[{ itemId:'', desc:'', qty:1, rate:'' }], vt:vform.type };
     if(!sale && UAE_VAT_T[vform.vatc.t] && UAE_VAT_T[vform.vatc.t].side==='sale') vform.vatc.t = 'std';
   }
   return vform.vatc;
@@ -76371,7 +76444,7 @@ function uaeVatCalculator(){
   const c = uaeCalcState(), sale = uaeCalcSale(), ret = vform.type==='Credit Note' || vform.type==='Debit Note', T = uaeCalcTotals(c);
   const party = ledgerOf(c.party), led = ledgerOf(c.ledger);
   if(sale && !c.em) c.em = (uaeEmirateOf(party && party.state) || uaeEmirateOf(currentCompany.state) || UAE_EMIRATES[1]).st;
-  const parties = state.ledgers.filter(l => sale ? (aiIsCustomer(l) || ['cash','bank'].includes(bucketOf(l))) : (aiIsSupplier(l) || ['cash','bank'].includes(bucketOf(l))));
+  const parties = state.ledgers.filter(l => sale ? aiIsCustomer(l) : aiIsSupplier(l)).concat(state.ledgers.filter(l => ['cash','bank'].includes(bucketOf(l)) && !(sale ? aiIsCustomer(l) : aiIsSupplier(l))));
   const ledgers = state.ledgers.filter(l => sale ? ['sales','dinc'].includes(bucketOf(l)) : ['purch','dexp','iexp','fa'].includes(bucketOf(l)));
   const types = Object.entries(UAE_VAT_T).filter(([k, x]) => sale ? x.side!=='purchase' : true);
   const rcm = ['rcm_svc','rcm_dom','imp_goods'].includes(c.t);
@@ -76433,17 +76506,7 @@ function uaeCalcEntries(){
   if(vform.type==='Credit Note' || vform.type==='Debit Note') L.forEach(e => { const d = e.dr; e.dr = e.cr; e.cr = d; e.side = e.side==='dr' ? 'cr' : 'dr'; });
   return { L, T };
 }
-async function uaeCalcApply(){
-  const c = uaeCalcState();
-  if(ensureCoreLedgers()) await saveLedgers();
-  const r = uaeCalcEntries(); if(!r) return;
-  vform.entries = r.L;
-  vform.vat = { t:c.t, em: uaeCalcSale() && c.t==='std' ? c.em : '', zr: c.t==='zero' ? c.zr : '', supply: c.supply || '' };
-  const items = c.lines.filter(l => l.itemId && (+l.qty||0) > 0);
-  vform.appliedItems = items.length ? items.map(l => { const it = state.items.find(x => x.id===l.itemId) || {}; const rate = c.incl && r.T.rate ? r2((+l.rate||0)/(1 + r.T.rate/100)) : +l.rate||0; return { itemId:l.itemId, name:it.name || l.desc || 'Item', qty:+l.qty||0, rate, disc:0 }; }) : vform.appliedItems;
-  if(!vform.narration){ const p = ledgerOf(c.party); vform.narration = `${vform.type} — ${p ? p.name : ''}${c.lines[0] && (c.lines[0].desc || (state.items.find(x => x.id===c.lines[0].itemId)||{}).name) ? ' — ' + (c.lines[0].desc || state.items.find(x => x.id===c.lines[0].itemId).name) : ''}`.trim(); }
-  toast('VAT entries added — review below and Save'); render();
-}
+async function uaeCalcApply(){ await rbCalcAdd(); }
 function wireUaeVatCalc(){
   if(!vform || !vform.vatc || !document.querySelector('.uae-calc')) return;
   const c = vform.vatc, $ = id => document.getElementById(id), rr = () => render();
@@ -78685,7 +78748,7 @@ function wireAfCorp(){
 function afCalcState(){
   if(vform.vatc && (vform.vatc.vt!==vform.type || !vform.vatc.af)) vform.vatc = null;
   if(!vform.vatc){
-    const m = vform.vat || {}; vform.vatc = { af:true, party:'', ledger:'', t:m.t || 'std', zr:m.zr || '', cu:m.cu || '', etr:m.etr || '', incl:false, lines:[{ itemId:'', desc:'', qty:1, rate:'' }], vt:vform.type };
+    const m = vform.vat || {}; vform.vatc = { af:true, party:'', ledger:rbCalcLedger(), t:m.t || 'std', zr:m.zr || '', cu:m.cu || '', etr:m.etr || '', incl:false, lines:[{ itemId:'', desc:'', qty:1, rate:'' }], vt:vform.type };
     const T = afVatTypes(vform.date); if(!uaeCalcSale() && T[vform.vatc.t] && T[vform.vatc.t].side==='sale') vform.vatc.t = 'std';
   }
   return vform.vatc;
@@ -78699,7 +78762,7 @@ function afCalcTotals(c){
 function afVatCalculator(){
   const c = afCalcState(), sale = uaeCalcSale(), ret = vform.type==='Credit Note' || vform.type==='Debit Note', T = afCalcTotals(c), A = afCfg(), ke = rbIsKe(), TY = afVatTypes(vform.date);
   const party = ledgerOf(c.party);
-  const parties = state.ledgers.filter(l => sale ? (aiIsCustomer(l) || ['cash','bank'].includes(bucketOf(l))) : (aiIsSupplier(l) || ['cash','bank'].includes(bucketOf(l))));
+  const parties = state.ledgers.filter(l => sale ? aiIsCustomer(l) : aiIsSupplier(l)).concat(state.ledgers.filter(l => ['cash','bank'].includes(bucketOf(l)) && !(sale ? aiIsCustomer(l) : aiIsSupplier(l))));
   const ledgers = state.ledgers.filter(l => !l.afType && (sale ? ['sales','dinc'].includes(bucketOf(l)) : ['purch','dexp','iexp','fa'].includes(bucketOf(l))));
   const types = Object.entries(TY).filter(([k, x]) => sale ? x.side!=='purchase' : x.side!=='sale');
   const rcm = c.t==='rcm_svc', zr = AF_ZERO_REASONS[rbCountry()] || [];
@@ -78758,16 +78821,7 @@ function afCalcEntries(){
   if(vform.type==='Credit Note' || vform.type==='Debit Note') L.forEach(e => { const d = e.dr; e.dr = e.cr; e.cr = d; e.side = e.side==='dr' ? 'cr' : 'dr'; });
   return { L, T };
 }
-async function afCalcApply(){
-  const c = afCalcState(); if(ensureCoreLedgers()) await saveLedgers();
-  const r = afCalcEntries(); if(!r) return;
-  vform.entries = r.L;
-  vform.vat = { t:c.t, zr: c.t==='zero' ? c.zr : '', cu: uaeCalcSale() ? (c.cu || '').trim() : '', etr: !uaeCalcSale() ? (c.etr || '').trim() : '' };
-  const items = c.lines.filter(l => l.itemId && (+l.qty||0) > 0);
-  vform.appliedItems = items.length ? items.map(l => { const it = state.items.find(x => x.id===l.itemId) || {}; const rate = c.incl && r.T.rate ? r2((+l.rate||0)/(1 + r.T.rate/100)) : +l.rate||0; return { itemId:l.itemId, name:it.name || l.desc || 'Item', qty:+l.qty||0, rate, disc:0 }; }) : vform.appliedItems;
-  if(!vform.narration){ const p = ledgerOf(c.party); vform.narration = `${vform.type} — ${p ? p.name : ''}`.trim(); }
-  toast('VAT entries added — review below and Save'); render();
-}
+async function afCalcApply(){ await rbCalcAdd(); }
 function wireAfVatCalc(){
   if(!vform || !vform.vatc || !vform.vatc.af || !document.querySelector('.af-calc')) return;
   const c = vform.vatc, $ = id => document.getElementById(id), rr = () => render(), TY = afVatTypes(vform.date);
@@ -86519,7 +86573,7 @@ function wireUsTax(){
 function usCalcSale(){ return ['Sales','Credit Note'].includes(vform.type); }
 function usCalcState(){
   const m = vform.vat || {};
-  if(!vform.ustc || vform.ustc.vt!==vform.type) vform.ustc = { party:'', ledger:'', st:m.st || '', rate:m.rate != null ? m.rate : '', base:'', ex:'', exr:'', mode: usCalcSale() ? 'collect' : 'charged', vt:vform.type };
+  if(!vform.ustc || vform.ustc.vt!==vform.type) vform.ustc = { party:'', ledger:rbCalcLedger(), st:m.st || '', rate:m.rate != null ? m.rate : '', base:'', ex:'', exr:'', mode: usCalcSale() ? 'collect' : 'charged', vt:vform.type };
   return vform.ustc;
 }
 function usTaxCalculator(){
@@ -86540,18 +86594,16 @@ function usTaxCalculator(){
     </div>
     <div class="us-calc-t"><span>Tax ${usMoney(tax)}</span><b>Total ${usMoney(sale || c.mode==='charged' ? total : base + ex)}</b>${!US_BY[st] || !US_BY[st].st ? '<em>No state sales tax in ' + escapeHtml(usStateName(st)) + '</em>' : ''}<button type="button" class="btn small" id="usCApply">Add to voucher</button></div></div>`;
 }
-async function usCalcApply(){
+async function usCalcApply(){ await rbCalcAdd(); }
+function usCalcMake(){
   const c = usCalcState(), sale = usCalcSale(), cn = vform.type==='Credit Note' || vform.type==='Debit Note';
-  if(!c.party || !c.ledger){ toast('Choose the party and the account'); return; } if(ensureCoreLedgers()) await saveLedgers();
   const st = c.st || usHomeState(), rate = c.rate !== '' ? +c.rate : usStRate(st), base = r2(+c.base || 0), ex = r2(+c.ex || 0), tax = r2(base * rate / 100);
   let L;
   if(sale) L = [{ ledgerId:c.party, dr:r2(base + ex + tax), cr:0 }, { ledgerId:c.ledger, dr:0, cr:r2(base + ex) }, ...(tax ? [{ ledgerId:usLid('salestax'), dr:0, cr:tax }] : [])];
   else if(c.mode==='use') L = [{ ledgerId:c.ledger, dr:r2(base + ex + tax), cr:0 }, { ledgerId:c.party, dr:0, cr:r2(base + ex) }, ...(tax ? [{ ledgerId:usLid('usetax'), dr:0, cr:tax }] : [])];
   else { const t2 = c.mode==='none' ? 0 : tax; L = [{ ledgerId:c.ledger, dr:r2(base + ex + t2), cr:0 }, { ledgerId:c.party, dr:0, cr:r2(base + ex + t2) }]; }
   if(cn) L = L.map(e => ({ ledgerId:e.ledgerId, dr:e.cr, cr:e.dr }));
-  vform.entries = L; vform.vat = { us:1, st, rate, base, ex, tax: sale || c.mode!=='none' ? tax : 0, exr:c.exr || '', mode:c.mode };
-  if(!vform.narration){ const p = ledgerOf(c.party); vform.narration = `${vform.type} — ${p ? p.name : ''} (${st})`; }
-  toast('Sales tax entries added — review below and Save'); render();
+  return { L, vat:{ us:1, st, rate, base, ex, tax: sale || c.mode!=='none' ? tax : 0, exr:c.exr || '', mode:c.mode, jur:c.jur || '', cat:c.cat || 'general' }, narr:`${vform.type} — ${(ledgerOf(c.party) || {}).name || ''} (${st})` };
 }
 function wireUsTaxCalc(){
   if(!vform || !document.querySelector('.us-calc-box')) return;
@@ -86767,7 +86819,8 @@ function usCorpObligations(){
   const lastAgm = (C.meetings || []).filter(m => m.type==='Annual shareholders meeting').map(m => m.date).sort().pop();
   add(lastAgm ? usAddMonths(lastAgm, 13) : usAddMonths(aiToday(), 1), 'Annual meeting of stockholders (within 13 months of the last one; DGCL §211 lets stockholders compel it)', 'Governance', 'DGCL §211');
   const lastBoard = (C.meetings || []).filter(m => /board/i.test(m.type)).map(m => m.date).sort().pop();
-  add(lastBoard ? usAddMonths(lastBoard, 3) : aiToday(), 'Quarterly board meeting — approve financials, minutes, option grants', 'Governance', 'Bylaws');
+  const firstBoard = usAddMonths(rbBooksStart(), 3); // no meeting recorded yet: three months after the books begin, or now
+  add(lastBoard ? usAddMonths(lastBoard, 3) : firstBoard > aiToday() ? firstBoard : aiToday(), 'Quarterly board meeting — approve financials, minutes, option grants', 'Governance', 'Bylaws');
   if((C.issuances || []).some(i => /option|rsu/i.test(i.kind || ''))) add(usAddMonths(C.profile.val409a || aiToday(), 12), 'Section 409A valuation refresh (12 months, or sooner after a material event)', 'Equity', 'IRC §409A');
   (C.issuances || []).filter(i => /restricted stock/i.test(i.kind || '') && i.date && !i.e83b).forEach(i => add(usAddDays(i.date, 30), `83(b) election for ${i.holder} — 30 days from the grant (cannot be extended)`, 'Equity', 'IRC §83(b)'));
   (C.issuances || []).filter(i => /reg d|506/i.test(i.kind || '') && i.date && !i.formD).forEach(i => add(usAddDays(i.date, 15), `SEC Form D for the ${i.kind} sale to ${i.holder} (15 days after first sale) + state blue-sky notices`, 'SEC', 'Reg. D Rule 503'));
@@ -87330,7 +87383,6 @@ wireUsTaxCalc = (o => function(){
   $('usCCat')?.addEventListener('change', e => { c.cat = e.target.value; apply(); render(); });
   $('usCParty')?.addEventListener('change', () => { const j = usPartyJur(c.party); if(j){ c.jur = j.id; c.st = j.st; setTimeout(() => { apply(); render(); }, 0); } });
 })(wireUsTaxCalc);
-usCalcApply = (o => async function(){ const c = usCalcState(); await o.apply(this, arguments); if(vform && vform.vat && vform.vat.us){ vform.vat.jur = c.jur || ''; vform.vat.cat = c.cat || 'general'; } })(usCalcApply);
 
 
 /* ---------- h76 · MACRS conventions, disposals and recapture ---------- */
@@ -89319,7 +89371,7 @@ function giVatTypes(){ return rbIsIe() ? IE_VAT_T : GB_VAT_T; }
 /* ---------- VAT calculator in Voucher ---------- */
 function giCalcSale(){ return ['Sales','Credit Note'].includes(vform.type); }
 function giCalcState(){
-  if(!vform.gic || vform.gic.vt!==vform.type) vform.gic = { party:'', ledger:'', t:'std', lines:[{ desc:'', qty:1, rate:'' }], incl:false, rate:'', vt:vform.type };
+  if(!vform.gic || vform.gic.vt!==vform.type) vform.gic = { party:'', ledger:rbCalcLedger(), t:'std', lines:[{ desc:'', qty:1, rate:'' }], incl:false, rate:'', vt:vform.type };
   return vform.gic;
 }
 function giCalcTotals(c){
@@ -89329,7 +89381,7 @@ function giCalcTotals(c){
 }
 function giVatCalculator(){
   const c = giCalcState(), sale = giCalcSale(), S = giCalcTotals(c), TY = giVatTypes(), ie = rbIsIe();
-  const parties = state.ledgers.filter(l => sale ? (l.group==='sundeb' || ['cash','bank'].includes(bucketOf(l))) : (l.group==='sundcr' || ['cash','bank'].includes(bucketOf(l))));
+  const parties = state.ledgers.filter(l => l.group===(sale ? 'sundeb' : 'sundcr')).concat(state.ledgers.filter(l => ['cash','bank'].includes(bucketOf(l)) && l.group!==(sale ? 'sundeb' : 'sundcr')));
   const ledgers = state.ledgers.filter(l => !l.giType && (sale ? giIsIncomeL(l) : (giIsExpenseL(l) || ['fa','stock'].includes(l.group) || bucketOf(l)==='fa')));
   const types = Object.entries(TY).filter(([, x]) => (sale ? x.side!=='p' : x.side!=='s') && (!x.ni || gbNation()==='NI'));
   const hint = S.T.rc ? `Reverse charge: you account for ${giM(S.vat)} as output VAT${ie ? ' (T1)' : ' (box 1' + (S.T.acq ? '/2' : '') + ')'} and reclaim the same as input VAT${ie ? ' (T2)' : ' (box 4)'} — no cash changes hands.`
@@ -89347,20 +89399,22 @@ function giVatCalculator(){
     ${hint ? `<p class="uae-hint">${escapeHtml(hint)}</p>` : ''}
     <div class="ai-actions"><button type="button" class="btn" id="giCApply">Add to Voucher</button></div></div></div>`;
 }
-async function giCalcApply(){
-  const c = giCalcState(), sale = giCalcSale(), S = giCalcTotals(c);
-  if(!c.party || !c.ledger){ toast(`Pick the ${sale ? 'customer' : 'supplier'} and the ledger`); return; }
-  if(!(S.net > 0)){ toast('Enter the quantity and price'); return; }
-  if(ensureCoreLedgers()) await saveLedgers();
-  const L = [], dr = (l, a) => { if(a > 0.004) L.push({ ledgerId:l, dr:r2(a), cr:0 }); }, cr = (l, a) => { if(a > 0.004) L.push({ ledgerId:l, dr:0, cr:r2(a) }); }, T = S.T;
+async function giCalcApply(){ await rbCalcAdd(); }
+function giCalcMake(real){
+  const c = giCalcState(), sale = giCalcSale(), S = giCalcTotals(c), T = S.T, who = (ledgerOf(c.party) || {}).name || '';
+  const L = [], dr = (l, a) => { if(a > 0.004) L.push({ ledgerId:l, dr:r2(a), cr:0 }); }, cr = (l, a) => { if(a > 0.004) L.push({ ledgerId:l, dr:0, cr:r2(a) }); };
+  const back = () => { if(vform.type==='Credit Note' || vform.type==='Debit Note') L.forEach(e => { const d = e.dr; e.dr = e.cr; e.cr = d; }); };
+  if(T.oss){ // One-Stop Shop: the VAT of the customer's country has its own ledger
+    const name = 'OSS VAT Payable (EU consumers)', led = real ? ensureLedgerByName(name, 'duties').ledger : state.ledgers.find(l => l.name===name);
+    dr(c.party, S.gross); cr(c.ledger, S.net); cr(led ? led.id : '__oss', S.vat); back();
+    return { L, vat:{ gi:1, t:'oss', rate:S.rate, net:S.net, vat:S.vat, cty:S.cty }, narr:`${vform.type} — ${who} (OSS ${S.cty} ${S.rate}%)` };
+  }
   if(sale){ if(T.r && !T.rc){ dr(c.party, S.gross); cr(c.ledger, S.net); cr(giLid('vatout'), S.vat); } else { dr(c.party, S.net); cr(c.ledger, S.net); } }
   else if(T.rc){ dr(c.ledger, S.net); cr(c.party, S.net); dr(giLid('vatin'), S.vat); cr(giLid('vatout'), S.vat); }
   else if(T.blocked){ dr(c.ledger, S.gross); cr(c.party, S.gross); }
   else { dr(c.ledger, S.net); dr(giLid('vatin'), S.vat); cr(c.party, S.gross); }
-  if(vform.type==='Credit Note' || vform.type==='Debit Note') L.forEach(e => { const d = e.dr; e.dr = e.cr; e.cr = d; });
-  vform.entries = L; vform.vat = { gi:1, t:c.t, rate:S.rate, net:S.net, vat: T.blocked ? 0 : S.vat };
-  if(!vform.narration){ const p = ledgerOf(c.party); vform.narration = `${vform.type} — ${p ? p.name : ''}`.trim(); }
-  toast('VAT entries added — review below and Save'); render();
+  back();
+  return { L, vat:{ gi:1, t:c.t, rate:S.rate, net:S.net, vat: T.blocked ? 0 : S.vat }, narr:`${vform.type} — ${who}`.trim() };
 }
 function wireGiVatCalc(){
   if(!vform || !document.querySelector('.gi-calc')) return;
@@ -91226,17 +91280,6 @@ giVatCalculator = (o => function(){
   if(T.oss){ const S = giCalcTotals(c); return h.replace('<div class="uae-lines">', `<div class="row"><div class="field" style="max-width:240px"><label for="g9OssC">Customer’s EU country</label><select id="g9OssC">${Object.keys(EU_VAT_STD).filter(k => k!=='Czechia' && k!=='Ireland').map(k => `<option ${S.cty===k ? 'selected' : ''}>${k}</option>`).join('')}</select></div></div><div class="uae-lines">`); }
   return h;
 })(giVatCalculator);
-giCalcApply = (o => async function(){
-  const c = giCalcState(), T = giVatTypes()[c.t] || {};
-  if(!T.oss) return o.apply(this, arguments);
-  const S = giCalcTotals(c); if(!c.party || !c.ledger){ toast('Pick the customer and the ledger'); return; } if(!(S.net > 0)){ toast('Enter the quantity and price'); return; }
-  if(ensureCoreLedgers()) await saveLedgers(); const oss = ensureLedgerByName('OSS VAT Payable (EU consumers)', 'duties').ledger; await saveLedgers();
-  let L = [{ ledgerId:c.party, dr:S.gross, cr:0 }, { ledgerId:c.ledger, dr:0, cr:S.net }, { ledgerId:oss.id, dr:0, cr:S.vat }].filter(x => x.dr || x.cr);
-  if(vform.type==='Credit Note') L = L.map(e => ({ ledgerId:e.ledgerId, dr:e.cr, cr:e.dr }));
-  vform.entries = L; vform.vat = { gi:1, t:'oss', rate:S.rate, net:S.net, vat:S.vat, cty:S.cty };
-  if(!vform.narration){ const p = ledgerOf(c.party); vform.narration = `${vform.type} — ${p ? p.name : ''} (OSS ${S.cty} ${S.rate}%)`; }
-  toast('OSS VAT entries added — review below and Save'); render();
-})(giCalcApply);
 wireGiVatCalc = (o => function(){ o.apply(this, arguments); const c = vform && vform.gic; if(!c) return; const $ = id => document.getElementById(id);
   $('g9Cost')?.addEventListener('change', e => { c.cost = e.target.value; render(); }); $('g9OssC')?.addEventListener('change', e => { c.ossC = e.target.value; c.rate = ''; render(); }); })(wireGiVatCalc);
 // VAT group: supplies between members are ignored on the return
@@ -92543,7 +92586,7 @@ aiInbox = (o => function(){
 aiHealth = (o => function(){
   const r = o.apply(this, arguments); if(!rb88NonIndia() || !r || !Array.isArray(r.parts)) return r;
   const over = rb88TaxOpen().overdue.length, w = rb88TaxWord();
-  const parts = r.parts.map(p => p.k==='gst' ? { ...p, label:`${w} returns filed`, got: over===0 ? 15 : over<=2 ? 9 : 3, tip: over ? `${over} return${over===1 ? '' : 's'} past due (mark the filed ones in ${rb88TaxPlace()})` : 'No returns overdue', go:'gst' } : p);
+  const parts = r.parts.map(p => p.k==='gst' ? { ...p, label:`${w} returns filed`, got: over===0 ? 15 : over<=2 ? 9 : 3, tip: rbFiledTip(rb88TaxPlace()), go:'gst' } : p);
   const score = Math.round(parts.reduce((s, p) => s + p.got, 0));
   return { ...r, parts, score, grade: score>=85 ? 'Excellent' : score>=70 ? 'Good' : score>=50 ? 'Needs work' : 'At risk' };
 })(aiHealth);
@@ -101396,7 +101439,7 @@ function vxFormEntries(){
     out = vform.type==='Receipt' ? [{ ledgerId:s.ledgerA, dr:amt, cr:0 }, { ledgerId:s.ledgerB, dr:0, cr:amt }]
                                  : [{ ledgerId:s.ledgerB, dr:amt, cr:0 }, { ledgerId:s.ledgerA, dr:0, cr:amt }];
   } else {
-    out = (vform.entries || []).filter(e => e.ledgerId && (vxNum(e.dr) || vxNum(e.cr))).map(e => ({ ledgerId:e.ledgerId, dr:vxNum(e.dr), cr:vxNum(e.cr) }));
+    out = rbFormLines().filter(e => e.ledgerId && (vxNum(e.dr) || vxNum(e.cr))).map(e => ({ ledgerId:e.ledgerId, dr:vxNum(e.dr), cr:vxNum(e.cr) }));
   }
   const fx = (vform.currency && vform.currency!=='inr') ? (Number(vform.fxRate) || 1) : 1;
   return fx===1 ? out : out.map(e => ({ ledgerId:e.ledgerId, dr:r2(e.dr*fx), cr:r2(e.cr*fx) }));
@@ -102214,16 +102257,16 @@ wireVoucher58 = (o => function(){
   try{
     document.querySelectorAll('[data-vx-preset]').forEach(b => b.addEventListener('click', () => vxApplyPreset(b.dataset.vxPreset)));
     document.querySelectorAll('[data-vx-preset-del]').forEach(b => b.addEventListener('click', async () => {
-      const s = vxStore(), p = s.presets.find(x => x.id===b.dataset.vxPresetDel); if(!p || !confirm(`Remove the preset “${p.name}”?`)) return;
+      const s = vxStore(), p = s.presets.find(x => x.id===b.dataset.vxPresetDel); if(!p || !await rbAsk(`Remove the preset “${p.name}”?`, { ok:'Remove preset', no:'Keep it', danger:true })) return;
       s.presets = s.presets.filter(x => x!==p); await vxSave(); render();
     }));
     document.getElementById('vxPresetSave')?.addEventListener('click', async () => {
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const ready = vxSingleEligible() ? !!((vform.single || {}).ledgerA || (vform.single || {}).ledgerB) : (vform.entries || []).some(e => e.ledgerId) || !!(vform.gst && vform.gst.party);
       if(!ready){ toast('Pick the ledgers first, then save the form as a preset'); return; }
-      const name = (prompt('Name this preset (e.g. “Monthly rent”, “Petty cash tea”):', vform.narration ? vform.narration.slice(0, 30) : vform.type) || '').trim();
+      const name = (await rbAsk('Name this preset (e.g. “Monthly rent”, “Petty cash tea”):', { ok:'Save preset', input:vform.narration ? vform.narration.slice(0, 30) : vform.type }) || '').trim();
       if(!name) return;
-      const keep = vxFormTotal() > 0 && confirm('Keep the amounts in the preset too?\n\nOK = keep amounts · Cancel = ledgers and narration only');
+      const keep = vxFormTotal() > 0 && await rbAsk('Keep the amounts in the preset too?', { ok:'Keep the amounts', no:'Ledgers and narration only' });
       const s = vxStore(); s.presets.push(vxPresetFromForm(name.slice(0, 40), keep));
       if(s.presets.length > 30) s.presets.shift();
       await vxSave(); render();
@@ -103071,7 +103114,7 @@ vxOvClick = (o => async function(e){
       vxPaint(); render(); return;
     }
     if(a==='rulesSave'){ const r = vxStore().rules; r.lockFiled = !!document.getElementById('vxLockFiled')?.checked; r.shortTol = Math.max(0, Number(document.getElementById('vxShortTol')?.value) || 0); await vxSave(); toast('✓ Settings saved', { type:'success' }); vxPaint(); return; }
-    if(a==='binEmpty'){ if(!confirm('Empty the recycle bin? These vouchers can no longer be restored.')) return; const s = vx2(); s.bin = s.bin.filter(x => x.payroll && false); await vxSave(); try{ logAutomation('🗑', 'Recycle bin emptied'); }catch(e){} vxPaint(); return; }
+    if(a==='binEmpty'){ if(!await rbAsk('Empty the recycle bin? These vouchers can no longer be restored.', { ok:'Empty the bin', no:'Keep them', danger:true })) return; const s = vx2(); s.bin = s.bin.filter(x => x.payroll && false); await vxSave(); try{ logAutomation('🗑', 'Recycle bin emptied'); }catch(e){} vxPaint(); return; }
     if(a==='gridAdd'){ vxOv.rows.push(vxGridRowBlank(vxOv.rows[vxOv.rows.length - 1])); return vxPaint(); }
     if(a==='gridPost') return vxGridPost();
     if(a==='bulkApply'){ b.disabled = true; return vxBulkApply(); }
@@ -103621,7 +103664,7 @@ function mxLedStmtHtml(ledgerId){
       <div><span>Opening · ${escapeHtml(d.R.label)}</span><b>${bal(d.open)}</b></div>
       <div><span>Debits</span><b>₹${fmt(d.dr)}</b></div>
       <div><span>Credits</span><b>₹${fmt(d.cr)}</b></div>
-      <div><span>Closing</span><b class="${d.closing >= 0 ? 'pos' : 'neg'}">${bal(d.closing)}</b></div>
+      <div><span>Closing</span><b class="${rbBalCls(l, d.closing)}"${rbBalWhy(l, d.closing)}>${bal(d.closing)}</b></div>
       <div><span>Last entry</span><b>${last ? escapeHtml(mxDate(last)) : '—'}</b></div>
       ${lim ? `<div class="mx-limit"><span>Credit limit used</span><b>${Math.round(use * 100)}% of ₹${fmt(lim)}</b><i><em style="width:${Math.min(100, Math.round(use * 100))}%" class="${use > 1 ? 'over' : use > .8 ? 'warn' : ''}"></em></i></div>` : ''}
     </div>
@@ -103635,7 +103678,7 @@ function mxLedStmtHtml(ledgerId){
           <td class="ccard-title" data-label="Particulars"><div class="mx-contra">${escapeHtml(x.contra)}</div>${x.narr ? `<div class="muted mx-narr">${escapeHtml(x.narr)}</div>` : ''}</td>
           <td data-label="Voucher"><span class="mx-vt">${escapeHtml(x.v.type)}</span>${mxVchNo(x.v) ? `<div class="mx-no">${escapeHtml(mxVchNo(x.v))}</div>` : ''}</td>
           <td class="num" data-label="Debit">${x.dr ? fmt(x.dr) : ''}</td><td class="num" data-label="Credit">${x.cr ? fmt(x.cr) : ''}</td>
-          <td class="num ccard-amount ${x.run >= 0 ? 'pos' : 'neg'}" data-label="Balance">${fmt(Math.abs(x.run))} ${balanceLabel(x.run)}</td></tr>`).join('')}
+          <td class="num ccard-amount ${rbBalCls(l, x.run)}" data-label="Balance">${fmt(Math.abs(x.run))} ${balanceLabel(x.run)}</td></tr>`).join('')}
         ${d.rows.length ? `<tr class="stmt-totals"><td class="ccard-title" data-label="Date">—</td><td class="ccard-title" data-label="Particulars">${ledgerStmtQuery.trim() ? 'Totals (matching entries)' : 'Totals for the period'}</td><td data-label="Voucher"></td><td class="num" data-label="Debit">${fmt(ledgerStmtQuery.trim() ? r2(d.rows.reduce((s, x) => s + x.dr, 0)) : d.dr)}</td><td class="num" data-label="Credit">${fmt(ledgerStmtQuery.trim() ? r2(d.rows.reduce((s, x) => s + x.cr, 0)) : d.cr)}</td><td class="num ccard-amount" data-label="Balance">${ledgerStmtQuery.trim() ? '' : bal(d.closing)}</td></tr>`
           : `<tr><td colspan="6" class="empty">${d.all.length ? 'No entries in this period or search.' : 'No transactions on this ledger yet.'}</td></tr>`}
       </table></div>
@@ -103655,14 +103698,14 @@ function mxLedMonths(ledgerId){
   return out;
 }
 function mxLedMonthHtml(ledgerId){
-  const ms = mxLedMonths(ledgerId);
+  const l = ledgerOf(ledgerId), ms = mxLedMonths(ledgerId);
   if(!ms.length) return '<div class="panel-body"><div class="empty">No transactions yet.</div></div>';
   const max = Math.max(1, ...ms.map(x => Math.abs(x.close)));
   const W = 640, H = 120, bw = W / ms.length;
   const bars = ms.map((x, i) => { const h = Math.max(1, Math.abs(x.close) / max * (H - 18)); return `<rect x="${(i * bw + bw * .15).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${(bw * .7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" class="${x.close >= 0 ? 'mx-b-dr' : 'mx-b-cr'}"><title>${escapeHtml(mxMonthLabel(x.k))}: ₹${fmt(Math.abs(x.close))} ${balanceLabel(x.close)}</title></rect>`; }).join('');
   return `<div class="panel-body"><svg class="mx-led-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Closing balance for each month">${bars}</svg><div class="mx-legend"><span><i class="mx-b-dr"></i>Debit balance</span><span><i class="mx-b-cr"></i>Credit balance</span></div></div>
     <div class="panel-body" style="padding:0;"><div class="table-scroll"><table class="rb-card-table"><tr><th>Month</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Closing balance</th><th></th></tr>
-    ${ms.slice().reverse().map(x => `<tr><td class="ccard-title" data-label="Month">${escapeHtml(mxMonthLabel(x.k))}</td><td class="num" data-label="Debit">${x.dr ? fmt(x.dr) : '—'}</td><td class="num" data-label="Credit">${x.cr ? fmt(x.cr) : '—'}</td><td class="num ccard-amount ${x.close >= 0 ? 'pos' : 'neg'}" data-label="Closing">${fmt(Math.abs(x.close))} ${balanceLabel(x.close)}</td><td data-label=""><button type="button" class="linklike" data-mx-led-month="${x.k}">See entries →</button></td></tr>`).join('')}
+    ${ms.slice().reverse().map(x => `<tr><td class="ccard-title" data-label="Month">${escapeHtml(mxMonthLabel(x.k))}</td><td class="num" data-label="Debit">${x.dr ? fmt(x.dr) : '—'}</td><td class="num" data-label="Credit">${x.cr ? fmt(x.cr) : '—'}</td><td class="num ccard-amount ${rbBalCls(l, x.close)}" data-label="Closing">${fmt(Math.abs(x.close))} ${balanceLabel(x.close)}</td><td data-label=""><button type="button" class="linklike" data-mx-led-month="${x.k}">See entries →</button></td></tr>`).join('')}
     </table></div></div>`;
 }
 function mxMonthLabel(k){ const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month:'short', year:'numeric' }); }
@@ -103838,7 +103881,7 @@ async function mxCompletePOSSale(){
   const customerId = newCustomerName ? ensureNamedDebtorLedger(newCustomerName) : (pos.customerId || ensureWalkInCustomerLedger());
   const salesLedgerId = ensureDefaultSalesLedger();
   const t = posCartTotals();
-  if(!ret){ const w = stockWarningFor('Sales', lines, null); if(w && !confirm(w + '\n\nComplete the sale anyway?')) return; }
+  if(!ret){ const w = stockWarningFor('Sales', lines, null); if(w && !await rbAsk(w + '\n\nComplete the sale anyway?', { ok:'Complete the sale', no:'Go back' })) return; }
   // the bill discount is spread over the lines, so the printed lines add up to the bill
   const f = t.gross > 0 ? t.subtotal / t.gross : 1;
   const appliedItems = lines.map(it => { const d = Number(it.disc) || 0; const nd = f < 1 ? Math.round((100 * (1 - (1 - d / 100) * f)) * 10000) / 10000 : d; const o = { itemId: it.itemId, name: it.name, qty: Number(it.qty) || 0, rate: Number(it.rate) || 0, disc: nd }; if(mxPosItemRates()) o.gstRate = mxPosRateOf(it); if(it.note) o.note = it.note; return o; });
@@ -104137,7 +104180,7 @@ vxOvClick = (o => async function(e){
   if(b.dataset.mxCalevKind){ vxOv.f = Object.assign(vxOv.f || {}, { kind: b.dataset.mxCalevKind, title: document.getElementById('mxEvTitle')?.value || '', date: document.getElementById('mxEvDate')?.value || (vxOv.f || {}).date }); vxPaint(); return; }
   if(b.dataset.mxHolDel){ const s = mxStore().cal; s.holidays = s.holidays.filter(x => x.id!==b.dataset.mxHolDel); await mxSave(); vxPaint(); render(); return; }
   if(b.dataset.vxOv==='mxEvSave') return mxCalEvSave();
-  if(b.dataset.vxOv==='mxEvDel'){ if(!confirm('Delete this event' + ((vxOv.f || {}).repeat && vxOv.f.repeat!=='none' ? ' and all its repeats' : '') + '?')) return; const s = mxStore().cal; s.events = s.events.filter(x => x.id!==vxOv.id); await mxSave(); vxClose(); render(); toast('Event deleted', { type:'success' }); return; }
+  if(b.dataset.vxOv==='mxEvDel'){ if(!await rbAsk('Delete this event' + ((vxOv.f || {}).repeat && vxOv.f.repeat!=='none' ? ' and all its repeats' : '') + '?', { ok:'Delete event', no:'Keep it', danger:true })) return; const s = mxStore().cal; s.events = s.events.filter(x => x.id!==vxOv.id); await mxSave(); vxClose(); render(); toast('Event deleted', { type:'success' }); return; }
   if(b.dataset.mxPos==='dayPrint') return mxPosDayPrint();
 })(vxOvClick);
 vxOvChange = (o => function(e){
@@ -104158,7 +104201,7 @@ document.addEventListener('click', async e => {
     if(a==='csv'){ db.closest('details')?.removeAttribute('open'); mxDbExportCsv(); return; }
     if(a==='print'){ db.closest('details')?.removeAttribute('open'); mxDbPrint(); return; }
     if(a==='clear'){ mxDb = { from:'', to:'', min:'', max:'', ledger:'', open: true }; daybookLimit = DAYBOOK_PAGE; render(); return; }
-    if(a==='saveView'){ const name = (prompt('Name this view (e.g. “Big cash payments”)') || '').trim(); if(!name) return; const vs = mxDbViews().filter(v => v.name!==name); vs.push(Object.assign({ name: name.slice(0, 40) }, mxDbViewSnapshot())); mxLocalSet('dbViews', vs.slice(-12)); render(); toast('⭐ View saved in this browser', { type:'success' }); return; }
+    if(a==='saveView'){ const name = (await rbAsk('Name this view (e.g. “Big cash payments”)', { ok:'Save view', input:'' }) || '').trim(); if(!name) return; const vs = mxDbViews().filter(v => v.name!==name); vs.push(Object.assign({ name: name.slice(0, 40) }, mxDbViewSnapshot())); mxLocalSet('dbViews', vs.slice(-12)); render(); toast('⭐ View saved in this browser', { type:'success' }); return; }
   }
   const dv = t.closest('[data-mx-db-view]'); if(dv){ mxDbApplyView(+dv.dataset.mxDbView); return; }
   const dd = t.closest('[data-mx-db-delview]'); if(dd){ const vs = mxDbViews(); vs.splice(+dd.dataset.mxDbDelview, 1); mxLocalSet('dbViews', vs); render(); return; }
@@ -104595,7 +104638,7 @@ function ivlOpen(voucherId){
     if(a==='copy'){ try{ await navigator.clipboard.writeText(ivlUrl(L.t)); toast('Link copied', { type:'success' }); }catch(x){ w.el.querySelector('#ivlLink').select(); } return; }
     if(a==='open'){ window.open(ivlUrl(L.t), '_blank', 'noopener'); return; }
     if(a==='wa'){ w.close('done'); rbWaOpen('invoice', voucherId); return; }
-    if(a==='stop' && !window.confirm('Stop this link? Your customer will no longer be able to open the page.')) return;
+    if(a==='stop' && !await rbAsk('Stop this link? Your customer will no longer be able to open the page.', { ok:'Stop the link', no:'Keep it', danger:true })) return;
     w.err(''); w.busy(true);
     try{ if(a==='stop'){ await ivlStop(voucherId); w.close('done'); toast('The link is stopped.', { type:'success' }); } else { await ivlCreate(voucherId); w.close('done'); ivlOpen(voucherId); } }
     catch(x){ w.busy(false); w.err(x && x.message && !x.code ? x.message : 'That did not work — check your internet connection.'); }
@@ -104709,7 +104752,7 @@ async function mfgUndo(id){
   if(!mfgOnBooks(r)){ toast('This entry is in an archived year, so it can’t be removed.'); return; }
   const it = mfgItem(r.itemId), left = it ? stockValuation(it).closing : r.made, v = r.voucherId && state.vouchers.find(x => x.id===r.voucherId);
   if(v && currentCompany.lockDate && v.date <= currentCompany.lockDate){ toast('Its payment voucher is in a locked period.'); return; }
-  if(!window.confirm(`Remove ${r.no}?\n\nThe materials go back to stock and ${mfgQ(r.made)} ${mfgName(r.itemId)} come out.${v ? ' Its payment voucher moves to the recycle bin.' : ''}${left < r.made - 0.0001 ? `\n\nNote: only ${mfgQ(left)} are left in stock, so the stock will show a shortage.` : ''}`)) return;
+  if(!await rbAsk(`Remove ${r.no}?\n\nThe materials go back to stock and ${mfgQ(r.made)} ${mfgName(r.itemId)} come out.${v ? ' Its payment voucher moves to the recycle bin.' : ''}${left < r.made - 0.0001 ? `\n\nNote: only ${mfgQ(left)} are left in stock, so the stock will show a shortage.` : ''}`, { ok:'Remove it', no:'Keep it', danger:true })) return;
   const K = rbKeep('stockAdjustments', 'mfg'), ids = new Set(r.adjIds); state.stockAdjustments = state.stockAdjustments.filter(a => !ids.has(a.id)); s.runs = s.runs.filter(x => x.id!==id);
   if(v){ const snap = voucherAuditSnapshot(v); state.vouchers = state.vouchers.filter(x => x.id!==v.id); await saveVouchers(K); try{ vxToBin(v); logVoucherAudit('delete', v.id, snap, null); }catch(e){} }
   await saveStockAdjustments(); await mfgSave(); toast(`${r.no} removed`, { type:'success' }); render();
@@ -104865,7 +104908,7 @@ document.addEventListener('click', async e => {
   else if(a==='addExtra') mfgUi.bom.extras.push({ label:'', amount:'' });
   else if(a==='delExtra') mfgUi.bom.extras.splice(i, 1);
   else if(a==='saveBom'){ await mfgSaveBom(); return; }
-  else if(a==='delBom'){ const b = s.boms.find(x => x.id===id); if(!b || mfgGuard() || !window.confirm(`Delete the material list “${b.name}”?\n\nProduction already recorded stays as it is.`)) return; s.boms = s.boms.filter(x => x.id!==id); await mfgSave(); }
+  else if(a==='delBom'){ const b = s.boms.find(x => x.id===id); if(!b || mfgGuard() || !await rbAsk(`Delete the material list “${b.name}”?\n\nProduction already recorded stays as it is.`, { ok:'Delete list', no:'Keep it', danger:true })) return; s.boms = s.boms.filter(x => x.id!==id); await mfgSave(); }
   else if(a==='newRun'){ if(mfgGuard()) return; mfgNewRun(id); }
   else if(a==='saveRun'){ if(t.disabled) return; t.disabled = true; try{ await mfgSaveRun(); } finally { t.disabled = false; } return; }
   else if(a==='undo'){ await mfgUndo(id); return; }
@@ -104934,7 +104977,7 @@ async function prjSaveForm(){
 async function prjDelete(id){
   const s = prjS(), p = s.list.find(x => x.id===id); if(!p || mfgGuard()) return; const c = prjCalc(p);
   if(c.vs.length || c.iss.length || c.hrs.length || (p.past || []).length){ toast('This project has entries, so it can’t be deleted. Mark it as finished instead.'); return; }
-  if(!window.confirm(`Delete the project “${prjName(p)}”?`)) return;
+  if(!await rbAsk(`Delete the project “${prjName(p)}”?`, { ok:'Delete project', no:'Keep it', danger:true })) return;
   s.list = s.list.filter(x => x.id!==id); state.costCenters = state.costCenters.filter(x => x.id!==p.ccId); await saveCostCenters(); await prjSave(); prjUi.open = ''; prjUi.form = null; render();
 }
 async function prjSaveAdd(){
@@ -104947,7 +104990,7 @@ async function prjSaveAdd(){
 }
 async function prjRemove(kind, id){
   if(mfgGuard()) return; const s = prjS(), x = s[kind].find(r => r.id===id); if(!x) return; const lk = mfgLocked(x.date); if(lk){ toast(lk); return; }
-  if(kind==='issues'){ if(!state.stockAdjustments.some(a => a.id===x.adjId)){ toast('This is in an archived year, so it can’t be removed.'); return; } if(!window.confirm(`Put ${mfgQ(x.qty)} ${mfgName(x.itemId)} back in stock?`)) return; state.stockAdjustments = state.stockAdjustments.filter(a => a.id!==x.adjId); await saveStockAdjustments(); } else if(!window.confirm('Remove these hours?')) return;
+  if(kind==='issues'){ if(!state.stockAdjustments.some(a => a.id===x.adjId)){ toast('This is in an archived year, so it can’t be removed.'); return; } if(!await rbAsk(`Put ${mfgQ(x.qty)} ${mfgName(x.itemId)} back in stock?`, { ok:'Put back' })) return; state.stockAdjustments = state.stockAdjustments.filter(a => a.id!==x.adjId); await saveStockAdjustments(); } else if(!await rbAsk('Remove these hours?', { ok:'Remove hours', no:'Keep them', danger:true })) return;
   s[kind] = s[kind].filter(r => r.id!==id); await prjSave(); render();
 }
 function prjVoucher(type){
@@ -107447,7 +107490,7 @@ function acOpen(ledgerId){
     if(a==='copy'){ try{ await navigator.clipboard.writeText(ivlUrl(L.t)); toast('Link copied', { type:'success' }); }catch(x){ w.el.querySelector('#acLink').select(); } return; }
     if(a==='open'){ window.open(ivlUrl(L.t), '_blank', 'noopener'); return; }
     if(a==='wa'){ window.open(rbWaUrl(rbWaNumber(l.mobile || l.phone), acText(l, L)), '_blank', 'noopener'); return; }
-    if(a==='stop' && !window.confirm('Stop this link? Your customer will no longer be able to open the page.')) return;
+    if(a==='stop' && !await rbAsk('Stop this link? Your customer will no longer be able to open the page.', { ok:'Stop the link', no:'Keep it', danger:true })) return;
     w.err(''); w.busy(true);
     try{ if(a==='stop'){ await acStop(ledgerId); w.close('done'); toast('The link is stopped.', { type:'success' }); } else { await acCreate(ledgerId); w.close('done'); acOpen(ledgerId); } }
     catch(x){ w.busy(false); w.err(x && x.message && !x.code ? x.message : 'That did not work. Check your internet connection.'); }
@@ -107565,7 +107608,7 @@ function loySettings(){
     <p class="ts2-err" role="alert" hidden></p>${ro ? '' : '<button type="button" class="btn ts2-ok" data-ts2="ok" data-loy-save>Save</button>'}`);
   const q = i => w.el.querySelector(i), eg = () => { const p = Number(q('#loyPer').value), n = Number(q('#loyEarn').value), v = Number(q('#loyWorth').value); q('#loyEg').textContent = p > 0 && n > 0 && v > 0 ? `Example: a bill of ${sym}${fmt(p * 10)} earns ${mfgQ(n * 10)} points, worth ${sym}${fmt(n * 10 * v)}. That is ${mfgQ(r2(n * v / p * 100))}% back.` : ''; }; eg(); w.el.addEventListener('input', () => { w.err(''); eg(); });
   w.el.addEventListener('click', async e => {
-    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = window.prompt(`New points balance for ${l.name}`, String(have)); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ (state.loyPts = state.loyPts || []).push({ id:uid('pa'), l:l.id, e:n - have, u:0, d:vxToday(), k:1, why:'Changed by ' + vxUserName() }); await uaeSaveField('loyPts'); } w.close('done'); loySettings(); return; }
+    const a = e.target.closest('[data-loy-adj]'); if(a){ const l = ledgerOf(a.dataset.loyAdj), have = loyBal(l.id), x = await rbAsk(`New points balance for ${l.name}`, { ok:'Save balance', input:String(have) }); if(x==null || x.trim()==='') return; const n = Math.floor(Number(x)); if(!(n >= 0)){ w.err('Type a whole number, 0 or more.'); return; } if(n!==have){ (state.loyPts = state.loyPts || []).push({ id:uid('pa'), l:l.id, e:n - have, u:0, d:vxToday(), k:1, why:'Changed by ' + vxUserName() }); await uaeSaveField('loyPts'); } w.close('done'); loySettings(); return; }
     if(!e.target.closest('[data-loy-save]')) return; const p = Number(q('#loyPer').value), n = Math.floor(Number(q('#loyEarn').value)), v = Number(q('#loyWorth').value); if(!(p > 0 && n > 0 && v > 0)){ w.err('Fill in all three numbers. Each must be more than 0.'); return; }
     if(n * v >= p){ w.err('With these numbers the points are worth as much as the bill or more. Check them again.'); return; }
     const on = q('#loyOnChk').checked; if(on && !s.on) s.since = new Date().toISOString(); Object.assign(s, { on, per:p, earn:n, worth:v }); await mxSave(); w.close('done'); toast(s.on ? 'Loyalty points are on' : 'Loyalty points are off', { type:'success' }); if(view==='pos') render(); if(currentCompany.acLinks) ivlSoon();
@@ -107930,7 +107973,7 @@ async function fosDecide(ref, yes){
   if(!cosGuard()) return; const [k, id] = ref.split(':'); if(k==='v') return yes ? approvePendingVoucher(id) : rejectPendingVoucher(id);
   const sd = spendData(), rec = (k==='claim' ? sd.claims : sd.requisitions).find(x => x.id===id); if(!rec || rec.status!=='submitted') return;
   if(!spendCanDecide(rec)){ toast('Someone other than the person who submitted it must approve this'); return; }
-  let why = ''; if(!yes){ why = window.prompt('Reason for rejecting (shown on the record):', ''); if(why===null) return; }
+  let why = ''; if(!yes){ why = await rbAsk('Reason for rejecting (shown on the record):', { ok:'Reject', no:'Go back', input:'' }); if(why===null) return; }
   Object.assign(rec, { status:yes ? 'approved' : 'rejected', decidedBy:(currentUser || {}).id, decidedByName:(currentUser || {}).name || '', decidedAt:new Date().toISOString() }); if((why || '').trim()) rec.reason = why.trim();
   await saveSpendControl(); toast(yes ? `${rec.no} approved` : `${rec.no} rejected`); render();
 }
@@ -108722,7 +108765,7 @@ async function sessSignOut(dev){ // dev: one device; none: every other one
 document.addEventListener('click', async ev => {
   const b = ev.target && ev.target.closest && ev.target.closest('[data-sess]'); if(!b || b.disabled || !currentUser) return; const a = b.dataset.sess, id = b.dataset.id;
   if(a==='open'){ ev.preventDefault(); if(typeof sidebarPopoverOpen!=='undefined') sidebarPopoverOpen = false; openTrustedDevicesModal(); return; } if(a==='close'){ document.getElementById('sessBg')?.remove(); return; } if(sessV.busy) return;
-  if(a==='all' && !window.confirm('Sign out every other device? Work that is not saved there is lost.')) return;
+  if(a==='all' && !await rbAsk('Sign out every other device? Work that is not saved there is lost.', { ok:'Sign them out', danger:true })) return;
   sessV.busy = a; sessPaint(); let msg = '', ok = true;
   try{
     if(a==='one' || a==='all'){ await sessSignOut(a==='one' ? id : ''); msg = a==='one' ? 'That device is being signed out.' : 'Every other device is being signed out.'; }
@@ -108765,7 +108808,7 @@ async function bkDownload(k, btn){
 // The old names stay: the daily reminder and the button in the window use them.
 const bkPlainDownload = downloadCompanyBackup;
 downloadCompanyBackup = async function(ev){
-  if(ev && ev.type==='click'){ if(!window.confirm('Anyone who gets this file can read all the books in it. Download it without a password?')) return false; return bkPlainDownload(); }
+  if(ev && ev.type==='click'){ if(!await rbAsk('Anyone who gets this file can read all the books in it. Download it without a password?', { ok:'Download unlocked', no:'Go back' })) return false; return bkPlainDownload(); }
   const k = await bkLoad(); if(k) return bkDownload(k); if(!bkCan()) return bkPlainDownload(); modal = 'backup'; render(); toast('Choose a backup password first, or download without one.'); return false;
 };
 downloadEncryptedBackup = async function(){
@@ -108777,7 +108820,7 @@ downloadEncryptedBackup = async function(){
   catch(e){ console.error(e); if(btn) btn.disabled = false; toast('The password could not be saved in this browser. Try again.', { type:'error' }); }
 };
 function abRunSoon(){ const p = abPrefs(); if(p.enabled && abSupported()) setTimeout(() => abRun(true).catch(() => {}), 1500); } // today's unlocked copy is replaced
-async function bkForget(){ if(!window.confirm('Forget the backup password in this browser? Files made with it still need it. The daily backup will not be locked until you set a password again.')) return; await bkStore(currentCompany.id, null).catch(() => {}); Object.assign(bkL, { k:null, form:false }); toast('Forgotten in this browser'); render(); }
+async function bkForget(){ if(!await rbAsk('Forget the backup password in this browser? Files made with it still need it. The daily backup will not be locked until you set a password again.', { ok:'Forget it', no:'Keep it', danger:true })) return; await bkStore(currentCompany.id, null).catch(() => {}); Object.assign(bkL, { k:null, form:false }); toast('Forgotten in this browser'); render(); }
 function bkPanelHtml(){
   const c = currentCompany, k = bkL.cid===c.id && bkL.ready ? bkL.k : undefined; if(!bkCan()) return '<button class="btn" id="downloadBackupBtn" type="button">⬇ Download Backup (.json)</button>';
   if(k===undefined) return '<p class="muted">Loading…</p>';
@@ -108813,7 +108856,7 @@ function bkAsk(title){
       <div class="bk-2"><input type="password" name="a" placeholder="Password (10 or more characters)" aria-label="Password" autocomplete="new-password"><input type="password" name="b" placeholder="The same password again" aria-label="The same password again" autocomplete="new-password"></div><p class="vs-line is-bad" data-e hidden></p>
       <div class="bk-acts"><button class="btn">🔒 Lock and download</button><button type="button" class="ss-link" data-a="plain">Download without a password</button></div></div></form>`;
     document.body.appendChild(b); const end = v => { b.remove(); done(v); }, f = b.querySelector('form'), err = b.querySelector('[data-e]'); f.a.focus();
-    b.addEventListener('click', e => { const t = e.target.closest('[data-a]'); if(e.target===b || (t && t.dataset.a==='x')) end(null); else if(t && window.confirm('Anyone who gets this file can read everything in it. Download it without a password?')) end({ plain:true }); });
+    b.addEventListener('click', async e => { const t = e.target.closest('[data-a]'); if(e.target===b || (t && t.dataset.a==='x')) end(null); else if(t && await rbAsk('Anyone who gets this file can read everything in it. Download it without a password?', { ok:'Download unlocked', no:'Go back' })) end({ plain:true }); });
     b.addEventListener('keydown', e => { if(e.key==='Escape'){ e.stopPropagation(); end(null); } });
     f.addEventListener('submit', e => { e.preventDefault(); const p = f.a.value, bad = vaultPassphraseProblem(p) || (p!==f.b.value ? 'The two passwords are not the same.' : ''); if(bad){ err.hidden = false; err.textContent = bad; return; } end({ pass:p }); });
   });
@@ -109922,7 +109965,7 @@ async function arpDo(act, a, b){
     case 'bd': arpUi.bd = a; render(); return;
     case 'bdsave': { if(!cosGuard()) return; const l = ledgerOf(a), A = ($('arpBdA').value || '').trim(), c = ($('arpBdC').value || '').trim().toUpperCase(), n = ($('arpBdN').value || '').trim(); if(!l || !A){ toast('Type the account number'); return; } const bad = arpBankBad({ ...l, bankAccountNumber:A, bankIFSC:c }); if(bad){ toast(bad); return; }
       recordBankDetailChange(l, 'bankAccountNumber', l.bankAccountNumber, A); recordBankDetailChange(l, 'bankIFSC', l.bankIFSC, c); l.bankAccountNumber = A; if(c) l.bankIFSC = c; else delete l.bankIFSC; if(n) l.bankName = n; else delete l.bankName; arpUi.bd = ''; await saveLedgers(); toast('Bank details saved', { type:'success' }); render(); return; }
-    case 'file': { const F = arpBankFile(); if(!F.rows.length){ toast('No chosen supplier has bank details'); return; } if(F.ok.some(g => arpBankNew(g.l)) && !confirm('Bank details of a chosen supplier changed in the last 30 days. Did you check them with the supplier?')) return;
+    case 'file': { const F = arpBankFile(); if(!F.rows.length){ toast('No chosen supplier has bank details'); return; } if(F.ok.some(g => arpBankNew(g.l)) && !await rbAsk('Bank details of a chosen supplier changed in the last 30 days. Did you check them with the supplier?', { ok:'Yes, make the file', no:'Go back' })) return;
       downloadCSV(F.head, F.rows, `${(currentCompany.name || 'Company').replace(/[^a-z0-9]+/gi, '_')}_Supplier_Payments_${arpUi.date || t}.csv`); toast(F.skip.length ? `Bank file downloaded. Left out, no correct bank details: ${F.skip.map(g => fosParty(g.l)).join(', ')}` : 'Bank file downloaded'); try{ logAutomation('🏦', `Supplier bank file: ${F.rows.length} payments, ${cosM(r2(F.ok.reduce((s, g) => s + g.a, 0)))}`); }catch(e){} return; }
     case 'pay': return arpPayAll(b);
     case 'cmp': { const u = arpUi.st, x = document.getElementById('arpText'); if(x) u.text = x.value; u.err = ''; if(!u.l){ u.err = 'Choose the supplier first'; render(); return; } if(!u.text.trim() && !u.raw){ u.err = 'Choose a file or paste the rows'; render(); return; } try{ const q = u.text.trim() ? arpParseText(u.text) : u.raw; u.rows = arpReadStatement(q.headers, q.rows); }catch(e){ u.rows = null; u.err = e.message; } render(); return; }
@@ -109935,7 +109978,7 @@ async function arpDo(act, a, b){
     case 'chqsave': { if(!cosGuard()) return; const c = { id:uid('cq'), k:$('arpQk').value==='out' ? 'out' : 'in', l:$('arpQl').value, no:($('arpQn').value || '').trim().slice(0, 20), d:$('arpQd').value, a:r2(+$('arpQa').value || 0), b:$('arpQb').value || '', at:new Date().toISOString(), by:(currentUser || {}).name || '' };
       if(!ledgerOf(c.l)){ toast('Choose the customer or supplier'); return; } if(!/^\d{4}-\d\d-\d\d$/.test(c.d || '')){ toast('Choose the date on the cheque'); return; } if(!(c.a > 0)){ toast('Type the amount'); return; } if(!ledgerOf(c.b)){ toast('Add a bank account first'); return; }
       if(c.no && S.chq.some(x => x.no===c.no && x.l===c.l && x.k===c.k)){ toast('This cheque number is already in the list for this party'); return; } S.chq = S.chq.concat(c); arpUi.chqNew = false; arpUi.chqF = 'wait'; if(await fosSave()) toast('Cheque saved', { type:'success' }); render(); return; }
-    case 'chqx': if(!cosGuard() || !confirm('Remove this cheque from the list?')) return; S.chq = S.chq.filter(x => x.id!==a); await fosSave(); render(); return;
+    case 'chqx': if(!cosGuard() || !await rbAsk('Remove this cheque from the list?', { ok:'Remove cheque', no:'Keep it', danger:true })) return; S.chq = S.chq.filter(x => x.id!==a); await fosSave(); render(); return;
     case 'chqdone': case 'chqback': return arpChqPost(a, act==='chqback', b);
   }
 }
@@ -109943,12 +109986,12 @@ let arpBusy = false;
 async function arpOnce(b, f){ if(arpBusy) return; arpBusy = true; if(b) b.disabled = true; try{ await f(); }catch(e){ console.error(e); toast('Could not save. Check your connection'); }finally{ arpBusy = false; if(b) b.disabled = false; } }
 function arpPayAll(b){ return arpOnce(b, async () => {
   const P = arpPicked(), bank = ledgerOf(arpUi.bank) || arpBanks()[0], d = arpUi.date || aiToday(); if(!P.n || !bank) return; const bad = arpDateBad(d); if(bad){ toast(bad); return; }
-  if(!confirm(`Record ${P.G.length===1 ? '1 payment' : `${P.G.length} payments`}, ${cosM(P.a)}, from ${bank.name} on ${uaeDate(d)}?`)) return;
+  if(!await rbAsk(`Record ${P.G.length===1 ? '1 payment' : `${P.G.length} payments`}, ${cosM(P.a)}, from ${bank.name} on ${uaeDate(d)}?`, { ok:'Record payment', no:'Go back' })) return;
   const R = await arpPost(P.G.map(g => ({ type:'Payment', date:d, narration:`Payment to ${fosParty(g.l)}: ${arpPayNote(g)}`, entries:[{ ledgerId:g.l.id, dr:g.a, cr:0 }, { ledgerId:bank.id, dr:0, cr:g.a }] })), 'Supplier payments'); if(!R) return;
   arpUi.pick = {}; arpUi.date = ''; render(); arpSaid(R, R.posted.length===1 ? '1 payment recorded' : `${R.posted.length} payments recorded`); }); }
 function arpIntAdd(id){ return arpOnce(null, async () => {
   const r = arpIntRows().find(x => x.l.id===id), t = aiToday(); if(!r || !cosGuard()) return; if(!arpCanPost()){ toast('You need access to Voucher Entry to do this'); return; } const bad = arpDateBad(t); if(bad){ toast(bad); return; }
-  if(!confirm(`Add ${cosM(r.a)} interest to the account of ${fosParty(r.l)}?`)) return; const g = ensureLedgerByName('Interest on Late Payments', 'dinc'); if(g.created) await saveLedgers();
+  if(!await rbAsk(`Add ${cosM(r.a)} interest to the account of ${fosParty(r.l)}?`, { ok:'Add interest' })) return; const g = ensureLedgerByName('Interest on Late Payments', 'dinc'); if(g.created) await saveLedgers();
   const N = r.L.map(y => `${arpNo(y.i) || uaeDate(y.i.date)} (${y.x.days} days)`), R = await arpPost([{ type:'Journal', date:t, narration:`Interest for late payment at ${r.L[0].x.r}% a year: ${N.slice(0, 8).join(', ')}${N.length > 8 ? ` and ${N.length - 8} more` : ''}`, entries:[{ ledgerId:id, dr:r.a, cr:0 }, { ledgerId:g.ledger.id, dr:0, cr:r.a }], arp:{ late:r.L.map(y => ({ v:y.i.vid, to:t, a:y.x.a })) } }], 'Late payment interest');
   if(!R) return; render(); arpSaid(R, 'Interest added to the account'); }); }
 function arpIntText(r){ return `Dear ${fosParty(r.l)},\n\nThese invoices are past their due date. Interest of ${r.L[0].x.r}% a year applies:\n\n${r.L.slice(0, 12).map(y => `• ${arpNo(y.i) || 'Invoice'}, due ${uaeDate(y.i.due)}: ${cosM(y.i.amt)} unpaid, ${y.x.days} days, interest ${cosM(y.x.a)}`).join('\n')}\n\nInterest up to ${uaeDate(aiToday())}: ${cosM(r.a)}\n\nPlease pay soon to stop further interest. If you have already paid, please share the reference.\n\nThank you,\n${currentCompany.name || ''}`; }
@@ -109959,7 +110002,7 @@ function arpStText(){
 function arpChqPost(id, back, b){ return arpOnce(b, async () => {
   const c = arpChq().find(x => x.id===id), t = aiToday(); if(!c || c.st!==(back ? 'done' : 'wait') || !cosGuard()) return; const bank = ledgerOf(back ? (c.v.entries.find(e => e.ledgerId!==c.l.id) || {}).ledgerId : c.b) || arpBanks()[0]; if(!bank) return;
   const p = fosParty(c.l), no = c.no ? ` ${c.no}` : '', inn = (c.k==='in')!==back; // money into the bank
-  if(!confirm(back ? `Mark cheque${no} of ${cosM(c.a)} as returned by the bank?` : `Post cheque${no} of ${cosM(c.a)} ${c.k==='in' ? 'from' : 'to'} ${p} today?`)) return;
+  if(!await rbAsk(back ? `Mark cheque${no} of ${cosM(c.a)} as returned by the bank?` : `Post cheque${no} of ${cosM(c.a)} ${c.k==='in' ? 'from' : 'to'} ${p} today?`, { ok:'Yes, post it', no:'Go back' })) return;
   const R = await arpPost([{ type:inn ? 'Receipt' : 'Payment', date:t, narration:back ? `Cheque${no} ${c.k==='in' ? 'from' : 'to'} ${p} returned by the bank` : `Cheque${no} ${c.k==='in' ? 'from' : 'to'} ${p}`, entries:inn ? [{ ledgerId:bank.id, dr:c.a, cr:0 }, { ledgerId:c.l.id, dr:0, cr:c.a }] : [{ ledgerId:c.l.id, dr:c.a, cr:0 }, { ledgerId:bank.id, dr:0, cr:c.a }], arp:back ? { back:c.v.id } : { chq:c.id } }], back ? 'Returned cheque' : 'Cheque');
   if(!R) return; render(); arpSaid(R, back ? 'Cheque marked as returned' : c.k==='in' ? 'Receipt posted' : 'Payment posted'); }); }
 document.addEventListener('change', async ev => {
@@ -110309,7 +110352,7 @@ const TP_IC = {
   check:tpIc('M4 12.500l5 5L20 6.500', 2), backup:tpIc('M12 4v11M7.500 10.500L12 15l4.500-4.500M4 19.500h16'), refresh:tpIc('M20 11a8 8 0 0 0-14.500-3.500L4 9M4 4.500V9h4.500M4 13a8 8 0 0 0 14.500 3.500L20 15M20 19.500V15h-4.500'),
   grid:tpIc('M4 4h6.500v6.500H4zM13.500 4H20v6.500h-6.500zM4 13.500h6.500V20H4zM13.500 13.500H20V20h-6.500z'), bell:tpIc('M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15zM10 20.500h4'), search:tpIc('M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4'),
   sun:tpIc('M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100'), moon:tpIc('M20 14.500A8 8 0 0 1 9.500 4 8 8 0 1 0 20 14.500z'),
-  phone:tpIc('M7 3.500h10v17H7zM10.500 17.500h3'), help:tpIc('M12 20.500a8.500 8.500 0 1 0 0-17 8.500 8.500 0 0 0 0 17zM9.800 9.500a2.200 2.200 0 1 1 3.300 2c-.8.5-1.100.9-1.100 1.800M12 16.500v.1'), out:tpIc('M14 4H5v16h9M10 12h10M16.500 8.500L20 12l-3.500 3.500'), plus:tpIc('M12 5v14M5 12h14', 2.2),
+  keys:tpIc('M3.500 7h17v10h-17zM7 10.500v.1M10.500 10.500v.1M14 10.500v.1M17 10.500v.1M8.500 14h7'), phone:tpIc('M7 3.500h10v17H7zM10.500 17.500h3'), help:tpIc('M12 20.500a8.500 8.500 0 1 0 0-17 8.500 8.500 0 0 0 0 17zM9.800 9.500a2.200 2.200 0 1 1 3.300 2c-.8.5-1.100.9-1.100 1.800M12 16.500v.1'), out:tpIc('M14 4H5v16h9M10 12h10M16.500 8.500L20 12l-3.500 3.500'), plus:tpIc('M12 5v14M5 12h14', 2.2),
   eye:tpIc('M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z'), menu:tpIc('M4 7h16M4 12h16M4 17h16', 2), mic:tpIc('M12 14.500a3 3 0 0 0 3-3v-5a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3'),
   msg:tpIc('M4 5h16v11H9.500L4 20z'), file:tpIc('M6 3h8l4.500 4.500V21H6zM13.500 3v5h5M12 17v-5.500M9.500 14l2.500-2.500 2.500 2.500'), x:tpIc('M6 6l12 12M18 6L6 18', 2), send:tpIc('M5 12h13M12.500 6l6 6-6 6', 2), list:tpIc('M8.500 6.500H20M8.500 12H20M8.500 17.500H20M4 6.500h.1M4 12h.1M4 17.500h.1', 2),
   reko:'<svg class="tp-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2l1.900 4.600L16.500 8.500l-4.600 1.900L10 15l-1.900-4.600L3.500 8.500l4.600-1.900zM18 12l1 2.500 2.500 1-2.500 1-1 2.500-1-2.500-2.500-1 2.500-1z"/></svg>',
@@ -110737,7 +110780,7 @@ const RB_VIEW = {
   reports(M){ // favourites and the reports used last come first
     const K = 'rb_rep_last_' + (currentCompany || {}).id, L = rbLs.get(K) || [], find = document.getElementById('reportsFindInput'), g1 = M.querySelector('.report-group'); if(!g1 || M.querySelector('.rep-top')) return; const cards = [...M.querySelectorAll('.report-card')], by = id => cards.find(c => c.dataset.openReport===id), nm = c => { const x = c.querySelector('.panel-body > div:not(.report-card-art):not(.muted)'); return x ? x.textContent.trim() : ''; };
     const fav = [...new Set(cards.filter(c => c.querySelector('.report-pin-btn.pinned')).map(c => c.dataset.openReport))], last = L.filter(id => by(id) && !fav.includes(id)).slice(0, 5); if(fav.length || last.length){ const row = (t, ids) => ids.length ? `<div><h3>${t}</h3><div>${ids.map(id => `<button type="button" class="btn secondary small" data-rb-rep="${escapeAttr(id)}">${escapeHtml(nm(by(id)))}</button>`).join('')}</div></div>` : ''; g1.before(rbEl(`<div class="rep-top">${row('Favourites', fav)}${row('Used last', last)}</div>`)); }
-    const bar = find && find.closest('.module-toolbar'), ask = M.querySelector('#reportsAskInput'); if(bar && ask && !bar.dataset.rb){ bar.dataset.rb = '1'; const p = ask.closest('.panel'); if(p) p.before(bar); const t = rbTools('Download a pack', [...bar.querySelectorAll('#exportExcelBtn,#exportPdfPackBtn,#exportPptxBtn')], 'import'); if(t) bar.append(t); }
+    const bar = find && find.closest('.module-toolbar'); if(bar && !bar.dataset.rb){ bar.dataset.rb = '1'; const t = rbTools('Download a pack', [...bar.querySelectorAll('#exportExcelBtn,#exportPdfPackBtn,#exportPptxBtn')], 'import'); if(t) bar.append(t); }
   },
   assets(M){ const s = [...M.querySelectorAll('.grid > .stat')], v = s.find(x => /Total Book Value/.test(rbEn(x))); if(v && v.parentElement.firstElementChild!==v){ v.classList.add('is-lead'); v.parentElement.prepend(v); v.append(rbEl('<small>What your assets are worth today</small>')); } },
   orders(M){
@@ -119146,6 +119189,7 @@ RBZ.team.onRemote = (o => function(sum){
   return r;
 })(RBZ.team.onRemote);
 render = (o => function(){ const r = o.apply(this, arguments); rbFormLock(); if(rbPosBusy) rbPosLock(view==='pos'); return r; })(render);
+render = rbFocusWrap(render); renderGateway = rbFocusWrap(renderGateway);
 
 // Reports → Data Integrity Checker: every voucher whose two sides differ, also in archived years. It only reads.
 const rbUnevenBad = new Set(); let rbUnevenRun = false; // archived years that could not be read

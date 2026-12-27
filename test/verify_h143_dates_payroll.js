@@ -4,7 +4,7 @@ const { ok, end } = counter(), J = JSON.stringify;
 const see = (page, f, a) => page.evaluate(f, a).catch(e => ({ error: e.message.split('\n')[0] }));
 (async () => {
   const { browser, page, errors } = await books(FILE); let r;
-  await page.evaluate(() => {
+  await page.evaluate(() => { window.__asksReal = 1; }); await page.evaluate(() => {
     window.opts = id => { const s = document.getElementById(id); return s ? [...s.options].filter(o => o.value !== '').map(o => [+o.value, o.textContent.trim()]) : null; };
     // the app's own question box: press one of its buttons
     window.answer = async yes => { const b = await until(() => document.querySelector('.rb-ask'), 1500); if (!b) return ''; const t = b.textContent; b.querySelector(yes ? '[data-ask="ok"]' : '[data-ask="no"]').click(); await wait(60); return t; };
