@@ -73,7 +73,7 @@ const strip = h => (h || '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[
   await page.evaluate(() => { const sv = state.salaryVouchers.find(x => x.month==='2026-11'); window.__prints = []; printPayslip(sv.id); });
   ok(await page.evaluate(() => { const h = window.__prints[0] || ''; return /GH₵/.test(h) && /SSNIT 5\.5% \(employee\)/.test(h) && /tier 1 to SSNIT/.test(h) && !/₹|NSSF|>PF</.test(h); }), 'Ghana payslip: SSNIT 5.5%, PAYE, employer 13% split into tiers');
   await page.evaluate(() => { AF_PAY.tab='cert'; AF_PAY.year='2025'; render(); window.__prints = []; document.querySelector('[data-afpay-p9]').click(); });
-  ok(await page.evaluate(() => /CERTIFICATE OF PAYE DEDUCTED, 2025/.test(window.__prints[0] || '') && ((window.__prints[0] || '').match(/<tr><td>2025-/g) || []).length===12), 'annual PAYE certificate with 12 months');
+  ok(await page.evaluate(() => /CERTIFICATE OF PAYE DEDUCTED, 2025/.test(window.__prints[0] || '') && ((window.__prints[0] || '').match(/<tr><td>[A-Z][a-z]{2} 2025</g) || []).length===12), 'annual PAYE certificate with 12 months');
   // ---- invoice, POS, calculator
   const inv = await page.evaluate(() => { window.__prints = []; const v = state.vouchers.filter(x => x.type==='Sales' && x.vat && x.vat.t==='whv' && x.date >= '2026-10-01').pop(); printInvoiceForVoucher(v.id); return window.__prints[0] || ''; });
   const it = strip(inv);

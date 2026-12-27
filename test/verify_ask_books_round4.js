@@ -65,7 +65,7 @@ const UAE = [
   ['What’s new?', a => a.intent === 'sincelast', '“what’s new” → since your last visit'],
 ];
 const US = [
-  ['Christmas sales', a => a.intent === 'festival' && /Christmas 2025/.test(a.title) && /11 Dec – 27 Dec 2025/.test(a.period), 'Christmas'],
+  ['Christmas sales', a => a.intent === 'festival' && /Christmas 2025/.test(a.title) && /Dec 11 – Dec 27, 2025/.test(a.period), 'Christmas'],
   ['Black Friday sales 2025', a => a.intent === 'festival' && /Black Friday 2025/.test(a.title), 'Black Friday'],
   ['Can I afford to hire 2 engineers at 9000 a month?', a => a.intent === 'whatif' && /hiring 2 people at \$9\.0K a month/.test(a.title), 'US hire'],
   ['What if my biggest customer pays late?', a => a.intent === 'whatif' && /paying 2 months late/.test(a.title), 'late payer = biggest customer'],

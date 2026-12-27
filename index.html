@@ -8730,7 +8730,7 @@ body:has(#diFab) .gw-msg{display:inline-flex}body:has(.rb-bg.fx-gw) #diFab{displ
   .main table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td:is([data-label="Narration"],[data-label="Particulars"]){order:5;flex:1 1 100%;display:block;color:var(--ink-soft)}.main .rb-flow td:is([data-label="Narration"],[data-label="Particulars"])::before{content:none!important}
   .main table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td:empty{display:none}
   [data-v="coa"] tr:not(.coa-g)>td[data-label="Party"]{display:none!important}[data-v="coa"] .btn.small{min-height:44px}
-  .main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.is-act{order:3;flex:none;align-self:center;margin:-8px -8px -8px 0!important;padding:0!important}.main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.is-act::before{content:none!important}.main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.num{order:2;margin-inline-start:auto!important;font-weight:600}
+  .main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.is-act{order:3;flex:none;align-self:center;margin:-8px 0 -8px 0!important;padding:0!important}.main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.is-act::before{content:none!important}.main[data-v="reconcile"] table.rb-flow.rb-flow.rb-flow>tbody>tr:not(.coa-g):not(:has(>th))>td.num{order:2;margin-inline-start:auto!important;font-weight:600}
   .main .report-card-grid{display:block!important;border:1px solid var(--border);border-radius:12px;overflow:clip;background:var(--surface)}
   .main .report-card.report-card{display:block;margin:0!important;padding:0;border:0;border-bottom:1px solid var(--border);border-radius:0;background:none;box-shadow:none;transform:none}.main .report-card:last-child{border-bottom:0}
   .main .report-card .panel-body{display:grid;grid-template-columns:40px minmax(0,1fr);gap:0 12px;align-items:center;min-height:64px;padding:8px 52px 8px 12px!important;text-align:start}
@@ -18361,7 +18361,7 @@ const DEMO_COMPANY_ID = 'co_demo';
 // Enterprises" name — renaming those would mean migrating every existing installation's stored
 // data for no user-visible benefit, so only the display name changed.
 const SK_DEMO_COMPANY_ID = 'co_skdemo';
-const SK_DEMO_DATA_VERSION = 3; // bumped: renamed to Demo Trading Co., nine-plus years of history (Apr 2017 to date), Payroll/Warehouses/Cost Centers/Budgets/Orders modules added
+const SK_DEMO_DATA_VERSION = 4; // bumped: renamed to Demo Trading Co., nine-plus years of history (Apr 2017 to date), Payroll/Warehouses/Cost Centers/Budgets/Orders modules added
 // Every company id that is shared/ownerless and must stay visible to all users (not just its
 // creator). Anywhere the app used to special-case a single id (visibility, the "Sample" pill,
 // owner-reassignment being disabled, admin stats excluding it, etc.) now checks membership in this
@@ -18810,6 +18810,16 @@ function skDemoVouchers(){
 
   return vouchers;
 }
+// Every month the material that was bought becomes the goods for the next month's sales, at the cost of that material.
+function skDemoProduction(vouchers){
+  const S = {}, B = [], out = []; let n = 0;
+  for(const v of vouchers) for(const i of (v.items||[])){ const m = v.date.slice(0, 7); if(v.type==='Sales') (S[m] = S[m] || {})[i.itemId] = i.qty; if(v.type==='Purchase' && i.itemId==='i_sk_rawmat') B.push([m, i.qty]); }
+  const add = (date, itemId, qty, rate, reason)=>out.push({ id:'sk_adj_'+(++n), itemId, date, qty, ...(rate!=null ? { rate } : {}), reason });
+  const make = (date, kg, cost, a, b)=>{ add(date, 'i_sk_rawmat', -kg, null, 'Used in production'); const w = a*800+b*1500; if(a) add(date, 'i_sk_widgetA', a, r2(cost*800/w), 'Made in production'); if(b) add(date, 'i_sk_widgetB', b, r2(cost*1500/w), 'Made in production'); };
+  if(B.length) make(B[0][0]+'-04', 500, 500*150, 0, 150); // the opening stock of the second product does not last the first month
+  B.forEach(([m, kg], k)=>{ const s = S[(B[k+1]||B[k])[0]] || {}; make(m+'-14', kg, kg*200, s.i_sk_widgetA||0, s.i_sk_widgetB||0); });
+  return out;
+}
 function skDemoItems(){
   return [
     {id:'i_sk_widgetA', name:'Widget A', group:'Finished Goods', unit:'PCS', hsn:'8471', rate:800, gstRate:18, openingQty:500, openingRate:500, reorderLevel:100},
@@ -19030,10 +19040,12 @@ function skDemoDeliveryChallans(){
 function buildSkDemoCompanyData(){
   const employees = skDemoEmployees();
   const payroll = skDemoPayrollData(employees, '2026-09'); // matches skDemoVouchers()'s CURRENT_YEAR_MONTHS (Apr-Sep 2026)
+  const books = skDemoVouchers();
   return {
     ledgers: skDemoLedgers(),
-    vouchers: [...skDemoVouchers(), ...payroll.vouchers],
+    vouchers: [...books, ...payroll.vouchers],
     items: skDemoItems(),
+    stockAdjustments: skDemoProduction(books),
     warehouses: skDemoWarehouses(),
     stockTransfers: skDemoStockTransfers(),
     fixedAssets: skDemoFixedAssets(),
@@ -19066,7 +19078,6 @@ async function ensureSkDemoCompany(){
       const company = {
         id: SK_DEMO_COMPANY_ID, name:'Demo Trading Co. (Indian Model)', fyStart:'2026-04-01',
         gstin:'27ABCDE5678F1Z9', demoVersion: SK_DEMO_DATA_VERSION, ownerId: null,
-        stockAdjustments: [],
         ...buildSkDemoCompanyData(),
       };
       await ref.set(company);
@@ -22587,7 +22598,7 @@ function ratioAnalysisData(is, bs, asOfDate){
   const invOtherCaLedgers = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && l.gstType && l.gstType.startsWith('input'));
   const inventoryLedgersForTurnover = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && !invOtherCaLedgers.includes(l) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name))).concat(rbStockRows(['rb_stock_reg']));
   const inventoryTotal = inventoryLedgersForTurnover.reduce((s,l)=>s+bal(l.id),0);
-  const inventoryTurnover = inventoryTotal ? is.costOfSales/inventoryTotal : null;
+  const inventoryTurnover = inventoryTotal && is.costOfSales > 0.5 ? is.costOfSales/inventoryTotal : null; // no cost of sales (goods bought but none used yet): there is no turnover to show
   const dio = inventoryTurnover ? 365/inventoryTurnover : null;
   // Cash Conversion Cycle = DIO + DSO − DPO — how many days cash stays tied up in the operating
   // cycle (buying/making inventory → selling it → collecting cash) net of the credit period taken
@@ -28337,7 +28348,7 @@ function abMonLab(s, short){ const d = abD(s.slice(0, 7) + '-01'); return short 
 function abRangeLab(a, b){
   if(a.slice(0, 7) === b.slice(0, 7) && a.endsWith('-01') && b === abMEnd(b)) return abMonLab(a);
   const da = abD(a), db = abD(b);
-  return da.getUTCFullYear() === db.getUTCFullYear() ? `${da.getUTCDate()} ${abCap(AB_MS[da.getUTCMonth()])} – ${abFmtD(b)}` : `${abFmtD(a)} – ${abFmtD(b)}`;
+  return da.getUTCFullYear() === db.getUTCFullYear() ? `${abFmtD(a).replace(/,? \d{4}$/, '')} – ${abFmtD(b)}` : `${abFmtD(a)} – ${abFmtD(b)}`;
 }
 function abFY(s){ const lab = fyLabelForDate(s), b = fyBoundsForLabel(lab); return { lab, name: abFYName(lab), start: b.start, end: b.end }; }
 // A January–December year reads "FY 2026", not "FY 2026-27" (UAE, US and other calendar-year companies).
@@ -36181,7 +36192,7 @@ function tourBack(){
 function renderTour(){
   const host = document.getElementById('tourHost');
   if(!host) return;
-  if(tourStep<0 || tourStep>=TOUR_STEPS.length || screen!=='app'){ host.innerHTML = ''; return; }
+  if(!TOUR_STEPS[tourStep] || screen!=='app'){ host.innerHTML = ''; return; }
   const step = TOUR_STEPS[tourStep];
   const target = document.querySelector(step.selector);
   if(!target){ host.innerHTML = ''; return; }
@@ -59038,12 +59049,12 @@ function finPerfCommonSizeInterpretation(cur, prev){
   const adminPct = pctOf(cur.is.adminExpenses, cur.is.revenue);
   const financePct = pctOf(cur.is.financeCosts, cur.is.revenue);
   const netPct = pctOf(cur.is.profitForPeriod, cur.is.revenue);
-  if(cogsPct!=null) notes.push(`In FY ${cur.fy}, Cost of Sales consumes ${cogsPct.toFixed(1)}% of Revenue, leaving a gross margin of ${(100-cogsPct).toFixed(1)}%.`);
+  if(cogsPct!=null && cur.is.costOfSales > 0.5) notes.push(`In FY ${cur.fy}, Cost of Sales consumes ${cogsPct.toFixed(1)}% of Revenue, leaving a gross margin of ${(100-cogsPct).toFixed(1)}%.`);
   if(distPct!=null && adminPct!=null) notes.push(`Distribution and Administrative expenses together take up ${(distPct+adminPct).toFixed(1)}% of Revenue (${distPct.toFixed(1)}% + ${adminPct.toFixed(1)}%), with Finance Costs a further ${financePct!=null?financePct.toFixed(1):'0.0'}%.`);
   if(netPct!=null) notes.push(`After every cost, ${netPct.toFixed(1)}% of each ₹1 of Revenue reaches Net Profit${netPct<0?' — the company is currently spending more than it earns.':'.'}`);
   if(prev){
     const prevCogsPct = pctOf(prev.is.costOfSales, prev.is.revenue);
-    if(cogsPct!=null && prevCogsPct!=null){
+    if(cogsPct!=null && prevCogsPct!=null && cur.is.costOfSales > 0.5 && prev.is.costOfSales > 0.5){
       const diff = cogsPct-prevCogsPct;
       if(Math.abs(diff)>=0.5) notes.push(`Cost of Sales as a share of Revenue ${diff>0?'widened':'narrowed'} from ${prevCogsPct.toFixed(1)}% in FY ${prev.fy} to ${cogsPct.toFixed(1)}% in FY ${cur.fy} — cost structure is ${diff>0?'getting heavier':'improving'} relative to sales.`);
     }
@@ -59563,6 +59574,7 @@ function finPerfEfficiencyCard(ratios){
 function finPerfEfficiencyInterpretation(ratios){
   const notes = [];
   if(ratios.inventoryTurnover!=null) notes.push(`Inventory turns over ${fmtRatio(ratios.inventoryTurnover)}× a year — about ${fmtDays(ratios.dio)} of Cost of Sales sits in inventory at any time.`);
+  else if(ratios.inventoryTotal) notes.push('There is stock, but no cost of sales in this period, so Inventory Turnover and Days Inventory Outstanding are not worked out.');
   else notes.push(`No inventory ledgers are posted yet, so Inventory Turnover and Days Inventory Outstanding can't be computed — the figures below still apply to a service-only business.`);
   if(ratios.cashConversionCycle!=null){
     notes.push(`The Cash Conversion Cycle is ${fmtDays(ratios.cashConversionCycle)} — cash spent on inventory takes that long, on average, to come back in as collected cash, after netting off the credit period taken from suppliers.`);
@@ -60657,7 +60669,7 @@ function reportAuditTrail(){
   const chip = (k,l,n) => `<button type="button" class="filter-chip ${auditTrailFilter===k?'active':''}" data-audit-filter="${k}">${l} <span class="chip-count">${N(n)}</span></button>`;
   return `${reportHeader('Audit Trail (Edit Log)')}
     <div class="panel"><div class="panel-body">
-      <div class="gstf-verdict">Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off and nothing is dropped from it. The older entries are in an archive of this company; this page, the search and the downloads read both.${rbIsIndia() ? ' Companies in India keep their books and this log for eight financial years.' : ''}</div>${note}
+      <div class="gstf-verdict">Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off and nothing is dropped from it. The older entries are in an archive of this company; this page, the search and the downloads read both.${rbIsIndia() ? ' <span>Companies in India keep their books and this log for eight financial years.</span>' : ''}</div>${note}
       <div class="module-toolbar" style="margin-bottom:10px;">
         <div class="filter-chips">${chip('all','All',all.length)}${chip('create','Created',cnt('create'))}${chip('update','Edited',cnt('update'))}${chip('delete','Deleted',cnt('delete'))}</div>
         ${moduleSearchBox('auditTrailSearch','Search user, voucher type or narration…',auditTrailQuery)}
@@ -77705,7 +77717,7 @@ printBalanceSheetReport = (o => function(){ return !rbIsIndia() ? uaeIfrsPrint('
    tax from its 2024 year, an Abu Dhabi project arm, imports through a JAFZA store, nine staff including
    two UAE nationals on GPSSA pension, one expatriate who left in 2023 with his gratuity. */
 const UAE_DEMO_COMPANY_ID = DEMO_COMPANY_ID;
-const UAE_DEMO_DATA_VERSION = 3;
+const UAE_DEMO_DATA_VERSION = 4;
 const UAE_DEMO_NAME = 'Demo Trading Co. (UAE Model)';
 const UAE_DEMO_LAST = '2026-11';
 SHARED_DEMO_COMPANY_IDS.push(UAE_DEMO_COMPANY_ID);
@@ -79265,7 +79277,7 @@ aiChatAnswer = (o => function(raw){
    withholding VAT and withholding tax, imports through customs, imported services, payroll with each year's
    statutory rules, corporate tax with instalments, year-end stock counts, depreciation and dividends.
    Needs the Firestore rules to allow co_kedemo and co_bwdemo (firestore.rules in this release). */
-const AF_DEMO = { [RB_KE]:{ id:'co_kedemo', name:'Demo Trading Co. (Kenya Model)', ver:2 }, [RB_BW]:{ id:'co_bwdemo', name:'Demo Trading Co. (Botswana Model)', ver:1 } };
+const AF_DEMO = { [RB_KE]:{ id:'co_kedemo', name:'Demo Trading Co. (Kenya Model)', ver:3 }, [RB_BW]:{ id:'co_bwdemo', name:'Demo Trading Co. (Botswana Model)', ver:2 } };
 SHARED_DEMO_COMPANY_IDS.push(AF_DEMO[RB_KE].id, AF_DEMO[RB_BW].id);
 const AF_DEMO_LAST = '2026-11';
 function afDemoCfg(country){
@@ -80760,7 +80772,7 @@ RB_FX_DEFAULTS.GHS = { usd:11, eur:12.8, gbp:14.7, aed:3, inr:0.13 };
    withholding tax on goods, services, rent and dividends, imports, an imported service, payroll with PAYE and SSNIT,
    provisional tax, the Growth & Sustainability Levy, stock counts, depreciation and dividends.
    Needs the Firestore rules to allow co_ghdemo (firestore.rules in this release). */
-AF_DEMO[RB_GH] = { id:'co_ghdemo', name:'Demo Trading Co. (Ghana Model)', ver:1 };
+AF_DEMO[RB_GH] = { id:'co_ghdemo', name:'Demo Trading Co. (Ghana Model)', ver:2 };
 SHARED_DEMO_COMPANY_IDS.push(AF_DEMO[RB_GH].id);
 function ghDemoCfg(){
   return { country:RB_GH, k:0.1, start:'2017-01', fyMd:'01-01', city:'Accra', cur:'GHS', sym:'GH₵', payGrowth:1.10,
@@ -87013,7 +87025,7 @@ function wireUsCorp(){
    withholding, FICA, FUTA (California credit reduction), SUTA and 401(k) with match; MACRS assets with bonus;
    estimated tax and ASC 740 provisions; cap table, board minutes, SOX and ASU tracking.
    Needs the Firestore rules to allow co_usdemo (firestore.rules in this release). */
-const US_DEMO = { id:'co_usdemo', name:'Demo Trading Co. (USA Model)', ver:1, start:'2024-01', last:'2026-11' };
+const US_DEMO = { id:'co_usdemo', name:'Demo Trading Co. (USA Model)', ver:2, start:'2024-01', last:'2026-11' };
 SHARED_DEMO_COMPANY_IDS.push(US_DEMO.id);
 function usDemoCfg(){
   return {
@@ -90282,7 +90294,7 @@ function wireGiCorp(){
    acquisitions, postponed accounting on imports, reverse-charged services), RCT on a construction subcontract,
    PAYE / USC / PRSI with a proprietary director (Class S), My Future Fund from January 2026, CT1 with preliminary
    tax, DWT on a dividend. Needs the Firestore rules to allow co_ukdemo and co_iedemo (firestore.rules in this release). */
-const GI_DEMO = { [RB_GB]:{ id:'co_ukdemo', name:'Demo Trading Co. (UK Model)', ver:1 }, [RB_IE]:{ id:'co_iedemo', name:'Demo Trading Co. (Ireland Model)', ver:1 }, start:'2024-01', last:'2026-11' };
+const GI_DEMO = { [RB_GB]:{ id:'co_ukdemo', name:'Demo Trading Co. (UK Model)', ver:2 }, [RB_IE]:{ id:'co_iedemo', name:'Demo Trading Co. (Ireland Model)', ver:2 }, start:'2024-01', last:'2026-11' };
 SHARED_DEMO_COMPANY_IDS.push(GI_DEMO[RB_GB].id, GI_DEMO[RB_IE].id);
 function giDemoCfg(ie){
   if(ie) return {
@@ -91562,7 +91574,7 @@ function gicGroupView(){
    commercial work, materials from a wholesaler, van and tools, drawings, a weekly-paid apprentice through pay runs,
    Self Assessment with payments on account and MTD for Income Tax quarterly updates from April 2026.
    Needs the Firestore rules to allow co_ukstdemo (firestore.rules in this release). */
-const GI81_ST = { id:'co_ukstdemo', name:'Demo Trading Co. (UK Sole Trader Model)', ver:1, start:'2024-04', last:'2026-11' };
+const GI81_ST = { id:'co_ukstdemo', name:'Demo Trading Co. (UK Sole Trader Model)', ver:2, start:'2024-04', last:'2026-11' };
 SHARED_DEMO_COMPANY_IDS.push(GI81_ST.id);
 function buildGiStDemoData(){
   const V = [], r = n => Math.round(n * 100) / 100; let seq = 0;
@@ -91986,7 +91998,7 @@ giSaView = (o => function(){ return o.apply(this, arguments) + gi82GainsPanel();
    Ciarán Walsh trading as Demo Plumbing & Heating, Galway: VAT-registered (bi-monthly VAT3; plumbing work 13.5%,
    materials at 23%), van and tools, drawings, a weekly-paid apprentice through pay runs (PAYE, USC, PRSI to Revenue
    by the 23rd), Form 11 with preliminary tax each November. Needs the Firestore rules to allow co_iestdemo. */
-const GI82_IST = { id:'co_iestdemo', name:'Demo Trading Co. (Ireland Sole Trader Model)', ver:1, start:'2024-01', last:'2026-11' };
+const GI82_IST = { id:'co_iestdemo', name:'Demo Trading Co. (Ireland Sole Trader Model)', ver:2, start:'2024-01', last:'2026-11' };
 SHARED_DEMO_COMPANY_IDS.push(GI82_IST.id);
 function giIstDemoMeta(){ return { id:GI82_IST.id, name:GI82_IST.name, mailingName:'Ciarán Walsh trading as Demo Plumbing & Heating', constitution:'Sole trader', giEntity:'sole', industry:'Plumbing and heating contractor', incorporationDate:'2024-01-01', address:'Unit 4, Liosbán Business Park, Tuam Road, Galway H91 X2Y3', city:'Galway', state:'Galway', pincode:'H91 X2Y3', country:RB_IE, email:'accounts@demo-plumbing.example', mobile:'+353 91 555 0177', signatoryName:'Ciarán Walsh', signatoryDesignation:'Proprietor',
   fyStart:'2026-01-01', booksFrom:'2024-01-01', currencySymbol:'€', currencyFormalName:'EUR', decimalPlaces:2, fractionUnit:'Cent', suffixSymbol:false, gstin:'', pan:'', ieVat:'IE1234567WA', iePpsn4:'567W', giVatOn:true, ownerId:null, demoVersion:GI82_IST.ver, sharedDemo:'iest' }; }
@@ -94246,7 +94258,7 @@ einvDemoHub = (o => function(){
    and insurance contributions (SME rates April 2020 – 2025, unified tariff from 2023), injury insurance, profit tax
    20% → 25% with quarterly advances on actual profit, dividends with NDFL / profit tax withheld, stock counts and
    depreciation. Needs the Firestore rules to allow co_rudemo (firestore.rules in this release). */
-AF_DEMO[RB_RU] = { id:'co_rudemo', name:'Demo Trading Co. (Russia Model)', ver:1 };
+AF_DEMO[RB_RU] = { id:'co_rudemo', name:'Demo Trading Co. (Russia Model)', ver:2 };
 SHARED_DEMO_COMPANY_IDS.push(AF_DEMO[RB_RU].id);
 function ruOgrnMake(seed){ const b = String(seed).padStart(12, '1').slice(0, 12); return b + String(Number(BigInt(b) % 11n % 10n)); }
 function ruDemoCfg(){
@@ -95388,7 +95400,7 @@ einvDemoHub = (o => function(){
    imported software licences and technical services (reverse charge and withholding tax 15% / 5%), zero-rated exports
    to Bahrain, government customer, GOSI on legacy and new-law tracks, expat levy, end-of-service provision and a
    resignation, Zakat and income tax every year, dividends. Needs the Firestore rules to allow co_sademo. */
-AF_DEMO[RB_SA] = { id:'co_sademo', name:'Demo Trading Co. (Saudi Model)', ver:1 };
+AF_DEMO[RB_SA] = { id:'co_sademo', name:'Demo Trading Co. (Saudi Model)', ver:2 };
 SHARED_DEMO_COMPANY_IDS.push(AF_DEMO[RB_SA].id);
 function saVatMake(seed){ return '3' + String(seed).padStart(13, '0').slice(-13) + '3'; }
 function saDemoCfg(){
@@ -96435,7 +96447,7 @@ rbIntlStatutoryChecks = (o => function(ctx){
 /* ---------- Saudi Model demo, version 2 (h93): income tax with tax depreciation groups and the end-of-service paid basis,
    expat levy paid in advance and released monthly, leave records and sick-leave tiers, December overtime, per-employee
    iqama / permit / insurance dates, Nitaqat thresholds (example), a related party for transfer pricing. ---------- */
-AF_DEMO[RB_SA].ver = 2;
+AF_DEMO[RB_SA].ver = 3;
 buildSaDemoCompanyData = (o => function(){
   const d = o.apply(this, arguments), E = id => d.employees.find(e => e.id===id) || {};
   const docs = { as_e2:['2027-01-15','2029-05-10'], as_e4:['2027-03-20','2028-11-02'], as_e6:['2026-12-28','2030-02-14'] };
@@ -97326,7 +97338,7 @@ einvDemoHub = (o => function(){
    accounted VAT, 10% WHT), exports to Ghana (zero-rated), PAYE under the old and the 2026 bands, pension, NHF, NSITF,
    ITF, a resignation, income tax with tertiary education tax (old law) and development levy (2025), dividends with 10%
    WHT. Needs the Firestore rules to allow co_ngdemo. */
-AF_DEMO[RB_NG] = { id:'co_ngdemo', name:'Demo Trading Co. (Nigeria Model)', ver:1 };
+AF_DEMO[RB_NG] = { id:'co_ngdemo', name:'Demo Trading Co. (Nigeria Model)', ver:2 };
 SHARED_DEMO_COMPANY_IDS.push(AF_DEMO[RB_NG].id);
 function ngTinMake(seed){ return String(seed).padStart(8, '0').slice(-8) + '-0001'; }
 function ngDemoCfg(){
@@ -106251,7 +106263,7 @@ function cfoStory(mk){
   const a = cfoPnl(mk), p = cfoPnl(aiAddMonths(mk, -1)), y = cfoPnl(aiAddMonths(mk, -12)), D = cfoDrivers(a, p).slice(0, 4), S = [];
   const rv = cfoPct(a.rev, p.rev), ry = cfoPct(a.rev, y.rev);
   S.push(`Revenue was ${cfoM(a.rev)} in ${aiMonthLabel(mk, true)}${rv==null ? '' : `, ${rv >= 0 ? 'up' : 'down'} ${Math.abs(rv).toFixed(1)}% on the month before`}${ry==null || !y.rev ? '' : ` and ${ry >= 0 ? 'up' : 'down'} ${Math.abs(ry).toFixed(1)}% on the same month last year`}.`);
-  if(a.gm!=null) S.push(`Gross margin ${a.gm.toFixed(1)}%${p.gm!=null ? ` (${(a.gm - p.gm >= 0 ? '+' : '') + (a.gm - p.gm).toFixed(1)} points)` : ''}; net ${a.np >= 0 ? 'profit' : 'loss'} ${cfoM(Math.abs(a.np))}${a.nm!=null ? ` (${a.nm.toFixed(1)}% of revenue)` : ''}.`);
+  if(a.gm!=null) S.push(`Gross margin ${a.gm.toFixed(1)}%${p.gm!=null ? ` (${Math.abs(a.gm - p.gm) < 0.05 ? '+0.0' : (a.gm > p.gm ? '+' : '-') + Math.abs(a.gm - p.gm).toFixed(1)} points)` : ''}; net ${a.np >= 0 ? 'profit' : 'loss'} ${cfoM(Math.abs(a.np))}${a.nm!=null ? ` (${a.nm.toFixed(1)}% of revenue)` : ''}.`);
   if(D.length) S.push('Biggest movements: ' + D.map(x => `${x.l.name} ${x.d >= 0 ? '+' : '−'}${cfoM(Math.abs(x.d))} (${x.eff >= 0 ? 'helped' : 'hurt'} profit)`).join('; ') + '.');
   return { a, p, y, D, S };
 }
@@ -110996,13 +111008,251 @@ Down 999+% on {x}|{x} மாதத்தை விட 999%-க்கும் �
 {x}: {n} late, {n} due, {n} done|{x}: {n} தாமதம், {n} வர உள்ளது, {n} முடிந்தது|{x}: {n} देर से, {n} देय, {n} पूरे|{x}: {n} متأخرة، {n} مستحقة، {n} منجزة|{x}: просрочено {n}, к сроку {n}, готово {n}
 late|தாமதம்|देर से|متأخرة|просрочено
 due|வர உள்ளது|देय|مستحقة|к сроку
-done|முடிந்தது|पूरे|منجزة|готово`.split('\n').map(r => r.split('|'));/*<TR143*/
-const rbTr143 = (() => { let M = null; const B = { n:'(\\d[\\d.,\u202f\u00a0]*)', x:'(.+?)' };
+done|முடிந்தது|पूरे|منجزة|готово
+The username or password is not right.|பயனர் பெயர் அல்லது கடவுச்சொல் சரியில்லை.|यूज़रनेम या पासवर्ड सही नहीं है।|اسم المستخدم أو كلمة المرور غير صحيحة.|Неверное имя пользователя или пароль.
+Enter your username.|உங்கள் பயனர் பெயரை உள்ளிடுங்கள்.|अपना यूज़रनेम डालें।|أدخل اسم المستخدم.|Введите имя пользователя.
+Enter your password.|உங்கள் கடவுச்சொல்லை உள்ளிடுங்கள்.|अपना पासवर्ड डालें।|أدخل كلمة المرور.|Введите пароль.
+Enter your name.|உங்கள் பெயரை உள்ளிடுங்கள்.|अपना नाम डालें।|أدخل اسمك.|Введите ваше имя.
+Choose a username.|ஒரு பயனர் பெயரைத் தேர்வு செய்யுங்கள்.|एक यूज़रनेम चुनें।|اختر اسم مستخدم.|Придумайте имя пользователя.
+Keep waiting|காத்திருக்கவும்|इंतज़ार करते रहें|واصل الانتظار|Подождать ещё
+{x} is before the day your books begin ({x}). What happened before that day belongs in the opening balances. To enter older vouchers, first set an earlier “Books Beginning From” in Edit Company{x}|{x} என்பது உங்கள் கணக்குப் புத்தகம் தொடங்கும் நாளுக்கு ({x}) முந்தையது. அந்த நாளுக்கு முன் நடந்தவை தொடக்க இருப்பில் சேர வேண்டும். பழைய வவுச்சர்களை உள்ளிட, முதலில் நிறுவனத் திருத்தத்தில் “கணக்கு தொடங்கும் நாள்” என்பதை முந்தைய தேதிக்கு மாற்றுங்கள்{x}|{x} आपकी बहियाँ शुरू होने के दिन ({x}) से पहले है। उस दिन से पहले की बातें प्रारंभिक शेष में आती हैं। पुराने वाउचर डालने के लिए पहले कंपनी संपादन में “बहियाँ शुरू होने की तारीख” पहले की करें{x}|{x} يسبق يوم بداية دفاترك ({x}). ما حدث قبل ذلك اليوم مكانه الأرصدة الافتتاحية. لإدخال سندات أقدم، غيّر أولًا «بداية الدفاتر» إلى تاريخ أسبق في تعديل الشركة{x}|{x} раньше начала вашего учёта ({x}). Всё, что было до этого дня, относится к начальным остаткам. Чтобы вводить более старые документы, сначала укажите более раннее начало учёта в настройках компании{x}
+{x} is more than a year ahead. Is that right?|{x} என்பது ஒரு வருடத்துக்கும் மேல் வருங்காலத்தில் உள்ளது. இது சரியா?|{x} एक साल से भी आगे की तारीख है। क्या यह सही है?|{x} بعد أكثر من سنة. هل هذا صحيح؟|{x} — это больше чем через год. Всё верно?
+Yes, save it|ஆம், சேமி|हाँ, सहेजें|نعم، احفظه|Да, сохранить
+No, change the date|இல்லை, தேதியை மாற்று|नहीं, तारीख बदलें|لا، غيّر التاريخ|Нет, изменить дату
+Date is before your books begin ({x})|தேதி உங்கள் கணக்கு தொடங்கும் நாளுக்கு ({x}) முந்தையது|तारीख बहियाँ शुरू होने ({x}) से पहले की है|التاريخ يسبق بداية دفاترك ({x})|Дата раньше начала учёта ({x})
+Date is more than a year ahead|தேதி ஒரு வருடத்துக்கும் மேல் வருங்காலத்தில் உள்ளது|तारीख एक साल से भी आगे की है|التاريخ بعد أكثر من سنة|Дата больше чем через год
+That date is before your books begin|அந்தத் தேதி உங்கள் கணக்கு தொடங்கும் நாளுக்கு முந்தையது|वह तारीख बहियाँ शुरू होने से पहले की है|هذا التاريخ يسبق بداية دفاترك|Эта дата раньше начала учёта
+That date is more than a year ahead|அந்தத் தேதி ஒரு வருடத்துக்கும் மேல் வருங்காலத்தில் உள்ளது|वह तारीख एक साल से भी आगे की है|هذا التاريخ بعد أكثر من سنة|Эта дата больше чем через год
+This entry is from before your books begin ({x}|இந்தப் பதிவு உங்கள் கணக்கு தொடங்கும் நாளுக்கு முந்தையது ({x}|यह प्रविष्टि बहियाँ शुरू होने से पहले की है ({x}|هذا القيد يسبق بداية دفاترك ({x}|Эта запись раньше начала учёта ({x}
+{x}: {x} is before the day your books begin ({x}), so it was left out. Please change its next date|{x}: {x} உங்கள் கணக்கு தொடங்கும் நாளுக்கு ({x}) முந்தையது, அதனால் விடப்பட்டது. அதன் அடுத்த தேதியை மாற்றுங்கள்|{x}: {x} बहियाँ शुरू होने ({x}) से पहले है, इसलिए छोड़ दिया गया। इसकी अगली तारीख बदलें|{x}: {x} يسبق بداية دفاترك ({x})، لذلك تُرك. غيّر تاريخه التالي|{x}: {x} раньше начала учёта ({x}), поэтому пропущено. Измените следующую дату
+Before your books begin|உங்கள் கணக்கு தொடங்கும் முன்|बहियाँ शुरू होने से पहले|قبل بداية دفاترك|До начала учёта
+After saving, open the next empty voucher|சேமித்த பின், அடுத்த காலி வவுச்சரைத் திற|सहेजने के बाद अगला खाली वाउचर खोलें|بعد الحفظ، افتح السند الفارغ التالي|После сохранения открывать новый пустой документ
+After a save the next empty voucher opens|சேமித்த பின் அடுத்த காலி வவுச்சர் திறக்கும்|सहेजने के बाद अगला खाली वाउचर खुलेगा|بعد الحفظ يُفتح السند الفارغ التالي|После сохранения откроется новый пустой документ
+After a save the Day Book opens|சேமித்த பின் நாள் பதிவேடு திறக்கும்|सहेजने के बाद डे बुक खुलेगी|بعد الحفظ تُفتح دفتر اليومية|После сохранения откроется журнал операций
+Go to Day Book|நாள் பதிவேட்டுக்குச் செல்|डे बुक पर जाएँ|اذهب إلى دفتر اليومية|Открыть журнал операций
+Leave and lose them|வெளியேறி அவற்றை இழ|छोड़ें और उन्हें खो दें|اخرج وافقدها|Уйти без сохранения
+Stay here|இங்கேயே இரு|यहीं रहें|ابقَ هنا|Остаться
+Its ledger was deleted.|அதன் லெட்ஜர் நீக்கப்பட்டுவிட்டது.|इसका लेजर हटा दिया गया था।|حُذف حسابه.|Его счёт был удалён.
+{x} was sold for more than its own book value, so the ledger {x} is too low. Correct that entry first.|{x} தன் சொந்தப் புத்தக மதிப்பை விட அதிகமாகக் குறைக்கப்பட்டது, அதனால் {x} லெட்ஜர் குறைவாக உள்ளது. முதலில் அந்தப் பதிவைத் திருத்துங்கள்.|{x} अपने बही मूल्य से ज़्यादा पर हटाया गया, इसलिए लेजर {x} बहुत कम है। पहले वह प्रविष्टि सुधारें।|بيع {x} بأكثر من قيمته الدفترية، لذلك رصيد {x} أقل من الصحيح. صحّح ذلك القيد أولًا.|{x} списано больше его балансовой стоимости, поэтому счёт {x} занижен. Сначала исправьте эту запись.
+The ledger {x} is {x} lower than its assets together. Fill in the earlier depreciation of each asset first.|{x} லெட்ஜர் அதன் சொத்துகளின் மொத்தத்தை விட {x} குறைவு. முதலில் ஒவ்வொரு சொத்தின் முந்தைய தேய்மானத்தை நிரப்புங்கள்.|लेजर {x} अपनी संपत्तियों के जोड़ से {x} कम है। पहले हर संपत्ति का पुराना मूल्यह्रास भरें।|رصيد {x} أقل من مجموع أصوله بمقدار {x}. أدخل أولًا الإهلاك السابق لكل أصل.|Счёт {x} меньше суммы своих активов на {x}. Сначала укажите прежнюю амортизацию каждого актива.
+{x} of accumulated depreciation is not divided among the assets. Fill in the earlier depreciation of each asset first.|{x} திரண்ட தேய்மானம் சொத்துகளுக்குப் பிரிக்கப்படவில்லை. முதலில் ஒவ்வொரு சொத்தின் முந்தைய தேய்மானத்தை நிரப்புங்கள்.|{x} संचित मूल्यह्रास संपत्तियों में बाँटा नहीं गया है। पहले हर संपत्ति का पुराना मूल्यह्रास भरें।|{x} من مجمع الإهلاك غير موزع على الأصول. أدخل أولًا الإهلاك السابق لكل أصل.|{x} накопленной амортизации не распределено по активам. Сначала укажите прежнюю амортизацию каждого актива.
+The accumulated depreciation of the assets is {x} more than its ledger holds.|சொத்துகளின் திரண்ட தேய்மானம் அதன் லெட்ஜரில் உள்ளதை விட {x} அதிகம்.|संपत्तियों का संचित मूल्यह्रास उसके लेजर से {x} ज़्यादा है।|مجمع إهلاك الأصول أكبر مما في حسابه بمقدار {x}.|Накопленная амортизация активов на {x} больше, чем на её счёте.
+{x}: the ledger is {x} lower than its {n} assets together. This is depreciation from before that was never divided among them. Fill it in with “Change” on each asset. Until then none of them can be sold here.|{x}: லெட்ஜர் அதன் {n} சொத்துகளின் மொத்தத்தை விட {x} குறைவு. இது அவற்றுக்குப் பிரிக்கப்படாத முந்தைய தேய்மானம். ஒவ்வொரு சொத்திலும் “மாற்று” மூலம் நிரப்புங்கள். அதுவரை அவற்றில் எதையும் இங்கே விற்க முடியாது.|{x}: लेजर अपनी {n} संपत्तियों के जोड़ से {x} कम है। यह पुराना मूल्यह्रास है जो उनमें बाँटा नहीं गया। हर संपत्ति पर “बदलें” से इसे भरें। तब तक इनमें से कोई यहाँ बेची नहीं जा सकती।|{x}: الحساب أقل من مجموع أصوله ({n}) بمقدار {x}. هذا إهلاك سابق لم يوزع عليها. أدخله عبر «تغيير» في كل أصل. حتى ذلك الحين لا يمكن بيع أي منها هنا.|{x}: счёт меньше суммы своих активов ({n}) на {x}. Это прежняя амортизация, не распределённая между ними. Укажите её кнопкой «Изменить» у каждого актива. До этого ни один из них нельзя продать здесь.
+{x}: the ledger holds {x} more than the assets in this register. Something in it is not registered as an asset yet. Each asset keeps its own value.|{x}: லெட்ஜரில் இந்தப் பதிவேட்டில் உள்ள சொத்துகளை விட {x} அதிகம் உள்ளது. அதில் ஏதோ ஒன்று இன்னும் சொத்தாகப் பதிவு செய்யப்படவில்லை. ஒவ்வொரு சொத்தும் தன் மதிப்பை வைத்திருக்கும்.|{x}: लेजर में इस रजिस्टर की संपत्तियों से {x} ज़्यादा है। इसमें कुछ अभी संपत्ति के रूप में दर्ज नहीं है। हर संपत्ति का अपना मूल्य बना रहता है।|{x}: في الحساب {x} أكثر من الأصول في هذا السجل. شيء فيه لم يُسجّل أصلًا بعد. يحتفظ كل أصل بقيمته.|{x}: на счёте на {x} больше, чем у активов в этом реестре. Что-то ещё не внесено как актив. Каждый актив сохраняет свою стоимость.
+{x} of accumulated depreciation is not divided among the assets yet. Fill it in with “Change” on each asset. Until then none of them can be sold here.|{x} திரண்ட தேய்மானம் இன்னும் சொத்துகளுக்குப் பிரிக்கப்படவில்லை. ஒவ்வொரு சொத்திலும் “மாற்று” மூலம் நிரப்புங்கள். அதுவரை அவற்றில் எதையும் இங்கே விற்க முடியாது.|{x} संचित मूल्यह्रास अभी संपत्तियों में बाँटा नहीं गया है। हर संपत्ति पर “बदलें” से इसे भरें। तब तक इनमें से कोई यहाँ बेची नहीं जा सकती।|{x} من مجمع الإهلاك غير موزع على الأصول بعد. أدخله عبر «تغيير» في كل أصل. حتى ذلك الحين لا يمكن بيع أي منها هنا.|{x} накопленной амортизации ещё не распределено по активам. Укажите её кнопкой «Изменить» у каждого актива. До этого ни один из них нельзя продать здесь.
+The assets have {x} more accumulated depreciation than its ledger holds. Please check the earlier depreciation.|சொத்துகளின் திரண்ட தேய்மானம் லெட்ஜரை விட {x} அதிகம். முந்தைய தேய்மானத்தைச் சரிபாருங்கள்.|संपत्तियों का संचित मूल्यह्रास लेजर से {x} ज़्यादा है। पुराना मूल्यह्रास जाँचें।|مجمع إهلاك الأصول أكبر من حسابه بمقدار {x}. راجع الإهلاك السابق.|У активов накопленной амортизации на {x} больше, чем на счёте. Проверьте прежнюю амортизацию.
+{x}, sold on {x}: {x} was taken out of the ledger, but its own book value was {x}. The entry was not changed. Please check it with your accountant and correct it in the Day Book.|{x}, {x} அன்று விற்றது: லெட்ஜரிலிருந்து {x} எடுக்கப்பட்டது, ஆனால் அதன் புத்தக மதிப்பு {x}. பதிவு மாற்றப்படவில்லை. உங்கள் கணக்காளருடன் சரிபார்த்து நாள் பதிவேட்டில் திருத்துங்கள்.|{x}, {x} को बेची गई: लेजर से {x} निकाले गए, पर इसका बही मूल्य {x} था। प्रविष्टि बदली नहीं गई। अपने अकाउंटेंट से जाँचकर डे बुक में सुधारें।|{x}، بيع في {x}: خرج من الحساب {x} بينما كانت قيمته الدفترية {x}. لم يُغيَّر القيد. راجعه مع محاسبك وصحّحه في دفتر اليومية.|{x}, продано {x}: со счёта списано {x}, хотя балансовая стоимость была {x}. Запись не менялась. Проверьте её с бухгалтером и исправьте в журнале.
+{x}: its sale entry was deleted, so it still stands in the ledger.|{x}: அதன் விற்பனைப் பதிவு நீக்கப்பட்டது, அதனால் அது இன்னும் லெட்ஜரில் உள்ளது.|{x}: इसकी बिक्री की प्रविष्टि हटा दी गई, इसलिए यह अब भी लेजर में है।|{x}: حُذف قيد بيعه، لذلك ما زال في الحساب.|{x}: запись о продаже удалена, поэтому актив остался на счёте.
+Assets and ledgers do not agree|சொத்துகளும் லெட்ஜர்களும் ஒத்துப்போகவில்லை|संपत्तियाँ और लेजर मेल नहीं खाते|الأصول والحسابات غير متطابقة|Активы и счета не сходятся
+Put it back in the register|மீண்டும் பதிவேட்டில் சேர்|वापस रजिस्टर में रखें|أعده إلى السجل|Вернуть в реестр
+{x} is back in the register|{x} மீண்டும் பதிவேட்டில் உள்ளது|{x} वापस रजिस्टर में है|عاد {x} إلى السجل|{x} снова в реестре
+Not posted.|பதிவு செய்யப்படவில்லை.|पोस्ट नहीं हुआ।|لم يُرحَّل.|Не проведено.
+Not posted. The disposal date is before the purchase date.|பதிவு செய்யப்படவில்லை. அகற்றிய தேதி வாங்கிய தேதிக்கு முந்தையது.|पोस्ट नहीं हुआ। हटाने की तारीख खरीद की तारीख से पहले की है।|لم يُرحَّل. تاريخ الاستبعاد يسبق تاريخ الشراء.|Не проведено. Дата выбытия раньше даты покупки.
+Depreciation before these books (₹)|இந்தக் கணக்குக்கு முந்தைய தேய்மானம் (₹)|इन बहियों से पहले का मूल्यह्रास (₹)||
+Depreciation before these books|இந்தக் கணக்குக்கு முந்தைய தேய்மானம்|इन बहियों से पहले का मूल्यह्रास|الإهلاك قبل هذه الدفاتر|Амортизация до начала учёта
+Depreciation before these books ({x})|இந்தக் கணக்குக்கு முந்தைய தேய்மானம் ({x})|इन बहियों से पहले का मूल्यह्रास ({x})|الإهلاك قبل هذه الدفاتر ({x})|Амортизация до начала учёта ({x})
+Only for an asset you already had: what was written off before the vouchers in this company begin. Leave it empty for a new asset.|உங்களிடம் ஏற்கெனவே இருந்த சொத்துக்கு மட்டும்: இந்த நிறுவனத்தின் வவுச்சர்கள் தொடங்கும் முன் கழித்த தொகை. புதிய சொத்துக்குக் காலியாக விடுங்கள்.|केवल उस संपत्ति के लिए जो पहले से थी: इस कंपनी के वाउचर शुरू होने से पहले जितना घटाया गया। नई संपत्ति के लिए खाली छोड़ें।|للأصل الذي كان لديك من قبل فقط: ما أُهلك قبل بداية سندات هذه الشركة. اتركه فارغًا للأصل الجديد.|Только для актива, который у вас уже был: сколько списано до первых документов этой компании. Для нового актива оставьте пустым.
+Depreciation before these books must be between zero and the cost|இந்தக் கணக்குக்கு முந்தைய தேய்மானம் பூஜ்யத்துக்கும் விலைக்கும் இடையில் இருக்க வேண்டும்|इन बहियों से पहले का मूल्यह्रास शून्य और लागत के बीच होना चाहिए|يجب أن يكون الإهلاك قبل هذه الدفاتر بين الصفر والتكلفة|Амортизация до начала учёта должна быть от нуля до стоимости
+This asset can't be sold here yet. {x}|இந்தச் சொத்தை இன்னும் இங்கே விற்க முடியாது. {x}|यह संपत्ति अभी यहाँ बेची नहीं जा सकती। {x}|لا يمكن بيع هذا الأصل هنا بعد. {x}|Этот актив пока нельзя продать здесь. {x}
+Cost {x} − depreciation {x} = book value {x}. Other assets in the same ledger keep their value.|விலை {x} − தேய்மானம் {x} = புத்தக மதிப்பு {x}. அதே லெட்ஜரில் உள்ள மற்ற சொத்துகளின் மதிப்பு மாறாது.|लागत {x} − मूल्यह्रास {x} = बही मूल्य {x}। उसी लेजर की दूसरी संपत्तियों का मूल्य नहीं बदलता।|التكلفة {x} − الإهلاك {x} = القيمة الدفترية {x}. تحتفظ الأصول الأخرى في الحساب نفسه بقيمتها.|Стоимость {x} − амортизация {x} = балансовая стоимость {x}. Другие активы на этом счёте сохраняют свою стоимость.
+Depreciation of {x} for FY {x} is not posted yet. Post it first if this asset was used this year.|நிதியாண்டு {x} (தொகை: {x}) தேய்மானம் இன்னும் பதிவு செய்யப்படவில்லை. இந்த ஆண்டு சொத்து பயன்பட்டிருந்தால் முதலில் அதைப் பதிவு செய்யுங்கள்.|{x} का मूल्यह्रास (वर्ष {x}) अभी पोस्ट नहीं हुआ है। अगर यह संपत्ति इस साल इस्तेमाल हुई तो पहले उसे पोस्ट करें।|إهلاك بمقدار {x} للسنة المالية {x} لم يُرحَّل بعد. رحّله أولًا إذا استُخدم هذا الأصل هذه السنة.|Амортизация {x} за {x} год ещё не проведена. Сначала проведите её, если актив использовался в этом году.
+Depreciation so far|இதுவரையான தேய்மானம்|अब तक का मूल्यह्रास|الإهلاك حتى الآن|Амортизация на сегодня
+Sold for|விற்ற விலை|बिक्री मूल्य|بيع بمبلغ|Продано за
+Sold for {x}|{x}-க்கு விற்றது|{x} में बेची|بيع بمبلغ {x}|Продано за {x}
+Profit or loss|லாபம் அல்லது நட்டம்|लाभ या हानि|ربح أو خسارة|Прибыль или убыток
+Could not make the Excel file. Please check your connection and try again.|Excel கோப்பை உருவாக்க முடியவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயலுங்கள்.|Excel फ़ाइल नहीं बन सकी। कनेक्शन जाँचकर फिर कोशिश करें।|تعذّر إنشاء ملف Excel. تحقق من الاتصال وحاول مرة أخرى.|Не удалось создать файл Excel. Проверьте соединение и попробуйте ещё раз.
+Depreciation FY {x} (archived year)|தேய்மானம் நிதியாண்டு {x} (காப்பகப்படுத்திய ஆண்டு)|मूल्यह्रास वर्ष {x} (संग्रहित वर्ष)|إهلاك السنة المالية {x} (سنة مؤرشفة)|Амортизация за {x} год (год в архиве)
+Depreciation FY {x}|தேய்மானம் நிதியாண்டு {x}|मूल्यह्रास वर्ष {x}|إهلاك السنة المالية {x}|Амортизация за {x} год
+Asset history|சொத்தின் வரலாறு|संपत्ति का इतिहास|سجل الأصل|История актива
+Change Fixed Asset|நிலையான சொத்தை மாற்று|स्थायी संपत्ति बदलें|تغيير أصل ثابت|Изменить основное средство
+Fixed asset changed|நிலையான சொத்து மாற்றப்பட்டது|स्थायी संपत्ति बदली गई|تغيّر الأصل الثابت|Основное средство изменено
+Bought|வாங்கியது|खरीदी|تم الشراء|Куплено
+Book Value is the asset's own cost less its own depreciation, also when several assets share a ledger. "Post Dep." posts a Journal voucher (Dr Depreciation / Cr the asset's ledger) for the current financial year and can only be posted once per asset per year. "Dispose" retires an asset at its current book value and posts the resulting profit/loss on sale.|புத்தக மதிப்பு என்பது சொத்தின் சொந்த விலையில் அதன் சொந்தத் தேய்மானத்தைக் கழித்தது; பல சொத்துகள் ஒரே லெட்ஜரில் இருந்தாலும் இப்படியே. “தேய்மானம் பதிவு” நடப்பு நிதியாண்டுக்கு ஒரு ஜர்னல் வவுச்சரை (பற்று தேய்மானம் / வரவு சொத்தின் லெட்ஜர்) பதிவு செய்யும்; ஒரு சொத்துக்கு ஆண்டுக்கு ஒரு முறை மட்டுமே. “அகற்று” சொத்தை அதன் இன்றைய புத்தக மதிப்பில் நீக்கி, விற்பனை லாபம்/நட்டத்தைப் பதிவு செய்யும்.|बही मूल्य संपत्ति की अपनी लागत में से उसका अपना मूल्यह्रास घटाकर बनता है, चाहे कई संपत्तियाँ एक ही लेजर में हों। “मूल्यह्रास पोस्ट” चालू वित्त वर्ष के लिए जर्नल वाउचर (डेबिट मूल्यह्रास / क्रेडिट संपत्ति का लेजर) बनाता है, हर संपत्ति के लिए साल में एक ही बार। “हटाएँ” संपत्ति को आज के बही मूल्य पर हटाकर बिक्री का लाभ/हानि पोस्ट करता है।|القيمة الدفترية هي تكلفة الأصل ناقص إهلاكه هو، حتى لو اشتركت عدة أصول في حساب واحد. «ترحيل الإهلاك» يُنشئ قيد يومية للسنة المالية الحالية مرة واحدة لكل أصل في السنة. «استبعاد» يُخرج الأصل بقيمته الدفترية الحالية ويُرحّل الربح أو الخسارة من البيع.|Балансовая стоимость — это стоимость актива минус его собственная амортизация, даже если на одном счёте несколько активов. «Провести амортизацию» создаёт проводку за текущий год, один раз в год на каждый актив. «Списать» выводит актив по текущей балансовой стоимости и проводит прибыль или убыток от продажи.
+Stock from the item list (not yet in the ledgers)|பொருள் பட்டியலிலிருந்து இருப்பு (இன்னும் லெட்ஜர்களில் இல்லை)|आइटम सूची का स्टॉक (अभी लेजर में नहीं)|المخزون من قائمة الأصناف (ليس في الحسابات بعد)|Запасы из списка товаров (ещё не на счетах)
+Change in stock|இருப்பு மாற்றம்|स्टॉक में बदलाव|التغير في المخزون|Изменение запасов
+Opening stock (item list, not in the ledgers)|தொடக்க இருப்பு (பொருள் பட்டியல், லெட்ஜர்களில் இல்லை)|प्रारंभिक स्टॉक (आइटम सूची, लेजर में नहीं)|مخزون أول المدة (قائمة الأصناف، ليس في الحسابات)|Начальные запасы (список товаров, не на счетах)
+How stock is counted|இருப்பு எப்படிக் கணக்கிடப்படுகிறது|स्टॉक कैसे गिना जाता है|كيف يُحسب المخزون|Как считаются запасы
+Where the reports take the value of the stock from|அறிக்கைகள் இருப்பின் மதிப்பை எங்கிருந்து எடுக்கின்றன|रिपोर्ट स्टॉक का मूल्य कहाँ से लेती हैं|من أين تأخذ التقارير قيمة المخزون|Откуда отчёты берут стоимость запасов
+Automatic|தானியங்கி|अपने आप|تلقائي|Автоматически
+The item list, when goods are bought and sold there. The stock ledgers, when only they move.|பொருள்கள் அங்கே வாங்கி விற்கப்படும்போது பொருள் பட்டியல். லெட்ஜர்கள் மட்டும் நகரும்போது இருப்பு லெட்ஜர்கள்.|जब माल वहाँ खरीदा-बेचा जाए तो आइटम सूची। जब केवल स्टॉक लेजर चलें तो वे लेजर।|قائمة الأصناف عندما يُشترى ويباع فيها. حسابات المخزون عندما تتحرك هي وحدها.|Список товаров, когда покупки и продажи идут по нему. Счета запасов, когда движение только по ним.
+Always the item list|எப்போதும் பொருள் பட்டியல்|हमेशा आइटम सूची|قائمة الأصناف دائمًا|Всегда список товаров
+What the stock ledgers do not show yet is added in the reports.|இருப்பு லெட்ஜர்கள் இன்னும் காட்டாதது அறிக்கைகளில் சேர்க்கப்படும்.|जो स्टॉक लेजर अभी नहीं दिखाते, वह रिपोर्ट में जोड़ा जाता है।|ما لا تظهره حسابات المخزون بعد يُضاف في التقارير.|То, чего ещё нет на счетах запасов, добавляется в отчётах.
+Only the stock ledgers|இருப்பு லெட்ஜர்கள் மட்டும்|केवल स्टॉक लेजर|حسابات المخزون فقط|Только счета запасов
+Choose this when you post the closing stock yourself and the item list is not complete.|இறுதி இருப்பை நீங்களே பதிவு செய்து, பொருள் பட்டியல் முழுமையாக இல்லாதபோது இதைத் தேர்வு செய்யுங்கள்.|जब आप अंतिम स्टॉक खुद पोस्ट करते हों और आइटम सूची पूरी न हो, तब यह चुनें।|اختر هذا عندما تُرحّل مخزون آخر المدة بنفسك وقائمة الأصناف غير مكتملة.|Выберите это, если вы сами проводите конечные запасы, а список товаров неполный.
+Tick the ledgers whose goods are also in the item list, so they are not counted twice|எந்த லெட்ஜர்களின் பொருள்கள் பொருள் பட்டியலிலும் உள்ளனவோ அவற்றைக் குறியிடுங்கள், இருமுறை எண்ணாமல் இருக்க|जिन लेजर का माल आइटम सूची में भी है उन पर निशान लगाएँ, ताकि दो बार न गिना जाए|ضع علامة على الحسابات التي توجد بضاعتها أيضًا في قائمة الأصناف حتى لا تُحسب مرتين|Отметьте счета, товары которых есть и в списке, чтобы не считать их дважды
+This setting was not saved. Please try again.|இந்த அமைப்பு சேமிக்கப்படவில்லை. மீண்டும் முயலுங்கள்.|यह सेटिंग सहेजी नहीं गई। फिर कोशिश करें।|لم يُحفظ هذا الإعداد. حاول مرة أخرى.|Настройка не сохранена. Попробуйте ещё раз.
+Stock in reports changed|அறிக்கைகளில் இருப்பு மாற்றப்பட்டது|रिपोर्ट में स्टॉक बदला गया|تغيّر المخزون في التقارير|Запасы в отчётах изменены
+Stock at the start|தொடக்கத்தில் இருப்பு|शुरू में स्टॉक|المخزون في البداية|Запасы на начало
+Stock at the end|முடிவில் இருப்பு|अंत में स्टॉक|المخزون في النهاية|Запасы на конец
+Already in the stock ledgers|ஏற்கெனவே இருப்பு லெட்ஜர்களில்|पहले से स्टॉक लेजर में|موجود بالفعل في حسابات المخزون|Уже на счетах запасов
+Added from the item list|பொருள் பட்டியலிலிருந்து சேர்த்தது|आइटम सूची से जोड़ा गया|مضاف من قائمة الأصناف|Добавлено из списка товаров
+Value in the item list|பொருள் பட்டியலில் மதிப்பு|आइटम सूची में मूल्य|القيمة في قائمة الأصناف|Стоимость в списке товаров
+Stock you still hold is not counted as a cost, as in the Profit and Loss report.|உங்களிடம் இன்னும் உள்ள இருப்பு செலவாக எண்ணப்படாது, லாப நட்ட அறிக்கையில் உள்ளது போல.|जो स्टॉक अभी आपके पास है वह खर्च नहीं गिना जाता, जैसा लाभ-हानि रिपोर्ट में है।|المخزون الذي ما زال لديك لا يُحسب تكلفة، كما في تقرير الأرباح والخسائر.|Непроданные запасы не считаются расходом, как и в отчёте о прибылях и убытках.
+The same amount is entered for {x}, but the name on this line is more like {x}|அதே தொகை {x}-க்கு உள்ளது, ஆனால் இந்த வரியின் பெயர் {x} போல உள்ளது|यही रकम {x} के लिए दर्ज है, पर इस लाइन का नाम {x} से ज़्यादा मिलता है|المبلغ نفسه مُدخل لـ {x}، لكن الاسم في هذا السطر أقرب إلى {x}|Та же сумма введена для {x}, но имя в этой строке больше похоже на {x}
+The name on this line is like {x}, but not the same|இந்த வரியின் பெயர் {x} போல உள்ளது, ஆனால் ஒன்றல்ல|इस लाइन का नाम {x} जैसा है, पर वही नहीं|الاسم في هذا السطر يشبه {x} لكنه ليس نفسه|Имя в этой строке похоже на {x}, но не совпадает
+Like {x}, but not the same name — please check|{x} போல, ஆனால் அதே பெயர் அல்ல — சரிபாருங்கள்|{x} जैसा, पर वही नाम नहीं — जाँच लें|يشبه {x} لكنه ليس الاسم نفسه — تحقق منه|Похоже на {x}, но имя другое — проверьте
+Could be {x} — please check|{x} ஆக இருக்கலாம் — சரிபாருங்கள்|{x} हो सकता है — जाँच लें|قد يكون {x} — تحقق منه|Возможно, {x} — проверьте
+Could be {x} or {x} — please check|{x} அல்லது {x} ஆக இருக்கலாம் — சரிபாருங்கள்|{x} या {x} हो सकता है — जाँच लें|قد يكون {x} أو {x} — تحقق منه|Возможно, {x} или {x} — проверьте
+Check first: {n} entries together have this amount|முதலில் சரிபாருங்கள்: {n} பதிவுகள் சேர்ந்து இந்தத் தொகை|पहले जाँचें: {n} प्रविष्टियाँ मिलकर यही रकम बनाती हैं|تحقق أولًا: {n} قيود مجموعها هذا المبلغ|Сначала проверьте: {n} записей вместе дают эту сумму
+Check first: {x}|முதலில் சரிபாருங்கள்: {x}|पहले जाँचें: {x}|تحقق أولًا: {x}|Сначала проверьте: {x}
+Bank amount differs by {x} — usually a bank charge|வங்கித் தொகை {x} வேறுபடுகிறது — பொதுவாக வங்கிக் கட்டணம்|बैंक की रकम में {x} का अंतर — आम तौर पर बैंक शुल्क|يختلف مبلغ البنك بمقدار {x} — غالبًا رسوم بنكية|Сумма банка отличается на {x} — обычно это комиссия
+What is owed to each authority|ஒவ்வொரு அதிகாரிக்கும் செலுத்த வேண்டியது|हर विभाग को कितना देना है|المستحق لكل جهة|Сколько нужно заплатить каждому ведомству
+Authority|அதிகாரி|विभाग|الجهة|Ведомство
+Payslips of {m}|{m} சம்பளச் சீட்டுகள்|{m} की वेतन पर्चियाँ|قسائم رواتب {m}|Расчётные листки за {m}
+In the books|கணக்கில்|बहियों में|في الدفاتر|В учёте
+Still to pay|இன்னும் செலுத்த வேண்டியது|अभी देना बाकी|المتبقي للدفع|Осталось заплатить
+The employer's share is included. ⚠ means that this month was posted to another ledger, for example to the shared “{x}” before each authority had its own. Those entries stay as they are.|முதலாளியின் பங்கும் சேர்ந்தது. ⚠ என்றால் இந்த மாதம் வேறு லெட்ஜரில் பதிவானது, எடுத்துக்காட்டாக ஒவ்வோர் அதிகாரிக்கும் தனி லெட்ஜர் வருவதற்கு முன் பொதுவான “{x}”-இல். அந்தப் பதிவுகள் அப்படியே இருக்கும்.|नियोक्ता का हिस्सा शामिल है। ⚠ का मतलब है कि यह महीना किसी और लेजर में पोस्ट हुआ था, जैसे हर विभाग का अपना लेजर बनने से पहले साझा “{x}” में। वे प्रविष्टियाँ वैसी ही रहती हैं।|حصة صاحب العمل مشمولة. تعني ⚠ أن هذا الشهر رُحّل إلى حساب آخر، مثل الحساب المشترك «{x}» قبل أن يكون لكل جهة حسابها. تبقى تلك القيود كما هي.|Доля работодателя включена. ⚠ значит, что этот месяц проведён на другой счёт, например на общий «{x}», пока у каждого ведомства не было своего. Эти записи не меняются.
+Pension (GPSSA)|ஓய்வூதியம் (GPSSA)|पेंशन (GPSSA)|المعاشات (GPSSA)|Пенсия (GPSSA)
+Social Security and Medicare|Social Security மற்றும் Medicare|Social Security और Medicare|الضمان الاجتماعي وMedicare|Social Security и Medicare
+State and local tax|மாநில மற்றும் உள்ளூர் வரி|राज्य और स्थानीय कर|ضريبة الولاية والضريبة المحلية|Налоги штата и местные налоги
+Pension provider|ஓய்வூதிய நிறுவனம்|पेंशन प्रदाता|جهة المعاشات|Пенсионный фонд
+Tax or company filing|வரி அல்லது நிறுவனத் தாக்கல்|कर या कंपनी फाइलिंग|إقرار ضريبي أو إيداع للشركة|Налоговая или корпоративная отчётность
+Tax and filings|வரி மற்றும் தாக்கல்கள்|कर और फाइलिंग|الضرائب والإقرارات|Налоги и отчётность
+Tax return|வரி அறிக்கை|कर रिटर्न|إقرار ضريبي|Налоговая декларация
+Company filing|நிறுவனத் தாக்கல்|कंपनी फाइलिंग|إيداع للشركة|Отчётность компании
+{n} returns overdue|{n} அறிக்கைகள் தாமதம்|{n} रिटर्न देर से|{n} إقرارات متأخرة|Просрочено деклараций: {n}
+{n} return overdue|{n} அறிக்கை தாமதம்|{n} रिटर्न देर से|{n} إقرار متأخر|Просрочена декларация: {n}
+{n} returns are overdue — the oldest is {x} (due {x}). {x}|{n} அறிக்கைகள் தாமதம் — மிகப் பழையது {x} (கடைசி தேதி {x}). {x}|{n} रिटर्न देर से हैं — सबसे पुराना {x} (आखिरी तारीख {x})। {x}|{n} إقرارات متأخرة — أقدمها {x} (كان مستحقًا {x}). {x}|Просрочено деклараций: {n} — самая старая {x} (срок {x}). {x}
+{n} GST returns are overdue — the oldest is {x} (due {x}). {x}|{n} GST அறிக்கைகள் தாமதம் — மிகப் பழையது {x} (கடைசி தேதி {x}). {x}|{n} GST रिटर्न देर से हैं — सबसे पुराना {x} (आखिरी तारीख {x})। {x}||
+Mark the ones already filed.|ஏற்கெனவே தாக்கல் செய்தவற்றைக் குறியிடுங்கள்.|जो पहले ही भरे जा चुके हैं उन पर निशान लगाएँ।|ضع علامة على ما قُدّم بالفعل.|Отметьте уже поданные.
+{n} of {n} filed · {n} past due (mark the filed ones in {x})|{n}-இல் {n} தாக்கல் · {n} தாமதம் (தாக்கல் செய்தவற்றை {x}-இல் குறியிடுங்கள்)|{n} में से {n} भरे · {n} देर से (भरे हुए {x} में चिह्नित करें)|قُدّم {n} من {n} · {n} متأخرة (علّم المقدّمة في {x})|Подано {n} из {n} · просрочено {n} (отметьте поданные в разделе {x})
+{n} of {n} filed|{n}-இல் {n} தாக்கல்|{n} में से {n} भरे|قُدّم {n} من {n}|Подано {n} из {n}
+Late fee ₹50 a day (₹20 nil): {x} + interest {x} so far|தாமதக் கட்டணம் நாளுக்கு ₹50 (வெறும் அறிக்கைக்கு ₹20): {x} + வட்டி {x} இதுவரை|विलंब शुल्क ₹50 रोज़ (शून्य रिटर्न पर ₹20): {x} + ब्याज {x} अब तक||
+Late fee ₹50 a day (₹20 nil): {x} so far|தாமதக் கட்டணம் நாளுக்கு ₹50 (வெறும் அறிக்கைக்கு ₹20): இதுவரை {x}|विलंब शुल्क ₹50 रोज़ (शून्य रिटर्न पर ₹20): अब तक {x}||
+Late fee {x} + interest {x} so far|இதுவரை தாமதக் கட்டணம் {x} + வட்டி {x}|विलंब शुल्क {x} + ब्याज {x} अब तक||
+Late fee {x} so far|இதுவரை தாமதக் கட்டணம் {x}|विलंब शुल्क अब तक {x}|رسوم التأخير حتى الآن {x}|Штраф за просрочку на сегодня {x}
+Late fee ₹200 a day, at most the tax of the quarter|தாமதக் கட்டணம் நாளுக்கு ₹200, அதிகபட்சம் அந்தக் காலாண்டின் வரி|विलंब शुल्क ₹200 रोज़, अधिकतम उस तिमाही का कर||
+Late fee for each day, up to a share of turnover|ஒவ்வொரு நாளுக்கும் தாமதக் கட்டணம், விற்றுமுதலின் ஒரு பங்கு வரை|हर दिन का विलंब शुल्क, टर्नओवर के एक हिस्से तक|رسم تأخير عن كل يوم، حتى نسبة من المبيعات|Штраф за каждый день, не больше доли оборота
+Late fee ₹50 a day (₹20 nil), at most {x} (nil ₹500) + 18% interest on unpaid tax|தாமதக் கட்டணம் நாளுக்கு ₹50 (வெறும் அறிக்கைக்கு ₹20), அதிகபட்சம் {x} (வெறும் ₹500) + செலுத்தாத வரிக்கு 18% வட்டி|विलंब शुल्क ₹50 रोज़ (शून्य पर ₹20), अधिकतम {x} (शून्य ₹500) + बकाया कर पर 18% ब्याज||
+Interest on late payment.|தாமதமாகச் செலுத்தினால் வட்டி.|देर से भुगतान पर ब्याज।|فائدة على التأخر في السداد.|Пени за просрочку оплаты.
+Penalty and interest for late payment.|தாமதமாகச் செலுத்தினால் அபராதமும் வட்டியும்.|देर से भुगतान पर जुर्माना और ब्याज।|غرامة وفائدة على التأخر في السداد.|Штраф и пени за просрочку оплаты.
+Late-payment penalty and interest.|தாமதக் கட்டண அபராதமும் வட்டியும்.|देर से भुगतान का जुर्माना और ब्याज।|غرامة وفائدة التأخر في السداد.|Штраф и пени за просрочку оплаты.
+Income tax deducted from interest|வட்டியிலிருந்து கழித்த வருமான வரி|ब्याज से काटा गया आयकर|ضريبة دخل مخصومة من الفوائد|Подоходный налог, удержанный с процентов
+Reading the older changes…|பழைய மாற்றங்களைப் படிக்கிறது…|पुराने बदलाव पढ़े जा रहे हैं…|جارٍ قراءة التغييرات الأقدم…|Читаем более старые изменения…
+The older changes could not be read.|பழைய மாற்றங்களைப் படிக்க முடியவில்லை.|पुराने बदलाव पढ़े नहीं जा सके।|تعذّرت قراءة التغييرات الأقدم.|Не удалось прочитать старые изменения.
+Try again|மீண்டும் முயலுங்கள்|फिर कोशिश करें|حاول مرة أخرى|Повторить
+The older changes could not be read, so no file was made. Check your connection and try again.|பழைய மாற்றங்களைப் படிக்க முடியவில்லை, அதனால் கோப்பு உருவாக்கப்படவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயலுங்கள்.|पुराने बदलाव पढ़े नहीं जा सके, इसलिए फ़ाइल नहीं बनी। कनेक्शन जाँचकर फिर कोशिश करें।|تعذّرت قراءة التغييرات الأقدم، لذلك لم يُنشأ ملف. تحقق من الاتصال وحاول مرة أخرى.|Не удалось прочитать старые изменения, поэтому файл не создан. Проверьте соединение и повторите.
+The older edit history could not be read. Check your connection and try again.|பழைய திருத்த வரலாற்றைப் படிக்க முடியவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயலுங்கள்.|पुराना संपादन इतिहास पढ़ा नहीं जा सका। कनेक्शन जाँचकर फिर कोशिश करें।|تعذّرت قراءة سجل التعديلات الأقدم. تحقق من الاتصال وحاول مرة أخرى.|Не удалось прочитать старую историю правок. Проверьте соединение и повторите.
+The older edit history could not be read, so no backup was made. Check your connection and try again.|பழைய திருத்த வரலாற்றைப் படிக்க முடியவில்லை, அதனால் காப்புப் பிரதி எடுக்கப்படவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயலுங்கள்.|पुराना संपादन इतिहास पढ़ा नहीं जा सका, इसलिए बैकअप नहीं बना। कनेक्शन जाँचकर फिर कोशिश करें।|تعذّرت قراءة سجل التعديلات الأقدم، لذلك لم تُنشأ نسخة احتياطية. تحقق من الاتصال وحاول مرة أخرى.|Не удалось прочитать старую историю правок, поэтому копия не создана. Проверьте соединение и повторите.
+The older edit history could not be read, so your current books have not been changed. Check your connection and try again.|பழைய திருத்த வரலாற்றைப் படிக்க முடியவில்லை, அதனால் உங்கள் தற்போதைய கணக்கு மாற்றப்படவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயலுங்கள்.|पुराना संपादन इतिहास पढ़ा नहीं जा सका, इसलिए आपकी मौजूदा बहियाँ नहीं बदली गईं। कनेक्शन जाँचकर फिर कोशिश करें।|تعذّرت قراءة سجل التعديلات الأقدم، لذلك لم تتغير دفاترك الحالية. تحقق من الاتصال وحاول مرة أخرى.|Не удалось прочитать старую историю правок, поэтому текущие книги не изменены. Проверьте соединение и повторите.
+⚠ {n} older changes are missing from the archive. They could not be read.|⚠ {n} பழைய மாற்றங்கள் காப்பகத்தில் இல்லை. அவற்றைப் படிக்க முடியவில்லை.|⚠ {n} पुराने बदलाव संग्रह में नहीं हैं। उन्हें पढ़ा नहीं जा सका।|⚠ {n} تغييرات أقدم مفقودة من الأرشيف. تعذّرت قراءتها.|⚠ В архиве нет старых изменений: {n}. Прочитать их не удалось.
+Older versions of the app kept only the latest 1,000 changes. What came before {x} was not kept by them and cannot be brought back, except from a backup file made earlier.|செயலியின் பழைய பதிப்புகள் கடைசி 1,000 மாற்றங்களை மட்டுமே வைத்திருந்தன. {x}-க்கு முந்தையவை வைக்கப்படவில்லை; முன்பு எடுத்த காப்புக் கோப்பு இல்லாமல் அவற்றைத் திரும்பப் பெற முடியாது.|ऐप के पुराने संस्करण केवल आखिरी 1,000 बदलाव रखते थे। {x} से पहले के बदलाव नहीं रखे गए और वापस नहीं लाए जा सकते, सिवाय पहले बनी बैकअप फ़ाइल से।|كانت الإصدارات الأقدم تحتفظ بآخر 1,000 تغيير فقط. ما قبل {x} لم يُحفظ ولا يمكن استرجاعه إلا من ملف نسخة احتياطية سابق.|Старые версии приложения хранили только последние 1 000 изменений. То, что было до {x}, не сохранилось, и вернуть его можно только из ранее сделанной копии.
+Companies in India keep their books and this log for eight financial years.|இந்திய நிறுவனங்கள் தங்கள் கணக்கையும் இந்தப் பதிவையும் எட்டு நிதியாண்டுகள் வைத்திருக்க வேண்டும்.|भारत की कंपनियाँ अपनी बहियाँ और यह लॉग आठ वित्त वर्ष तक रखती हैं।||
+({n} in the log)|(பதிவில் {n})|(लॉग में {n})|({n} في السجل)|({n} в журнале)
+Newest|புதியவை|सबसे नए|الأحدث|Самые новые
+← Newer|← புதியவை|← नए|← أحدث|← Новее
+Older →|பழையவை →|पुराने →|أقدم →|Старее →
+Oldest|மிகப் பழையவை|सबसे पुराने|الأقدم|Самые старые
+Page {n} of {n}|பக்கம் {n} / {n}|पृष्ठ {n} / {n}|صفحة {n} من {n}|Страница {n} из {n}
+Showing {n}–{n} of {n}|{n}–{n} காட்டப்படுகிறது, மொத்தம் {n}|{n}–{n} दिख रहे हैं, कुल {n}|عرض {n}–{n} من {n}|Показано {n}–{n} из {n}
+An archive with {n} older entries ({x} – {x}) is missing.|{n} பழைய பதிவுகள் ({x} – {x}) கொண்ட காப்பகம் இல்லை.|{n} पुरानी प्रविष्टियों ({x} – {x}) वाला संग्रह नहीं मिला।|أرشيف فيه {n} قيود أقدم ({x} – {x}) مفقود.|Отсутствует архив со старыми записями: {n} ({x} – {x}).
+Place of supply|வழங்கும் இடம்|आपूर्ति का स्थान|مكان التوريد|Место поставки
+Paid into|எதில் செலுத்தப்பட்டது|किसमें जमा|دُفع إلى|Зачислено на
+Table|அட்டவணை|तालिका|جدول|Таблица
+Letter shortcuts are on|எழுத்துக் குறுக்குவிசைகள் இயக்கத்தில்|अक्षर शॉर्टकट चालू हैं|اختصارات الحروف مفعّلة|Клавиши-буквы включены
+Letter shortcuts are off|எழுத்துக் குறுக்குவிசைகள் நிறுத்தம்|अक्षर शॉर्टकट बंद हैं|اختصارات الحروف متوقفة|Клавиши-буквы выключены
+Letter shortcuts: on|எழுத்துக் குறுக்குவிசைகள்: இயக்கம்|अक्षर शॉर्टकट: चालू|اختصارات الحروف: مفعّلة|Клавиши-буквы: вкл.
+Letter shortcuts: off|எழுத்துக் குறுக்குவிசைகள்: நிறுத்தம்|अक्षर शॉर्टकट: बंद|اختصارات الحروف: متوقفة|Клавиши-буквы: выкл.
+With this on, a single letter opens a screen, for example D for the Dashboard. It never does so while you are entering something.|இது இயக்கத்தில் இருந்தால், ஒரே எழுத்து ஒரு திரையைத் திறக்கும், எ.கா. முகப்புக்கு D. நீங்கள் ஏதேனும் உள்ளிடும்போது அப்படி நடக்காது.|इसे चालू करने पर एक अक्षर से स्क्रीन खुलती है, जैसे डैशबोर्ड के लिए D। जब आप कुछ भर रहे हों तब ऐसा नहीं होता।|عند تفعيله يفتح حرف واحد شاشة، مثل D للوحة المعلومات. لا يحدث ذلك أبدًا أثناء الكتابة.|Когда включено, одна буква открывает экран, например D — панель. Во время ввода этого не происходит.
+Show me around|எனக்குச் சுற்றிக் காட்டு|मुझे घुमाकर दिखाएँ|خذني في جولة|Показать, что где
+Ask Reko this|இதை Reko-விடம் கேளுங்கள்|Reko से यह पूछें|اسأل Reko هذا|Спросить Reko
+{n} of {n} points|{n}-இல் {n} புள்ளிகள்|{n} में से {n} अंक|{n} من {n} نقطة|{n} из {n} баллов
+Below zero: more has gone out than came in|பூஜ்யத்துக்குக் கீழ்: வந்ததை விட அதிகம் வெளியேறியது|शून्य से नीचे: जितना आया उससे ज़्यादा गया|أقل من الصفر: خرج أكثر مما دخل|Ниже нуля: ушло больше, чем пришло
+This balance is on the unusual side for this kind of ledger|இந்த வகை லெட்ஜருக்கு இந்த இருப்பு வழக்கமில்லாத பக்கம் உள்ளது|इस तरह के लेजर के लिए यह शेष असामान्य ओर है|هذا الرصيد في الجانب غير المعتاد لهذا النوع من الحسابات|Для такого счёта этот остаток на необычной стороне
+Keep the amounts in the preset too?|முன்னமைவில் தொகைகளையும் வைக்கவா?|क्या प्रीसेट में रकम भी रखें?|هل تُحفظ المبالغ أيضًا في القالب؟|Сохранить в шаблоне и суммы?
+Ledgers and narration only|லெட்ஜர்களும் விவரமும் மட்டும்|केवल लेजर और विवरण|الحسابات والبيان فقط|Только счета и описание
+Show all ledgers|எல்லா லெட்ஜர்களையும் காட்டு|सभी लेजर दिखाएँ|اعرض كل الحسابات|Показать все счета
+Suppliers|விநியோகஸ்தர்கள்|आपूर्तिकर्ता|الموردون|Поставщики
+Sales ledgers|விற்பனை லெட்ஜர்கள்|बिक्री लेजर|حسابات المبيعات|Счета продаж
+Purchase ledgers|கொள்முதல் லெட்ஜர்கள்|खरीद लेजर|حسابات المشتريات|Счета закупок
+Pick the customer|வாடிக்கையாளரைத் தேர்வு செய்யுங்கள்|ग्राहक चुनें|اختر العميل|Выберите покупателя
+Pick the supplier|விநியோகஸ்தரைத் தேர்வு செய்யுங்கள்|आपूर्तिकर्ता चुनें|اختر المورد|Выберите поставщика
+Pick the sales ledger|விற்பனை லெட்ஜரைத் தேர்வு செய்யுங்கள்|बिक्री लेजर चुनें|اختر حساب المبيعات|Выберите счёт продаж
+Pick the purchase ledger|கொள்முதல் லெட்ஜரைத் தேர்வு செய்யுங்கள்|खरीद लेजर चुनें|اختر حساب المشتريات|Выберите счёт закупок
+Enter the amount|தொகையை உள்ளிடுங்கள்|रकम डालें|أدخل المبلغ|Введите сумму
+Add an item with a quantity and a price|அளவும் விலையும் கொண்ட ஒரு பொருளைச் சேர்க்கவும்|मात्रा और कीमत वाला एक आइटम जोड़ें|أضف صنفًا بكمية وسعر|Добавьте товар с количеством и ценой
+These lines are already in the voucher|இந்த வரிகள் ஏற்கெனவே வவுச்சரில் உள்ளன|ये लाइनें पहले से वाउचर में हैं|هذه الأسطر موجودة بالفعل في السند|Эти строки уже есть в документе
+Lines added — check them below and Save|வரிகள் சேர்க்கப்பட்டன — கீழே சரிபார்த்துச் சேமியுங்கள்|लाइनें जोड़ी गईं — नीचे जाँचें और सहेजें|أُضيفت الأسطر — راجعها أدناه ثم احفظ|Строки добавлены — проверьте их ниже и сохраните
+The calculator holds something else than the lines below. Choose “Replace the lines” or “Add as more lines”|கணிப்பானில் உள்ளது கீழே உள்ள வரிகளிலிருந்து வேறுபடுகிறது. “வரிகளை மாற்று” அல்லது “கூடுதல் வரிகளாகச் சேர்” என்பதைத் தேர்வு செய்யுங்கள்|कैलकुलेटर में नीचे की लाइनों से अलग है। “लाइनें बदलें” या “और लाइनें जोड़ें” चुनें|في الحاسبة شيء يختلف عن الأسطر أدناه. اختر «استبدل الأسطر» أو «أضفها أسطرًا أخرى»|В калькуляторе не то, что в строках ниже. Выберите «Заменить строки» или «Добавить строками»
+Replace the lines|வரிகளை மாற்று|लाइनें बदलें|استبدل الأسطر|Заменить строки
+Add as more lines|கூடுதல் வரிகளாகச் சேர்|और लाइनें जोड़ें|أضفها أسطرًا أخرى|Добавить строками
+These lines come from the calculator above. Save puts them into the voucher.|இந்த வரிகள் மேலுள்ள கணிப்பானிலிருந்து வருகின்றன. சேமி அவற்றை வவுச்சரில் வைக்கும்.|ये लाइनें ऊपर के कैलकुलेटर से आती हैं। सहेजने पर ये वाउचर में जाती हैं।|هذه الأسطر من الحاسبة أعلاه. الحفظ يضعها في السند.|Эти строки взяты из калькулятора выше. При сохранении они войдут в документ.
+Resignation date for {x}|{x} பதவி விலகிய தேதி|{x} के इस्तीफ़े की तारीख|تاريخ استقالة {x}|Дата увольнения: {x}
+Dates and rules as known on {x} — confirm with your tax adviser.|{x} அன்று அறிந்த தேதிகளும் விதிகளும் — உங்கள் வரி ஆலோசகரிடம் உறுதி செய்யுங்கள்.|{x} तक ज्ञात तारीखें और नियम — अपने कर सलाहकार से पक्का करें।|التواريخ والقواعد كما هي معروفة في {x} — تأكد مع مستشارك الضريبي.|Даты и правила по состоянию на {x} — уточните у налогового консультанта.
+{n} of {n} stars|{n}-இல் {n} நட்சத்திரங்கள்|{n} में से {n} तारे|{n} من {n} نجوم|{n} из {n} звёзд
+Voucher presets|வவுச்சர் முன்னமைவுகள்|वाउचर प्रीसेट|قوالب السندات|Шаблоны документов
+Voucher tools|வவுச்சர் கருவிகள்|वाउचर टूल|أدوات السند|Инструменты документа
+Saved answers|சேமித்த பதில்கள்|सहेजे गए जवाब|الإجابات المحفوظة|Сохранённые ответы
+Delete message|செய்தியை நீக்கு|संदेश हटाएँ|حذف الرسالة|Удалить сообщение
+Close the year|ஆண்டை மூடு|वर्ष बंद करें|أغلق السنة|Закрыть год
+Reopen the year|ஆண்டை மீண்டும் திற|वर्ष फिर खोलें|أعد فتح السنة|Открыть год снова
+Archive the year|ஆண்டைக் காப்பகப்படுத்து|वर्ष संग्रह में रखें|أرشف السنة|Отправить год в архив
+Delete rule|விதியை நீக்கு|नियम हटाएँ|حذف القاعدة|Удалить правило
+Void it|செல்லாததாக்கு|रद्द करें|ألغِه|Аннулировать
+Remove person|நபரை நீக்கு|व्यक्ति हटाएँ|إزالة الشخص|Убрать человека
+Keep access|அணுகலை வைத்திரு|पहुँच रहने दें|أبقِ الوصول|Оставить доступ
+Replace the books|கணக்குப் புத்தகத்தை மாற்று|बहियाँ बदलें|استبدل الدفاتر|Заменить книги
+Remove asset|சொத்தை நீக்கு|संपत्ति हटाएँ|إزالة الأصل|Убрать актив
+Save the date|தேதியைச் சேமி|तारीख सहेजें|احفظ التاريخ|Сохранить дату
+Delete attachment|இணைப்பை நீக்கு|अटैचमेंट हटाएँ|حذف المرفق|Удалить вложение
+Delete document|ஆவணத்தை நீக்கு|दस्तावेज़ हटाएँ|حذف المستند|Удалить документ
+Delete voucher|வவுச்சரை நீக்கு|वाउचर हटाएँ|حذف السند|Удалить документ
+Remove currency|நாணயத்தை நீக்கு|मुद्रा हटाएँ|إزالة العملة|Убрать валюту
+Delete scenario|சூழலை நீக்கு|परिदृश्य हटाएँ|حذف السيناريو|Удалить сценарий
+Post to the books|கணக்கில் பதிவு செய்|बहियों में पोस्ट करें|رحّل إلى الدفاتر|Провести в учёте
+Set the limit|வரம்பை அமை|सीमा तय करें|حدّد السقف|Задать лимит
+Save preset|முன்னமைவைச் சேமி|प्रीसेट सहेजें|احفظ القالب|Сохранить шаблон
+Save view|பார்வையைச் சேமி|दृश्य सहेजें|احفظ العرض|Сохранить вид
+Stop the link|இணைப்பை நிறுத்து|लिंक बंद करें|أوقف الرابط|Отключить ссылку
+Delete list|பட்டியலை நீக்கு|सूची हटाएँ|حذف القائمة|Удалить список
+Delete project|திட்டத்தை நீக்கு|प्रोजेक्ट हटाएँ|حذف المشروع|Удалить проект
+Put back|திரும்ப வை|वापस रखें|أعده|Вернуть
+Remove hours|மணிநேரத்தை நீக்கு|घंटे हटाएँ|إزالة الساعات|Убрать часы
+Save balance|இருப்பைச் சேமி|शेष सहेजें|احفظ الرصيد|Сохранить остаток
+Sign them out|அவர்களை வெளியேற்று|उन्हें साइन आउट करें|أخرجهم|Завершить их сеанс
+Download unlocked|பூட்டில்லாமல் பதிவிறக்கு|बिना लॉक के डाउनलोड करें|نزّل دون قفل|Скачать без защиты
+Yes, make the file|ஆம், கோப்பை உருவாக்கு|हाँ, फ़ाइल बनाएँ|نعم، أنشئ الملف|Да, создать файл
+Remove cheque|காசோலையை நீக்கு|चेक हटाएँ|إزالة الشيك|Убрать чек
+Yes, post it|ஆம், பதிவு செய்|हाँ, पोस्ट करें|نعم، رحّله|Да, провести
+On a computer? Scan this with your phone’s UPI app.|கணினியிலா? உங்கள் தொலைபேசியின் UPI செயலியால் இதை ஸ்கேன் செய்யுங்கள்.|कंप्यूटर पर हैं? अपने फ़ोन के UPI ऐप से इसे स्कैन करें।||
+Checked {n} payments/purchases since {x}.|{x} முதல் {n} பணம்/கொள்முதல்கள் சரிபார்க்கப்பட்டன.|{x} से {n} भुगतान/खरीद जाँचे गए।|فُحصت {n} مدفوعات/مشتريات منذ {x}.|Проверено платежей и закупок с {x}: {n}.
+Editing voucher dated {x}|{x} தேதியிட்ட வவுச்சரைத் திருத்துகிறீர்கள்|{x} का वाउचर संपादित हो रहा है|تعديل سند بتاريخ {x}|Правка документа от {x}
+Return for {m}|{m} அறிக்கை|{m} का रिटर्न|إقرار {m}|Декларация за {m}
+Already paid for {m}|{m}-க்கு ஏற்கெனவே கொடுத்தாயிற்று|{m} का भुगतान हो चुका|مدفوع بالفعل عن {m}|Уже выплачено за {m}
+Salary information file (SIF) — {m}|சம்பளத் தகவல் கோப்பு (SIF) — {m}|वेतन जानकारी फ़ाइल (SIF) — {m}|ملف معلومات الرواتب (SIF) — {m}|Файл зарплаты (SIF) — {m}
+Paid {m}|{m} கொடுத்தாயிற்று|{m} भुगतान हुआ|دُفع عن {m}|Выплачено за {m}
+Mark the ones already filed in GST.|ஏற்கெனவே தாக்கல் செய்தவற்றை GST பகுதியில் குறியிடுங்கள்.|जो भरे जा चुके हैं उन्हें GST में चिह्नित करें।||
+{n} of {n} filed →|{n}-இல் {n} தாக்கல் →|{n} में से {n} भरे →|قُدّم {n} من {n} →|Подано {n} из {n} →
+The lines show here as soon as the calculator above is filled in.|மேலுள்ள கணிப்பானை நிரப்பியதும் வரிகள் இங்கே தோன்றும்.|ऊपर का कैलकुलेटर भरते ही लाइनें यहाँ दिखेंगी।|تظهر الأسطر هنا بمجرد تعبئة الحاسبة أعلاه.|Строки появятся здесь, как только вы заполните калькулятор выше.
+The item list gives the value of the stock. What the ledgers do not show yet is added in the reports. No entry is posted, and the Trial Balance shows the entries only.|இருப்பின் மதிப்பைப் பொருள் பட்டியல் தருகிறது. லெட்ஜர்கள் இன்னும் காட்டாதது அறிக்கைகளில் சேர்க்கப்படும். எந்தப் பதிவும் செய்யப்படாது; சோதனை இருப்பு (Trial Balance) பதிவுகளை மட்டுமே காட்டும்.|स्टॉक का मूल्य आइटम सूची से आता है। जो लेजर अभी नहीं दिखाते वह रिपोर्ट में जोड़ा जाता है। कोई प्रविष्टि पोस्ट नहीं होती, और ट्रायल बैलेंस केवल प्रविष्टियाँ दिखाता है।|قائمة الأصناف تعطي قيمة المخزون. ما لا تظهره الحسابات بعد يُضاف في التقارير. لا يُرحَّل أي قيد، وميزان المراجعة يعرض القيود فقط.|Стоимость запасов берётся из списка товаров. То, чего ещё нет на счетах, добавляется в отчётах. Проводок не создаётся, а оборотная ведомость показывает только записи.
+The stock ledgers give the value of the stock. The item list is not added.|இருப்பின் மதிப்பை இருப்பு லெட்ஜர்கள் தருகின்றன. பொருள் பட்டியல் சேர்க்கப்படாது.|स्टॉक का मूल्य स्टॉक लेजर से आता है। आइटम सूची नहीं जोड़ी जाती।|حسابات المخزون تعطي قيمة المخزون. لا تُضاف قائمة الأصناف.|Стоимость запасов берётся со счетов запасов. Список товаров не добавляется.
+There is stock, but no cost of sales in this period, so Inventory Turnover and Days Inventory Outstanding are not worked out.|இருப்பு உள்ளது, ஆனால் இந்தக் காலத்தில் விற்பனைச் செலவு இல்லை; அதனால் இருப்புச் சுழற்சியும் இருப்பு நாட்களும் கணக்கிடப்படவில்லை.|स्टॉक है, पर इस अवधि में बिक्री की लागत नहीं है, इसलिए स्टॉक टर्नओवर और स्टॉक के दिन नहीं निकाले गए।|يوجد مخزون لكن لا توجد تكلفة مبيعات في هذه الفترة، لذلك لم يُحسب دوران المخزون وأيام المخزون.|Запасы есть, но себестоимости продаж за этот период нет, поэтому оборачиваемость и дни запасов не рассчитаны.
+(Increase) / decrease in inventories|இருப்பு (அதிகரிப்பு) / குறைவு|स्टॉक में (वृद्धि) / कमी|(زيادة) / نقص في المخزون|(Увеличение) / уменьшение запасов
+Changes in inventories|இருப்பில் மாற்றங்கள்|स्टॉक में बदलाव|التغيرات في المخزون|Изменение запасов
+Professional tax|தொழில் வரி|प्रोफ़ेशनल टैक्स||
+TDS on salary|சம்பளத்தின் மீதான TDS|वेतन पर TDS||
+Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off and nothing is dropped from it. The older entries are in an archive of this company; this page, the search and the downloads read both.|உருவாக்கிய, திருத்திய, நீக்கிய ஒவ்வொரு வவுச்சரும் நேரம், பயனர், முன்/பின் தொகைகளுடன் பதிவாகும்; ஒவ்வொன்றும் முந்தையதுடன் முத்திரையிடப்படும். பதிவை நிறுத்த முடியாது, எதுவும் அதிலிருந்து நீக்கப்படாது. பழையவை இந்த நிறுவனத்தின் காப்பகத்தில் உள்ளன; இந்தப் பக்கம், தேடல், பதிவிறக்கங்கள் இரண்டையும் படிக்கும்.|हर बना, बदला या हटाया वाउचर समय, उपयोगकर्ता और पहले/बाद के आँकड़ों के साथ दर्ज होता है, और हर एंट्री पिछली से सील होती है। लॉग बंद नहीं हो सकता और उससे कुछ हटाया नहीं जाता। पुरानी एंट्री इस कंपनी के संग्रह में हैं; यह पेज, खोज और डाउनलोड दोनों पढ़ते हैं।|يُسجَّل كل سند يُنشأ أو يُعدَّل أو يُحذف مع الوقت والمستخدم والأرقام قبل وبعد، وكل قيد مختوم بما قبله. لا يمكن إيقاف السجل ولا يُحذف منه شيء. القيود الأقدم في أرشيف هذه الشركة؛ وتقرأ هذه الصفحة والبحث والتنزيلات كليهما.|Каждое создание, изменение или удаление документа записывается со временем, пользователем и суммами до и после, и каждая запись скреплена с предыдущей. Журнал нельзя отключить, и из него ничего не удаляется. Более старые записи хранятся в архиве этой компании; эта страница, поиск и выгрузки читают и то и другое.
+Running payroll posts one Journal voucher per employee for the month: the shared "{x}" ledger (Indirect Expenses) is debited with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, the ledger of each authority is credited with what is owed to it, other deductions go to "{x}", and "{x}" is credited with any loan EMI recovered. If {x} apply, "{x}" is also debited, and the same ledgers of the authorities are credited, for the company's own contribution. {x}|சம்பளத்தை இயக்கினால் ஒவ்வொரு ஊழியருக்கும் அந்த மாதம் ஒரு ஜர்னல் வவுச்சர் பதியும்: பொதுவான "{x}" லெட்ஜர் (மறைமுகச் செலவு) மொத்தச் சம்பளத்துக்குப் பற்று; தேர்ந்த பணம் செலுத்தும் லெட்ஜர் கைக்கு வரும் சம்பளத்துக்கு வரவு; ஒவ்வோர் அதிகாரியின் லெட்ஜரும் அவர்களுக்குச் செலுத்த வேண்டியதற்கு வரவு; பிற பிடித்தங்கள் "{x}"-க்கும், வசூலித்த கடன் தவணை "{x}"-க்கும் செல்லும். {x} இருந்தால், நிறுவனத்தின் பங்குக்கு "{x}" பற்று, அதே அதிகாரிகளின் லெட்ஜர்கள் வரவு. {x}|वेतन चलाने पर हर कर्मचारी का महीने का एक जर्नल वाउचर बनता है: साझा "{x}" लेजर (अप्रत्यक्ष खर्च) सकल वेतन से डेबिट, चुना भुगतान लेजर हाथ में आने वाले वेतन से क्रेडिट, हर विभाग का लेजर उसे देय रकम से क्रेडिट, बाकी कटौतियाँ "{x}" में, और वसूली गई ऋण EMI "{x}" में जाती है। {x} लागू हो तो कंपनी के अपने हिस्से के लिए "{x}" भी डेबिट होता है और उन्हीं विभागों के लेजर क्रेडिट होते हैं। {x}|تشغيل الرواتب يُنشئ قيد يومية واحدًا لكل موظف في الشهر: يُدين الحساب المشترك "{x}" (مصروفات غير مباشرة) بإجمالي راتبه، ويُدان حساب الدفع المختار بصافي راتبه، ويُدان حساب كل جهة بما هو مستحق لها، وتذهب الاستقطاعات الأخرى إلى "{x}"، ويُدان "{x}" بأي قسط سلفة مسترد. إذا انطبقت {x} يُدين أيضًا "{x}" وتُدان حسابات الجهات نفسها عن حصة الشركة. {x}|При расчёте зарплаты на каждого сотрудника создаётся одна проводка за месяц: по дебету общий счёт "{x}" (косвенные расходы) на начисленную сумму, по кредиту выбранный счёт оплаты на сумму к выдаче, счёт каждого ведомства на сумму долга перед ним, прочие удержания на "{x}", а возврат займа на "{x}". Если действуют {x}, по дебету также идёт "{x}", а по кредиту те же счета ведомств на взносы компании. {x}
+Running payroll posts one Journal voucher per employee for the month: the shared "{x}" ledger (Indirect Expenses) is debited (pay it through WPS — see the WPS tab) with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, the ledger of each authority is credited with what is owed to it, other deductions go to "{x}", and "{x}" is credited with any loan EMI recovered. If {x} apply, "{x}" is also debited, and the same ledgers of the authorities are credited, for the company's own contribution. {x}|||تشغيل الرواتب يُنشئ قيد يومية واحدًا لكل موظف في الشهر: يُدين الحساب المشترك "{x}" (مصروفات غير مباشرة) بإجمالي راتبه (ادفعه عبر WPS — انظر تبويب WPS)، ويُدان حساب الدفع المختار بصافي راتبه، ويُدان حساب كل جهة بما هو مستحق لها، وتذهب الاستقطاعات الأخرى إلى "{x}"، ويُدان "{x}" بأي قسط سلفة مسترد. إذا انطبقت {x} يُدين أيضًا "{x}" وتُدان حسابات الجهات نفسها عن حصة الشركة. {x}|
+Every employee's name and amount shows as its own line in these ledgers' statements, and all reports (P&L, Trial Balance, Cash/Bank Book) pick it up automatically. Use "Void" on a payslip to reverse just that employee's entry for the month — it deletes the linked voucher and restores any loan balance it had recovered. The Bank Transfer File is a plain CSV (Beneficiary Name, Account Number, {x}, Bank Name, Amount, Narration) for the month's take-home pay, ready to upload to most banks' bulk NEFT/RTGS portals — employees missing bank details are skipped and listed in a warning.|ஒவ்வொரு ஊழியரின் பெயரும் தொகையும் இந்த லெட்ஜர்களில் தனி வரியாகத் தெரியும்; எல்லா அறிக்கைகளிலும் (P&L, Trial Balance, Cash/Bank Book) தானாகச் சேரும். ஒருவரின் பதிவை மட்டும் திரும்பப் பெற, சம்பளச் சீட்டில் "ரத்து" பயன்படுத்துங்கள் — இணைந்த வவுச்சர் நீங்கி, வசூலித்த கடன் இருப்பு மீளும். வங்கிப் பரிமாற்றக் கோப்பு எளிய CSV (Beneficiary Name, Account Number, {x}, Bank Name, Amount, Narration); பெரும்பாலான வங்கிகளின் மொத்த NEFT/RTGS தளங்களில் பதிவேற்றலாம் — வங்கி விவரம் இல்லாதவர்கள் விடப்பட்டு எச்சரிக்கையில் பட்டியலிடப்படுவார்கள்.|हर कर्मचारी का नाम और रकम इन लेजर में अलग पंक्ति में दिखती है और सभी रिपोर्ट (P&L, Trial Balance, Cash/Bank Book) में अपने आप जुड़ती है। सिर्फ़ एक कर्मचारी की एंट्री उलटने के लिए वेतन पर्ची पर "रद्द" करें — जुड़ा वाउचर हटता है और वसूला ऋण शेष लौटता है। बैंक ट्रांसफ़र फ़ाइल एक सादी CSV है (Beneficiary Name, Account Number, {x}, Bank Name, Amount, Narration), ज़्यादातर बैंकों के NEFT/RTGS पोर्टल पर अपलोड के लिए तैयार — जिनके बैंक विवरण नहीं हैं वे छोड़े जाते हैं और चेतावनी में दिखते हैं।|يظهر اسم كل موظف ومبلغه في سطر مستقل في كشوف هذه الحسابات، وتأخذه كل التقارير تلقائيًا. استخدم «إلغاء» في قسيمة الراتب لعكس قيد ذلك الموظف وحده — فيُحذف السند المرتبط ويعود رصيد السلفة المسترد. ملف التحويل البنكي ملف CSV بسيط (Beneficiary Name, Account Number, {x}, Bank Name, Amount, Narration) لصافي رواتب الشهر، جاهز للرفع إلى بوابات التحويل الجماعي في معظم البنوك — ومن تنقصه بيانات البنك يُترك ويظهر في تنبيه.|Имя и сумма каждого сотрудника показаны отдельной строкой в выписках этих счетов, и все отчёты учитывают их автоматически. Чтобы отменить запись только одного сотрудника, нажмите «Аннулировать» в расчётном листке: связанный документ удалится, а возвращённый остаток займа восстановится. Файл для банка — обычный CSV (Beneficiary Name, Account Number, {x}, Bank Name, Amount, Narration) с суммами к выдаче за месяц; его можно загрузить в большинство банков. Сотрудники без банковских данных пропускаются и перечисляются в предупреждении.
+ABC Analysis — Trailing 12-Month Consumption Value|ABC பகுப்பாய்வு — கடந்த 12 மாதப் பயன்பாட்டு மதிப்பு|ABC विश्लेषण — पिछले 12 महीनों की खपत का मूल्य||
+Class A — Tight Control|வகுப்பு A — கண்டிப்பான கட்டுப்பாடு|वर्ग A — सख़्त नियंत्रण||
+Class B — Moderate Control|வகுப்பு B — மிதமான கட்டுப்பாடு|वर्ग B — मध्यम नियंत्रण||
+Class C — Loose Control|வகுப்பு C — தளர்வான கட்டுப்பாடு|वर्ग C — ढीला नियंत्रण||
+{n} items|{n} பொருள்கள்|{n} आइटम||
+{n} item|{n} பொருள்|{n} आइटम||
+{x} ({n}% of value)|{x} (மதிப்பில் {n}%)|{x} (मूल्य का {n}%)||
+Qty Sold (12mo)|விற்ற அளவு (12 மாதம்)|बिकी मात्रा (12 माह)||
+Consumption Value|பயன்பாட்டு மதிப்பு|खपत का मूल्य||
+Cumulative %|திரண்ட %|संचयी %||
+Classic 80/20 inventory classification: items are ranked by trailing 12-month consumption value (quantity sold × current average cost) and bucketed by cumulative share of total value — Class A is the vital few items making up roughly the first 70% of value (count tightly, review often), Class B the next ~20%, Class C the long tail of low-value items (loose control, infrequent counts are fine). Items with no sale in the last 12 months aren't ranked. A read-only classification report — it doesn't change reorder levels, costing, or anything posted to your ledgers.|80/20 இருப்பு வகைப்படுத்தல்: கடந்த 12 மாதப் பயன்பாட்டு மதிப்பின்படி (விற்ற அளவு × இன்றைய சராசரி விலை) பொருள்கள் வரிசைப்படுத்தப்படும். வகுப்பு A — மொத்த மதிப்பில் முதல் 70% வரும் சில முக்கியப் பொருள்கள் (அடிக்கடி எண்ணிப் பாருங்கள்); வகுப்பு B — அடுத்த சுமார் 20%; வகுப்பு C — குறைந்த மதிப்புள்ள பல பொருள்கள் (எப்போதாவது எண்ணினால் போதும்). கடந்த 12 மாதத்தில் விற்காத பொருள்கள் சேர்க்கப்படாது. இது பார்ப்பதற்கான அறிக்கை மட்டுமே; லெட்ஜர்களில் எதையும் மாற்றாது.|80/20 स्टॉक वर्गीकरण: आइटम पिछले 12 महीनों की खपत के मूल्य (बिकी मात्रा × मौजूदा औसत लागत) से क्रम में रखे जाते हैं। वर्ग A — कुछ अहम आइटम जो मूल्य का पहला 70% बनाते हैं (कसकर गिनें, बार-बार देखें); वर्ग B — अगला लगभग 20%; वर्ग C — कम मूल्य के बहुत से आइटम (कभी-कभार गिनना काफ़ी है)। पिछले 12 महीनों में न बिके आइटम शामिल नहीं होते। यह केवल देखने की रिपोर्ट है; लेजर में कुछ नहीं बदलती।||
+Reference {x} and amount match|குறிப்பு எண் {x} மற்றும் தொகை பொருந்துகின்றன|संदर्भ {x} और रकम मेल खाते हैं|المرجع {x} والمبلغ متطابقان|Совпадают номер {x} и сумма`.split('\n').map(r => r.split('|'));/*<TR143*/
+const rbTr143 = (() => { let M = null; const B = { n:'(\\d[\\d.,\u202f\u00a0]*)', x:'(.+?)', m:'((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* 20\\d\\d)' };
   return (t, lang) => {
-    const c = { ta:1, hi:2, ar:3, ru:4 }[lang]; if(!c || t.length > 900) return null;
-    if(!M){ M = { m:new Map(), re:[] }; RB_TR143.forEach(r => { if(!/\{[nx]\}/.test(r[0])) return void M.m.set(r[0], r); const ty = [], lead = r[0].split('{')[0]; M.re.push({ r, ty, lead, re:new RegExp('^' + r[0].replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{([nx])\}/g, (_, k) => { ty.push(k); return B[k]; }) + '$') }); }); }
+    const c = { ta:1, hi:2, ar:3, ru:4 }[lang]; if(!c || t.length > 2400) return null;
+    if(!M){ M = { m:new Map(), re:[] }; RB_TR143.forEach(r => { if(!/\{[nxm]\}/.test(r[0])) return void M.m.set(r[0], r); const ty = [], lead = r[0].split('{')[0]; M.re.push({ r, ty, lead, re:new RegExp('^' + r[0].replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{([nxm])\}/g, (_, k) => { ty.push(k); return B[k]; }) + '$') }); }); }
     const h = M.m.get(t); if(h) return h[c] || null;
-    for(const { r, ty, lead, re } of M.re){ if(lead && !t.startsWith(lead)) continue; const g = re.exec(t); if(!g || !r[c]) continue; const v = { n:[], x:[] }; ty.forEach((k, i) => v[k].push(k==='x' ? rbTrOne(g[i + 1]) || g[i + 1] : g[i + 1])); return r[c].replace(/\{([nx])\}/g, (_, k) => v[k].shift()); }
+    for(const { r, ty, lead, re } of M.re){ if(lead && !t.startsWith(lead)) continue; const g = re.exec(t); if(!g || !r[c]) continue; const v = { n:[], x:[], m:[] }; ty.forEach((k, i) => v[k].push(k==='n' ? g[i + 1] : rbTrOne(g[i + 1]) || g[i + 1])); return r[c].replace(/\{([nxm])\}/g, (_, k) => v[k].shift()); }
     return null;
   }; })();
 rbTrOne = (o => function(s){ return rbLang!=='en' && rbTr143(String(s).replace(/\s+/g, ' ').trim(), rbLang) || o.apply(this, arguments); })(rbTrOne);
@@ -113627,7 +113877,6 @@ Paid Via|செலுத்திய வழி|भुगतान का मा�
 Payslip|சம்பளச் சீட்டு|वेतन पर्ची
 View in Salary Ledger|சம்பள லெட்ஜரில் பார்|वेतन लेजर में देखें
 Show 50 more (419 not shown)|மேலும் 50 காட்டு (419 காட்டப்படவில்லை)|50 और दिखाएँ (419 नहीं दिखे)
-Running payroll posts one Journal voucher per employee for the month: the shared "Employee Salary" ledger (Indirect Expenses) is debited with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, "Salary Deductions Payable" is credited with anything withheld (PF/ESI/PT/TDS/other), and "Employee Loans & Advances" is credited with any loan EMI recovered. If Employer PF/ESI apply, "Employer PF & ESI Contributions" is also debited and "Employer Contributions Payable" credited for the company's own contribution. Every employee's name and amount shows as its own line in these ledgers' statements, and all reports (P&L, Trial Balance, Cash/Bank Book) pick it up automatically. Use "Void" on a payslip to reverse just that employee's entry for the month — it deletes the linked voucher and restores any loan balance it had recovered. The Bank Transfer File is a plain CSV (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration) for the month's take-home pay, ready to upload to most banks' bulk NEFT/RTGS portals — employees missing bank details are skipped and listed in a warning.|சம்பளத்தை இயக்கினால் ஒவ்வொரு ஊழியருக்கும் ஒரு ஜர்னல் வவுச்சர் பதியும்: பொதுவான "Employee Salary" லெட்ஜர் (மறைமுகச் செலவு) மொத்தச் சம்பளத்துக்கு டெபிட், தேர்ந்த வங்கி/ரொக்க லெட்ஜர் கைக்கு வருவதற்குக் கிரெடிட், பிடித்தவை (PF/ESI/PT/TDS/பிற) "Salary Deductions Payable"-க்குக் கிரெடிட், வசூலித்த EMI "Employee Loans & Advances"-க்குக் கிரெடிட். நிறுவன PF/ESI இருந்தால் "Employer PF & ESI Contributions" டெபிட், "Employer Contributions Payable" கிரெடிட். ஒவ்வொருவரின் பெயரும் தொகையும் தனி வரியாகத் தெரியும்; எல்லா அறிக்கைகளிலும் தானாகச் சேரும். ஒருவரின் பதிவை மட்டும் திரும்பப் பெற சீட்டில் "ரத்து" பயன்படுத்துங்கள் — இணைந்த வவுச்சர் நீங்கி, வசூலித்த கடன் இருப்பு மீளும். வங்கிப் பரிமாற்றக் கோப்பு எளிய CSV (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration); பெரும்பாலான வங்கிகளின் மொத்த NEFT/RTGS தளங்களில் பதிவேற்றலாம் — வங்கி விவரம் இல்லாதவர்கள் எச்சரிக்கையில் பட்டியலிடப்படுவார்கள்.|वेतन चलाने पर हर कर्मचारी का महीने का एक जर्नल वाउचर बनता है: साझा "Employee Salary" लेजर (अप्रत्यक्ष खर्च) सकल वेतन से डेबिट, चुना भुगतान लेजर हाथ में आने वाले वेतन से क्रेडिट, कटी रकम (PF/ESI/PT/TDS/अन्य) "Salary Deductions Payable" में क्रेडिट, और वसूली EMI "Employee Loans & Advances" में क्रेडिट। नियोक्ता PF/ESI लागू हो तो "Employer PF & ESI Contributions" डेबिट और "Employer Contributions Payable" क्रेडिट होता है। हर कर्मचारी का नाम और रकम अलग पंक्ति में दिखती है और सभी रिपोर्ट में अपने आप जुड़ती है। सिर्फ़ एक कर्मचारी की एंट्री उलटने के लिए पर्ची पर "रद्द" करें — जुड़ा वाउचर हटता है और वसूला ऋण शेष लौटता है। बैंक ट्रांसफ़र फ़ाइल एक सादी CSV है (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration), ज़्यादातर बैंकों के NEFT/RTGS पोर्टल पर अपलोड के लिए तैयार — जिनके बैंक विवरण नहीं हैं वे चेतावनी में दिखते हैं।
 All Years (use the "All years"/year selector above to change this)|எல்லா ஆண்டுகள் (மேலே உள்ள ஆண்டுத் தேர்வால் மாற்றலாம்)|सभी साल (बदलने के लिए ऊपर साल चुनें)
 Departmental Cost Summary|துறை வாரிச் செலவுச் சுருக்கம்|विभाग के हिसाब से लागत
 Department|துறை|विभाग
@@ -116756,7 +117005,6 @@ basic + {a} added back|அடிப்படை + {a} மீண்டும் �
 After 1 year (fixed-term)|1 ஆண்டுக்குப் பின் (நிலையான காலப் பணி)|1 साल बाद (निश्चित अवधि)
 Restored from a backup|காப்பு நகலிலிருந்து மீட்டது|बैकअप से वापस लाया
 Saved with no change|மாற்றமின்றிச் சேமித்தது|बिना बदलाव सहेजा
-Every voucher created, edited or deleted is recorded with the time, the user and the before/after figures, and each entry is sealed to the one before it. The log cannot be switched off. The app keeps the latest 1,000 entries — download the Excel copy each month and keep it with your records.|உருவாக்கிய, திருத்திய, நீக்கிய ஒவ்வொரு வவுச்சரும் நேரம், பயனர், முன்/பின் தொகைகளுடன் பதிவாகும்; ஒவ்வொன்றும் முந்தையதுடன் முத்திரையிடப்படும். பதிவை நிறுத்த முடியாது. சமீபத்திய 1,000 பதிவுகள் இங்கே இருக்கும் — மாதந்தோறும் Excel நகலைப் பதிவிறக்கி வைக்கவும்.|हर बना, बदला या हटाया वाउचर समय, उपयोगकर्ता और पहले/बाद के आँकड़ों के साथ दर्ज होता है, और हर एंट्री पिछली से सील होती है। लॉग बंद नहीं हो सकता। ऐप सबसे नई 1,000 एंट्री रखता है — हर महीने Excel कॉपी डाउनलोड करके रखें।
 What changed|என்ன மாறியது|क्या बदला
 Sealed|முத்திரையிட்டது|सील
 No entries match|பதிவுகள் பொருந்தவில்லை|कोई एंट्री नहीं मिली
@@ -119152,7 +119400,6 @@ Checked {a} payments/purchases since {b}.|{b} முதல் {a} செலு�
 Checked {a} payment/purchase since {b}.|{b} முதல் {a} செலுத்தல்/கொள்முதல் சரிபார்க்கப்பட்டது.|{b} से {a} भुगतान/खरीद जाँचा।
 {a} line already ticked from an earlier upload or import.|முந்தைய பதிவேற்றம் அல்லது இறக்குமதியில் {a} வரி ஏற்கனவே குறிக்கப்பட்டது.|{a} पंक्ति पहले के अपलोड या आयात से मिली हुई है।
 {a} lines already ticked from an earlier upload or import.|முந்தைய பதிவேற்றம் அல்லது இறக்குமதியில் {a} வரிகள் ஏற்கனவே குறிக்கப்பட்டன.|{a} पंक्तियाँ पहले के अपलोड या आयात से मिली हुई हैं।
-Running payroll posts one Journal voucher per employee for the month: the shared "{a}" ledger (Indirect Expenses) is debited with that employee's gross pay, the chosen Pay From ledger is credited with their take-home pay, "{b}" is credited with anything withheld (PF/ESI/PT/TDS/other), and "{c}" is credited with any loan EMI recovered. If Employer PF/ESI apply, "{d}" is also debited and "{e}" credited for the company's own contribution. Every employee's name and amount shows as its own line in these ledgers' statements, and all reports (P&L, Trial Balance, Cash/Bank Book) pick it up automatically. Use "Void" on a payslip to reverse just that employee's entry for the month — it deletes the linked voucher and restores any loan balance it had recovered. The Bank Transfer File is a plain CSV (Beneficiary Name, Account Number, IFSC, Bank Name, Amount, Narration) for the month's take-home pay, ready to upload to most banks' bulk NEFT/RTGS portals — employees missing bank details are skipped and listed in a warning.|சம்பளம் இயக்கினால் ஒவ்வொரு ஊழியருக்கும் அந்த மாதம் ஒரு ஜர்னல் வவுச்சர் பதிவாகும்: "{a}" லெட்ஜரில் (மறைமுகச் செலவுகள்) மொத்தச் சம்பளம் பற்று; தேர்ந்த வங்கி அல்லது ரொக்க லெட்ஜரில் கைக்கு வரும் சம்பளம் வரவு; "{b}" லெட்ஜரில் பிடித்தங்கள் (PF/ESI/PT/TDS/மற்றவை) வரவு; "{c}" லெட்ஜரில் வசூலித்த கடன் தவணை வரவு. முதலாளி PF/ESI இருந்தால் நிறுவனப் பங்குக்கு "{d}" பற்று, "{e}" வரவு. ஒவ்வொரு ஊழியரின் பெயரும் தொகையும் இந்த லெட்ஜர்களில் தனி வரியாக வரும்; எல்லா அறிக்கைகளும் (P&L, இருப்பாய்வு, ரொக்க/வங்கிப் புத்தகம்) தானாக எடுத்துக்கொள்ளும். ஒரு ஊழியரின் பதிவை மட்டும் திருப்ப சம்பளச் சீட்டில் உள்ள ரத்து பொத்தானைப் பயன்படுத்தவும் — இணைந்த வவுச்சர் நீங்கி, வசூலித்த கடன் இருப்பு திரும்பும். வங்கிப் பரிமாற்றக் கோப்பு எளிய CSV (பெயர், கணக்கு எண், IFSC, வங்கி, தொகை, விளக்கம்); பெரும்பாலான வங்கிகளின் NEFT/RTGS தளங்களில் பதிவேற்றலாம் — வங்கி விவரம் இல்லாதவர்கள் விடப்பட்டு எச்சரிக்கையில் காட்டப்படுவர்.|पेरोल चलाने पर महीने के लिए हर कर्मचारी का एक जर्नल वाउचर बनता है: "{a}" लेजर (अप्रत्यक्ष खर्च) में कुल वेतन डेबिट; चुने बैंक या नकद लेजर में हाथ का वेतन क्रेडिट; "{b}" में कटौतियाँ (PF/ESI/PT/TDS/अन्य) क्रेडिट; और "{c}" में वसूली कर्ज़ किस्त क्रेडिट। नियोक्ता PF/ESI लागू हो तो कंपनी के हिस्से का "{d}" डेबिट और "{e}" क्रेडिट। हर कर्मचारी का नाम और रकम इन लेजर में अलग पंक्ति में दिखते हैं, और सभी रिपोर्ट (P&L, ट्रायल बैलेंस, नकद/बैंक बही) अपने आप लेती हैं। केवल एक कर्मचारी की एंट्री उलटने के लिए पेस्लिप पर रद्द करें दबाएँ — जुड़ा वाउचर हटता है और वसूला कर्ज़ शेष लौट आता है। बैंक ट्रांसफ़र फ़ाइल सादी CSV है (नाम, खाता नंबर, IFSC, बैंक, रकम, विवरण), जो ज़्यादातर बैंकों के NEFT/RTGS पोर्टल पर अपलोड हो सकती है — जिनका बैंक विवरण नहीं है वे छोड़े जाते हैं और चेतावनी में दिखते हैं।
 Table 14: sales made through an e-commerce operator (Amazon, Flipkart, Swiggy …). Mark the operator's ledger and its GSTIN; choose whether the operator collects TCS (Sec 52) or pays the tax itself (Sec 9(5)). The GSTR-1 file then carries the "supeco" table. From {a} ({b}), an operator that only processes payments, advertises, or redirects buyers for a flat fee is not liable — choose “not liable” and those sales go in the normal tables.|அட்டவணை 14: மின்வணிக இயக்குநர் (Amazon, Flipkart, Swiggy …) வழியாகச் செய்த விற்பனை. இயக்குநரின் லெட்ஜரையும் GSTIN-ஐயும் குறிக்கவும்; அவர் TCS வசூலிக்கிறாரா (Sec 52) அல்லது வரியைத் தானே செலுத்துகிறாரா (Sec 9(5)) எனத் தேர்ந்தெடுக்கவும். பின் GSTR-1 கோப்பில் "supeco" அட்டவணை வரும். {a} முதல் ({b}), கட்டணம் செயலாக்கும், விளம்பரம் செய்யும், அல்லது நிலையான கட்டணத்துக்கு வாங்குபவரைத் திருப்பிவிடும் இயக்குநருக்குப் பொறுப்பில்லை — “பொறுப்பில்லை” தேர்ந்தால் அந்த விற்பனை வழக்கமான அட்டவணைகளில் சேரும்.|तालिका 14: ई-कॉमर्स ऑपरेटर (Amazon, Flipkart, Swiggy …) से हुई बिक्री। ऑपरेटर का लेजर और GSTIN चुनें; बताएँ कि वह TCS लेता है (Sec 52) या कर खुद चुकाता है (Sec 9(5))। फिर GSTR-1 फ़ाइल में "supeco" तालिका आती है। {a} से ({b}), जो ऑपरेटर केवल भुगतान संभालता है, विज्ञापन करता है, या तय फ़ीस पर खरीदार भेजता है, वह देनदार नहीं — “देनदार नहीं” चुनें तो वह बिक्री सामान्य तालिकाओं में जाती है।
 , paid in foreign currency (or rupees where RBI allows), are a|, வெளிநாட்டு நாணயத்தில் (RBI அனுமதித்தால் ரூபாயில்) செலுத்தினால், இது:|, विदेशी मुद्रा (या RBI की अनुमति पर रुपये) में भुगतान हो तो यह है:
 — zero-rated, GSTR-1 Table 6B (new s.16 Explanation).|— பூஜ்ய விகிதம், GSTR-1 அட்டவணை 6B (புதிய s.16 விளக்கம்).|— शून्य दर, GSTR-1 तालिका 6B (नया s.16 स्पष्टीकरण)।

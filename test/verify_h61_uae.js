@@ -54,7 +54,7 @@ let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; con
   ok(v201.b8===v201.sum && Math.abs(v201.net - v201.moves) < 0.01 && Math.abs(v201.net - v201.sAmt) < 0.01, 'VAT 201: box 8 adds up, box 14 equals the VAT ledgers and the settlement posted: ' + JSON.stringify({ net:v201.net, moves:v201.moves, s:v201.sAmt }));
   ok(v201.boxes.every(x => x > 0), 'standard-rated sales are split by emirate (1a Abu Dhabi, 1b Dubai, 1c Sharjah, 1d Ajman): ' + v201.boxes.join(', '));
   ok(v201.b4 > 0 && v201.b5 > 0 && v201.b3 > 0 && v201.b6 > 0 && Math.abs(v201.b10 - (v201.b3 + v201.b6)) < 0.01, 'zero-rated (4), exempt (5), reverse charge (3), imports (6) and recoverable reverse charge (10) are all filled');
-  ok(v201.filed && v201.label==='Jul – Sept 2026' && v201.due==='2026-10-28', 'quarterly periods with the due date 28 days after the quarter: ' + v201.label + ' ' + v201.due);
+  ok(v201.filed && v201.label==='Jul – Sep 2026' && v201.due==='2026-10-28', 'quarterly periods with the due date 28 days after the quarter: ' + v201.label + ' ' + v201.due);
   await page.evaluate(() => { view='vat'; uaeUi.vt='return'; uaeUi.per='2026-07'; render(); }); await page.waitForTimeout(300);
   ok(await page.evaluate(() => document.querySelectorAll('.uae-201 tbody tr').length >= 19 && /Standard rated supplies in Dubai/.test(document.querySelector('.uae-201').textContent)), 'the return screen shows every VAT 201 box');
   await page.evaluate(() => document.querySelector('[data-uae-box="1b"]').click()); await page.waitForTimeout(250);

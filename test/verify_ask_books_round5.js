@@ -57,7 +57,7 @@ const UAE = [
   ['Who are my top customers?', a => a.intent === 'top' && a.lang === 'en', 'English ranking stays English'],
 ];
 const US = [
-  ['How much sales tax is due?', a => a.intent === 'taxdue' && /Sales tax due/.test(a.title) && /20 Jan 2027/.test(a.text) && /each state/.test(a.text + a.sources), 'US sales tax due'],
+  ['How much sales tax is due?', a => a.intent === 'taxdue' && /Sales tax due/.test(a.title) && /Jan 20, 2027/.test(a.text) && /each state/.test(a.text + a.sources), 'US sales tax due'],
   ['Anything odd in my books this month?', a => a.intent === 'anomaly' && a.value === '0', 'older outliers stay out of “this month”'],
   ['Anything unusual this year?', a => a.intent === 'anomaly' && Number(a.value) > 0, 'outliers this year'],
   ['What is my VAT position?', a => a.title === 'Sales tax position', 'sales tax position unchanged'],

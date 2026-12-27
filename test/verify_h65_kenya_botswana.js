@@ -84,7 +84,7 @@ const fsz = v => v===null || typeof v==='boolean' ? 1 : typeof v==='number' ? 8 
   ok(await page.evaluate(() => /^PIN of employee,Name,Residential status/.test((window.__dl.pop() || {}).t || '')), 'P10 CSV for iTax');
   await page.evaluate(() => { AF_PAY.tab='p9'; AF_PAY.year='2025'; render(); }); await page.waitForTimeout(200);
   await page.evaluate(() => { window.__prints = []; document.querySelector('[data-afpay-p9]').click(); });
-  ok(await page.evaluate(() => /TAX DEDUCTION CARD \(P9A\) 2025/.test(window.__prints[0] || '') && (window.__prints[0].match(/<tr><td>2025-/g) || []).length===12), 'P9A card for 2025 with 12 months');
+  ok(await page.evaluate(() => /TAX DEDUCTION CARD \(P9A\) 2025/.test(window.__prints[0] || '') && (window.__prints[0].match(/<tr><td>[A-Z][a-z]{2} 2025</g) || []).length===12), 'P9A card for 2025 with 12 months');
   await page.evaluate(() => { const sv = state.salaryVouchers.find(x => x.month==='2026-11'); window.__prints = []; printPayslip(sv.id); });
   ok(await page.evaluate(() => { const h = window.__prints[0] || ''; return /KSh/.test(h) && /SHIF/.test(h) && /Affordable Housing Levy/.test(h) && /PAYE/.test(h) && !/>PF</.test(h) && !/₹/.test(h); }), 'Kenya payslip: PAYE, NSSF, SHIF, Housing Levy in KSh');
   // IFRS
