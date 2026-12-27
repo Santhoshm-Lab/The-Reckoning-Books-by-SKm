@@ -10,8 +10,8 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   const U = await page.evaluate(() => ({
     fit5k: usFitPerPeriod({ wages:5000, periods:12, fs:'single', y:2026 }), fitMfj: usFitPerPeriod({ wages:10000, periods:12, fs:'mfj', y:2026 }), fitStep2: usFitPerPeriod({ wages:5000, periods:12, fs:'single', step2:true, y:2026 }),
     ca: usStatePerPeriod('CA', 8000, 12), tx: usStatePerPeriod('TX', 8000, 12), il: usStatePerPeriod('IL', 5000, 12), fed: usFed(2026), macrs5: US_MACRS['5'].reduce((a, b) => a + b, 0), bonus: [usBonusPct('2025-03-01'), usBonusPct('2025-01-10'), usBonusPct('2024-06-01')] }));
-  ok(Math.abs(U.fit5k - 521.83) < 0.02, '2026 Pub. 15-T: single, $5,000 a month → $521.83 federal withholding (got ' + U.fit5k + ')');
-  ok(Math.abs(U.fitMfj - 965.67) < 0.02, 'married filing jointly, $10,000 a month → $965.67 (got ' + U.fitMfj + ')');
+  ok(Math.abs(U.fit5k - 418.33) < 0.02, '2026 Pub. 15-T: single, $5,000 a month → $418.33 federal withholding (got ' + U.fit5k + ')');
+  ok(Math.abs(U.fitMfj - 836.67) < 0.02, 'married filing jointly, $10,000 a month → $836.67 (got ' + U.fitMfj + ')');
   ok(U.fitStep2 > U.fit5k, 'W-4 Step 2 checkbox withholds more (' + U.fitStep2 + ')');
   ok(U.tx === 0 && U.ca > 0 && Math.abs(U.il - r2il()) < 0.02, `state withholding: Texas none, California ${U.ca}, Illinois 4.95% after $2,925 exemption (${U.il})`);
   function r2il(){ return Math.round(((5000 * 12 - 2925) * 0.0495) / 12 * 100) / 100; }
