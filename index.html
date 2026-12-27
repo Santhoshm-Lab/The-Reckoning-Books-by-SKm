@@ -14601,7 +14601,7 @@ function currentAndPriorFYData(overrideFY){
   const asOfLabel = humanDate(asOfDate);
   const prevPeriodLabel = hasPriorData ? `${humanDate(priorBounds.start)} to ${humanDate(priorBounds.end)}` : '';
   const prevAsOfLabel = hasPriorData ? humanDate(priorBounds.end) : '';
-  return { currentFY, priorFY, curBounds, priorBounds, pl, bs, prevPl, prevBs, hasPriorData, periodLabel, asOfLabel, prevPeriodLabel, prevAsOfLabel, isHistorical };
+  return { currentFY, priorFY, curBounds, priorBounds, pl, bs, prevPl, prevBs, hasPriorData, periodLabel, asOfLabel, prevPeriodLabel, prevAsOfLabel, isHistorical, asOf:asOfDate };
 }
 function itemsSummary(v){
   if(!v.items || !v.items.length) return '';
@@ -14628,8 +14628,8 @@ function rbVouchersForLedger(id){
   return idx.get(id) || [];
 }
 function ledgerOf(id){
-  if(rbMemo){ const m = rbMemoGet('__ledgerById', ()=>{ const mm = new Map(); for(const l of state.ledgers){ if(!mm.has(l.id)) mm.set(l.id, l); } return mm; }); return m.get(id); }
-  return state.ledgers.find(l=>l.id===id);
+  if(rbMemo){ const m = rbMemoGet('__ledgerById', ()=>{ const mm = new Map(); for(const l of state.ledgers){ if(!mm.has(l.id)) mm.set(l.id, l); } return mm; }); return m.get(id) || RB_STK[id]; }
+  return state.ledgers.find(l=>l.id===id) || RB_STK[id];
 }
 function trackLedgerUsage(voucherType, ledgerId){
   if(!voucherType || !ledgerId) return;
@@ -21520,6 +21520,7 @@ function ledgerBalance(ledgerId){
 function ledgerBalanceCompute(ledgerId){
   const l = ledgerOf(ledgerId);
   if(!l) return 0;
+  if(l.virtual) return rbStockBal(l.id);
   let bal = l.opening || 0;
   for(const v of (rbMemo ? rbVouchersForLedger(ledgerId) : state.vouchers)){
     for(const e of v.entries){
@@ -21657,6 +21658,7 @@ function ledgerBalanceAsOf(ledgerId, asOfDate){
 function ledgerBalanceAsOfCompute(ledgerId, asOfDate){
   const l = ledgerOf(ledgerId);
   if(!l) return 0;
+  if(l.virtual) return rbStockBal(l.id, asOfDate);
   let bal = l.opening || 0;
   for(const v of (rbMemo ? rbVouchersForLedger(ledgerId) : state.vouchers)){
     if(asOfDate && v.date > asOfDate) continue;
@@ -21671,7 +21673,8 @@ function ledgerBalanceAsOfCompute(ledgerId, asOfDate){
 // Falsy fromDate/toDate mean "no lower/upper bound", so calling this with neither behaves exactly
 // like the cumulative ledgerBalance()/ledgerBalanceAsOf(id) — same value, by construction.
 function ledgerFlowBetween(ledgerId, fromDate, toDate){
-  let sum = 0;
+  if(RB_STK[ledgerId]) return rbStockBal(ledgerId, toDate, fromDate);
+  let sum = fromDate ? 0 : ((ledgerOf(ledgerId)||{}).opening||0); // no start date: everything up to toDate, also what an archived year left in the opening
   for(const v of state.vouchers){
     if(fromDate && v.date < fromDate) continue;
     if(toDate && v.date > toDate) continue;
@@ -22032,7 +22035,7 @@ function runAutoPostDueTemplates(){
 }
 
 function totalsByCategory(cat){
-  return state.ledgers
+  return rbL()
     .filter(l => groupOf(l.group).cat === cat)
     .reduce((sum,l)=> sum + ledgerBalance(l.id), 0);
 }
@@ -22047,12 +22050,117 @@ function fmtRatio(x){ return x==null ? '—' : x.toFixed(2); }
 function fmtPct(x){ return x==null ? '—' : x.toFixed(1)+'%'; }
 function fmtDays(x){ return x==null ? '—' : Math.round(x)+' days'; }
 
+/* ---------------- h143: stock in the profit and in the Balance Sheet ----------------
+   The item list knows what the goods on the shelf cost; the ledgers know what was posted. What the item list has
+   on top of the stock ledgers is stock the ledgers do not show yet. It is an asset, and its change over a period
+   is not a cost. A company that posts its closing stock, or keeps stock in a ledger all the time, has nothing on
+   top, so nothing is counted twice. No entry is made: the Trial Balance stays as posted. The three rows below
+   stand in the statements like ledgers, but are never stored. */
+const RB_STK = {
+  rb_stock_reg:  { id:'rb_stock_reg',  name:'Stock from the item list (not yet in the ledgers)', group:'stock',  opening:0, virtual:true },
+  rb_stock_chg:  { id:'rb_stock_chg',  name:'Change in stock',                                   group:'purch',  opening:0, virtual:true },
+  rb_stock_open: { id:'rb_stock_open', name:'Opening stock (item list, not in the ledgers)',     group:'ressur', opening:0, virtual:true },
+};
+const RB_STK_APART = /work.?in.?(progress|process)|\bwip\b|job.?work|in.transit|consign|deposit/i; // goods that are normally not in the item list
+function rbStockBook(){ const s = currentCompany && currentCompany.stockBooks; return s && typeof s==='object' ? s : {}; }
+// every ledger that holds goods, and the ones the item list stands for
+function rbStockLedgers(){ return state.ledgers.filter(l=>bucketOf(l)==='ca' && l.group!=='loanadv' && !(l.gstType && l.gstType.startsWith('input')) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name))); }
+function rbStockApart(l){ const a = rbStockBook().apart; return Array.isArray(a) ? a.includes(l.id) : l.group==='unsold' || RB_STK_APART.test(l.name||''); }
+// by date: how much the item list and those ledgers changed
+function rbStockLine(){
+  const vs = state.vouchers||[], items = state.items||[], B = rbStockBook();
+  if(!items.length || B.mode==='ledger') return null;
+  const make = ()=>{
+    const own = !rbMemo; if(own) rbMemo = new Map(); // one pass over the vouchers for all items
+    try{
+      const D = new Map(), at = d => { let x = D.get(d); if(!x) D.set(d, x = [0,0]); return x; }; let v0 = 0, l0 = 0, moves = 0, used = false;
+      for(const it of items){ let last = r2((it.openingQty||0)*(it.openingRate!=null ? it.openingRate : (it.rate!=null ? it.rate : 0))); if(last<0) last = 0; v0 += last; stockValuation(it, null, (d, v)=>{ moves++; if(v!==last){ at(d)[0] += v-last; last = v; } }); }
+      const L = rbStockLedgers().filter(l=>!rbStockApart(l)), ids = new Set(L.map(l=>l.id));
+      for(const l of L){ l0 += l.opening||0; if(l.opening) used = true; }
+      if(ids.size) for(const v of vs) for(const e of (v.entries||[])) if(ids.has(e.ledgerId)){ used = true; at(v.date)[1] += (e.dr||0)-(e.cr||0); }
+      if(B.mode!=='items' && !moves && used) return null; // the items never move and the ledger does: the ledger is the stock
+      const days = [...D.keys()].sort(), val = [], led = []; let a = v0, b = l0; for(const d of days){ const x = D.get(d); a += x[0]; b += x[1]; val.push(a); led.push(b); }
+      const arch = ((currentCompany&&currentCompany.archivedFYs)||[]).find(x=>x && x.stockOpen!=null), base = r2(arch ? arch.stockOpen : v0-l0);
+      // Capital that was entered with the opening stock already in it: the stock itself closes that gap, so it is not added to capital again.
+      const gap = arch ? 0 : -r2(state.ledgers.reduce((s,l)=>s+(l.opening||0),0)), open = arch ? r2(arch.stockEq!=null ? arch.stockEq : base) : Math.abs(gap-base)<1 && Math.abs(base)>0.004 ? r2(base-gap) : base;
+      return { days, val, led, v0, l0, base, open, ledgers:L };
+    } finally { if(own) rbMemo = null; }
+  };
+  if(rbMemo) return rbMemoGet('__stockLine', make);
+  let h = 0; for(const v of vs){ h += (v.entries||[]).length; if(v.items) for(const i of v.items) h += (+i.qty||0)*7+(+i.rate||0); } for(const i of items) h += (i.openingQty||0)*3+(i.openingRate||0)+(i.costingMethod==='fifo' ? 0.5 : 0);
+  const k = [currentCompany&&currentCompany.id, vs.length, vs.length ? vs[vs.length-1].id : '', items.length, state.ledgers.length, (state.stockAdjustments||[]).length, (state.landedCostAllocations||[]).length, rbDataVersion, h, JSON.stringify(B)].join('|');
+  if(!rbStockLine.c || rbStockLine.c.k!==k) rbStockLine.c = { k, v:make() };
+  return rbStockLine.c.v;
+}
+function rbStockOn(){ return !!rbStockLine(); }
+// value of the item list and of the ledgers it stands for, on a date (no date: with every entry)
+function rbStockOnDate(d){
+  const S = rbStockLine(); if(!S) return { val:0, led:0, gap:0 };
+  let i = S.days.length; if(d){ let lo = 0; while(lo<i){ const m = (lo+i)>>1; if(S.days[m]<=d) lo = m+1; else i = m; } }
+  const val = r2(i ? S.val[i-1] : S.v0), led = r2(i ? S.led[i-1] : S.l0); return { val, led, gap:r2(val-led) };
+}
+// how much the stock grew between two dates, beyond what the ledgers already show
+function rbStockMove(from, to){
+  const S = rbStockLine(); if(!S) return 0;
+  return r2(rbStockOnDate(to).gap - (from ? rbStockOnDate(rbxDayBefore(from)).gap : S.base));
+}
+// the same, day by day, for charts and lists
+function rbStockDays(fn){ const S = rbStockLine(); if(!S) return; let last = S.v0-S.l0; S.days.forEach((d,i)=>{ const g = S.val[i]-S.led[i], x = r2(g-last); last = g; if(x) fn(d, x); }); }
+function rbStockBal(id, to, from){ const S = rbStockLine(); if(!S) return 0; return id==='rb_stock_reg' ? (from ? rbStockMove(from, to) : rbStockOnDate(to).gap) : id==='rb_stock_chg' ? -rbStockMove(from, to) : from ? 0 : -S.open; }
+function rbStockRows(ids){ const S = rbStockLine(); return S ? ids.map(id=>RB_STK[id]).filter(l=>l.id==='rb_stock_open' ? Math.abs(S.open)>0.004 : S.days.length || Math.abs(S.base)>0.004) : []; }
+// the ledgers plus those rows, for a statement that goes through all of them
+function rbL(){ const x = rbStockRows(['rb_stock_reg','rb_stock_chg','rb_stock_open']); return x.length ? state.ledgers.concat(x) : state.ledgers; }
+
+// Where the stock figure of a statement comes from, under the Profit and Loss and the Balance Sheet
+function rbStockNote(from, to){
+  if(!(state.items||[]).length) return '';
+  const x = rbStockWork(from, to); if(!x.on && !x.reg && !x.led) return '';
+  const row = (l, v, b)=>`<tr${b ? ' style="font-weight:700;"' : ''}><td>${l}</td><td class="num">${rbMoney(v)}</td></tr>`;
+  return `<div class="panel" id="rbStockNote"><div class="panel-head"><h2>How stock is counted</h2><button class="btn secondary small" type="button" data-stock-books>Change</button></div><div class="panel-body">
+    <table>${row('Stock at the start', x.open)}${row('Stock at the end', x.close, 1)}${row('Change in stock', x.close-x.open)}${x.on ? row('Already in the stock ledgers', x.led)+row('Added from the item list', x.gap) : row('Value in the item list', x.reg)}</table>
+    <p class="muted" style="font-size:12px;margin:8px 0 0;">${x.on ? 'The item list gives the value of the stock. What the ledgers do not show yet is added in the reports. No entry is posted, and the Trial Balance shows the entries only.' : 'The stock ledgers give the value of the stock. The item list is not added.'}</p></div></div>`;
+}
+function rbStockWork(from, to){
+  const on = rbStockOn(), e = rbStockOnDate(to), s = from ? rbStockOnDate(rbxDayBefore(from)) : null, S = rbStockLine(), all = d=>r2(rbStockLedgers().reduce((t,l)=>t+(d===0 ? (l.opening||0) : ledgerBalanceAsOf(l.id, d)), 0)), led = all(to), led0 = all(from ? rbxDayBefore(from) : 0);
+  return { on, led, gap:e.gap, close:r2(led+e.gap), open:r2(led0+(on ? (s ? s.gap : S.base) : 0)), reg:on ? e.val : r2((state.items||[]).reduce((t,it)=>t+stockValuation(it, to).value, 0)) };
+}
+function rbStockDialog(){
+  const B = rbStockBook(), mode = B.mode==='ledger' || B.mode==='items' ? B.mode : 'auto', ro = isReadOnlyMode() ? 'disabled' : '', L = rbStockLedgers();
+  const opt = (k, t, d)=>`<label style="display:flex;gap:10px;align-items:flex-start;min-height:44px;"><input type="radio" name="stockMode" value="${k}" ${mode===k ? 'checked' : ''} ${ro}><span><b>${t}</b><br><span class="muted" style="font-size:12px;">${d}</span></span></label>`;
+  return `<div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true" aria-label="How stock is counted"><div class="modal-card" style="width:520px;"><div class="panel-head"><h2>How stock is counted</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
+    <div class="panel-body"><fieldset style="border:0;padding:0;margin:0;"><legend class="muted" style="font-size:12px;">Where the reports take the value of the stock from</legend>
+      ${opt('auto', 'Automatic', 'The item list, when goods are bought and sold there. The stock ledgers, when only they move.')}
+      ${opt('items', 'Always the item list', 'What the stock ledgers do not show yet is added in the reports.')}
+      ${opt('ledger', 'Only the stock ledgers', 'Choose this when you post the closing stock yourself and the item list is not complete.')}</fieldset>
+      ${L.length ? `<fieldset style="border:0;padding:0;margin:14px 0 0;"><legend class="muted" style="font-size:12px;">Tick the ledgers whose goods are also in the item list, so they are not counted twice</legend>${L.map(l=>`<label style="display:flex;gap:10px;align-items:center;min-height:44px;"><input type="checkbox" data-stock-in="${escapeAttr(l.id)}" ${rbStockApart(l) ? '' : 'checked'} ${ro}><span>${escapeHtml(l.name)}</span></label>`).join('')}</fieldset>` : ''}
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;"><button class="btn secondary" type="button" id="stockBooksCancel">Cancel</button>${ro ? '' : '<button class="btn" type="button" id="stockBooksSave">Save</button>'}</div></div></div></div>`;
+}
+async function rbStockSave(x){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return false; }
+  const old = currentCompany.stockBooks, L = rbStockLedgers(), next = { mode:x.mode==='ledger' || x.mode==='items' ? x.mode : 'auto' };
+  const apart = x.apart || (Array.isArray(rbStockBook().apart) ? rbStockBook().apart : null); if(apart && !L.every(l=>apart.includes(l.id)===(l.group==='unsold' || RB_STK_APART.test(l.name||'')))) next.apart = apart;
+  currentCompany.stockBooks = next;
+  let ok = false; try{ ok = await rbSaveList(['stockBooks'], '', true, ()=>({ stockBooks:next })); if(ok){ const c = companies.find(c=>c.id===currentCompany.id); if(c) c.stockBooks = next; } }catch(e){ if(e && e.moved) throw e; console.warn('stock setting', e); }
+  if(!ok){ currentCompany.stockBooks = old; rbUnsavedDrop(currentCompany.id, ['stockBooks']); rbDataVersion++; if(rbMemo) rbMemo.clear(); toast('This setting was not saved. Please try again.', { type:'error' }); return false; }
+  logAudit('Stock in reports changed', next.mode==='items' ? 'Always the item list' : next.mode==='ledger' ? 'Only the stock ledgers' : 'Automatic');
+  toast('Saved', { type:'success' }); return true;
+}
+document.addEventListener('click', async e=>{
+  const t = e.target; if(!t.closest) return;
+  if(t.closest('[data-stock-books]')){ modal = 'stockBooks'; render(); return; }
+  if(modal!=='stockBooks') return;
+  if(t.closest('#stockBooksCancel')){ modal = null; render(); return; }
+  const b = t.closest('#stockBooksSave'); if(!b || b.disabled) return;
+  const m = document.querySelector('input[name="stockMode"]:checked'), apart = [...document.querySelectorAll('[data-stock-in]')].filter(i=>!i.checked).map(i=>i.dataset.stockIn);
+  b.disabled = true; if(await rbStockSave({ mode:m ? m.value : 'auto', apart })) modal = null; render();
+});
+
 function incomeStatementData(){
   const revenueLedgers = state.ledgers.filter(l=>bucketOf(l)==='sales');
   const revenue = revenueLedgers.reduce((s,l)=>s-ledgerBalance(l.id),0);
   const otherIncomeLedgers = state.ledgers.filter(l=>bucketOf(l)==='dinc');
   const otherIncome = otherIncomeLedgers.reduce((s,l)=>s-ledgerBalance(l.id),0);
-  const costOfSalesLedgers = state.ledgers.filter(l=>bucketOf(l)==='purch');
+  const costOfSalesLedgers = state.ledgers.filter(l=>bucketOf(l)==='purch').concat(rbStockRows(['rb_stock_chg']));
   const costOfSales = costOfSalesLedgers.reduce((s,l)=>s+ledgerBalance(l.id),0);
   const grossProfit = revenue - costOfSales;
 
@@ -22079,11 +22187,11 @@ function balanceSheetIFRSData(profit){
   const nonCurrentAssets = state.ledgers.filter(l=>['fa','inv','misc'].includes(bucketOf(l)));
   const nonCurrentAssetsTotal = nonCurrentAssets.reduce((s,l)=>s+ledgerBalance(l.id),0);
 
-  const currentAssets = state.ledgers.filter(l=>['cash','bank','ca','susp'].includes(bucketOf(l)));
+  const currentAssets = state.ledgers.filter(l=>['cash','bank','ca','susp'].includes(bucketOf(l))).concat(rbStockRows(['rb_stock_reg']));
   const currentAssetsTotal = currentAssets.reduce((s,l)=>s+ledgerBalance(l.id),0);
   const totalAssets = nonCurrentAssetsTotal + currentAssetsTotal;
 
-  const equityLedgers = state.ledgers.filter(l=>bucketOf(l)==='cap');
+  const equityLedgers = state.ledgers.filter(l=>bucketOf(l)==='cap').concat(rbStockRows(['rb_stock_open']));
   const equityBase = equityLedgers.reduce((s,l)=>s-ledgerBalance(l.id),0);
   const totalEquity = equityBase + profit;
 
@@ -22140,7 +22248,8 @@ function scheduleIIIProfitLossData(fromDate, toDate){
   const financeCosts = financeCostLedgers.reduce((s,l)=>s+ledgerFlowBetween(l.id, fromDate, toDate),0);
   const otherExpenses = otherExpenseLedgers.reduce((s,l)=>s+ledgerFlowBetween(l.id, fromDate, toDate),0);
 
-  const totalExpenses = purchasesOfStockInTrade + employeeBenefitsExpense + depreciationExpense + financeCosts + otherExpenses;
+  const changesInInventories = r2(-rbStockMove(fromDate, toDate)); // more stock than before lowers the cost, less raises it
+  const totalExpenses = purchasesOfStockInTrade + changesInInventories + employeeBenefitsExpense + depreciationExpense + financeCosts + otherExpenses;
 
   const profitBeforeExceptionalAndTax = totalIncome - totalExpenses;
   const exceptionalItems = 0;
@@ -22150,7 +22259,7 @@ function scheduleIIIProfitLossData(fromDate, toDate){
   const profitForPeriod = profitBeforeTax - taxExpense;
 
   return { revenueLedgers, revenueFromOperations, otherIncomeLedgers, otherIncome, totalIncome,
-    purchaseLedgers, purchasesOfStockInTrade,
+    purchaseLedgers, purchasesOfStockInTrade, changesInInventories,
     employeeLedgers, employeeBenefitsExpense,
     depreciationLedgers, depreciationExpense,
     financeCostLedgers, financeCosts,
@@ -22186,7 +22295,7 @@ function scheduleIIIBalanceSheetData(profit, asOfDate){
   const caLedgers = state.ledgers.filter(l=>bucketOf(l)==='ca');
   const loanAdvanceLedgers = caLedgers.filter(l=>l.group==='loanadv');
   const otherCurrentAssetLedgers = caLedgers.filter(l=>!loanAdvanceLedgers.includes(l) && l.gstType && l.gstType.startsWith('input'));
-  const inventoryLedgers = caLedgers.filter(l=>!loanAdvanceLedgers.includes(l) && !otherCurrentAssetLedgers.includes(l) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name)));
+  const inventoryLedgers = caLedgers.filter(l=>!loanAdvanceLedgers.includes(l) && !otherCurrentAssetLedgers.includes(l) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name))).concat(rbStockRows(['rb_stock_reg']));
   const tradeReceivableLedgers = caLedgers.filter(l=>!loanAdvanceLedgers.includes(l) && !otherCurrentAssetLedgers.includes(l) && !inventoryLedgers.includes(l));
   const cashLedgers = state.ledgers.filter(l=>bucketOf(l)==='cash' || bucketOf(l)==='bank');
   const suspenseLedgers = state.ledgers.filter(l=>bucketOf(l)==='susp');
@@ -22204,7 +22313,8 @@ function scheduleIIIBalanceSheetData(profit, asOfDate){
   // Shareholders' funds
   const shareCapitalLedgers = state.ledgers.filter(l=>bucketOf(l)==='cap');
   const shareCapitalTotal = shareCapitalLedgers.reduce((s,l)=>s-ledgerBalanceAsOf(l.id, asOfDate),0);
-  const reservesAndSurplus = profit; // Surplus i.e. balance in Statement of Profit and Loss — no separate opening reserves tracked
+  const openingStockReserve = r2(-ledgerBalanceAsOf('rb_stock_open', asOfDate));
+  const reservesAndSurplus = profit + openingStockReserve; // Surplus i.e. balance in Statement of Profit and Loss — no separate opening reserves tracked
   const shareholdersFundsTotal = shareCapitalTotal + reservesAndSurplus;
 
   // Non-current liabilities — Long-term Borrowings
@@ -22246,7 +22356,7 @@ function scheduleIIIBalanceSheetData(profit, asOfDate){
     otherCurrentAssetLedgers, otherCurrentAssetsTotal,
     suspenseLedgers, suspenseTotal,
     currentAssetsTotal, totalAssets,
-    shareCapitalLedgers, shareCapitalTotal, reservesAndSurplus, shareholdersFundsTotal,
+    shareCapitalLedgers, shareCapitalTotal, reservesAndSurplus, openingStockReserve, shareholdersFundsTotal,
     longTermBorrowings, longTermBorrowingsTotal, nonCurrentLiabTotal,
     tradePayableLedgers, tradePayablesTotal, msmeTradePayableLedgers, msmeTradePayablesTotal,
     otherTradePayableLedgers, otherTradePayablesTotal,
@@ -22308,7 +22418,7 @@ function ratioAnalysisData(is, bs, asOfDate){
   const invCaLedgers = state.ledgers.filter(l=>bucketOf(l)==='ca');
   const invLoanAdvLedgers = invCaLedgers.filter(l=>l.group==='loanadv');
   const invOtherCaLedgers = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && l.gstType && l.gstType.startsWith('input'));
-  const inventoryLedgersForTurnover = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && !invOtherCaLedgers.includes(l) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name)));
+  const inventoryLedgersForTurnover = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && !invOtherCaLedgers.includes(l) && (l.group==='stock' || l.group==='unsold' || /stock|inventor/i.test(l.name))).concat(rbStockRows(['rb_stock_reg']));
   const inventoryTotal = inventoryLedgersForTurnover.reduce((s,l)=>s+bal(l.id),0);
   const inventoryTurnover = inventoryTotal ? is.costOfSales/inventoryTotal : null;
   const dio = inventoryTurnover ? 365/inventoryTurnover : null;
@@ -22403,7 +22513,7 @@ function incomeStatementDataForPeriod(fromDate, toDate){
   const revenue = revenueLedgers.reduce((s,l)=>s-ledgerFlowBetween(l.id, fromDate, toDate),0);
   const otherIncomeLedgers = state.ledgers.filter(l=>bucketOf(l)==='dinc');
   const otherIncome = otherIncomeLedgers.reduce((s,l)=>s-ledgerFlowBetween(l.id, fromDate, toDate),0);
-  const costOfSalesLedgers = state.ledgers.filter(l=>bucketOf(l)==='purch');
+  const costOfSalesLedgers = state.ledgers.filter(l=>bucketOf(l)==='purch').concat(rbStockRows(['rb_stock_chg']));
   const costOfSales = costOfSalesLedgers.reduce((s,l)=>s+ledgerFlowBetween(l.id, fromDate, toDate),0);
   const grossProfit = revenue - costOfSales;
 
@@ -22433,11 +22543,11 @@ function balanceSheetIFRSDataAsOf(profit, asOfDate){
   const nonCurrentAssets = state.ledgers.filter(l=>['fa','inv','misc'].includes(bucketOf(l)));
   const nonCurrentAssetsTotal = nonCurrentAssets.reduce((s,l)=>s+ledgerBalanceAsOf(l.id, asOfDate),0);
 
-  const currentAssets = state.ledgers.filter(l=>['cash','bank','ca','susp'].includes(bucketOf(l)));
+  const currentAssets = state.ledgers.filter(l=>['cash','bank','ca','susp'].includes(bucketOf(l))).concat(rbStockRows(['rb_stock_reg']));
   const currentAssetsTotal = currentAssets.reduce((s,l)=>s+ledgerBalanceAsOf(l.id, asOfDate),0);
   const totalAssets = nonCurrentAssetsTotal + currentAssetsTotal;
 
-  const equityLedgers = state.ledgers.filter(l=>bucketOf(l)==='cap');
+  const equityLedgers = state.ledgers.filter(l=>bucketOf(l)==='cap').concat(rbStockRows(['rb_stock_open']));
   const equityBase = equityLedgers.reduce((s,l)=>s-ledgerBalanceAsOf(l.id, asOfDate),0);
   const totalEquity = equityBase + profit;
 
@@ -22726,7 +22836,7 @@ function buildScheduleIIIPLSheet(pl, companyName, periodLabel, prevPl, prevLabel
     ['IV. Expenses'],
     row('      Purchases of Stock-in-Trade', '', r2(pl.purchasesOfStockInTrade), hasPrev?r2(prevPl.purchasesOfStockInTrade):undefined),
     ...pl.purchaseLedgers.map(l=>detailRow('            '+l.name, r2(ledgerBalance(l.id)))),
-    row('      Changes in Inventories of Finished Goods, Work-in-Progress and Stock-in-Trade', '', 0, hasPrev?0:undefined),
+    row('      Changes in Inventories of Finished Goods, Work-in-Progress and Stock-in-Trade', '', r2(pl.changesInInventories), hasPrev?r2(prevPl.changesInInventories):undefined),
     row('      Employee Benefits Expense', '', r2(pl.employeeBenefitsExpense), hasPrev?r2(prevPl.employeeBenefitsExpense):undefined),
     ...pl.employeeLedgers.map(l=>detailRow('            '+l.name, r2(ledgerBalance(l.id)))),
     row('      Finance Costs', '', r2(pl.financeCosts), hasPrev?r2(prevPl.financeCosts):undefined),
@@ -23264,7 +23374,7 @@ function rbxNets(keep){
     for(const e of v.entries){ const x = (e.dr||0)-(e.cr||0); if(x) m.set(e.ledgerId, (m.get(e.ledgerId)||0)+x); } }
   return m;
 }
-function rbxBalancesAsOf(asOf){ const nets = rbxNets(v=>!asOf || v.date<=asOf); const m = new Map(); state.ledgers.forEach(l=>m.set(l.id, (l.opening||0)+(nets.get(l.id)||0))); return m; }
+function rbxBalancesAsOf(asOf){ const nets = rbxNets(v=>!asOf || v.date<=asOf); const m = new Map(); state.ledgers.forEach(l=>m.set(l.id, (l.opening||0)+(nets.get(l.id)||0))); rbStockRows(['rb_stock_reg','rb_stock_open']).forEach(l=>m.set(l.id, rbStockBal(l.id, asOf))); return m; }
 function rbxFyCtx(){
   const fy = currentAndPriorFYData(activeFY);
   const today = new Date().toISOString().slice(0,10);
@@ -23381,8 +23491,8 @@ function rbxSheetBalanceSheet(book, fy, notes){
   sub("(1) Shareholders' Funds");
   const a1 = NL('(a) Share Capital', 'Share Capital / Proprietor\'s Capital', bs.shareCapitalLedgers, -1);
   // Reserves: opening (cumulative profit to the day before the year) + profit for the year = closing
-  const opR = scheduleIIIProfitLossData(null, rbxDayBefore(fy.curBounds.start)).profitForPeriod;
-  const prOpR = hasPrev ? scheduleIIIProfitLossData(null, rbxDayBefore(fy.priorBounds.start)).profitForPeriod : 0;
+  const opR = scheduleIIIProfitLossData(null, rbxDayBefore(fy.curBounds.start)).profitForPeriod + bs.openingStockReserve;
+  const prOpR = hasPrev ? scheduleIIIProfitLossData(null, rbxDayBefore(fy.priorBounds.start)).profitForPeriod + pb.openingStockReserve : 0;
   const rn = notes.reserves(opR, bs.reservesAndSurplus-opR, prOpR, hasPrev ? pb.reservesAndSurplus-prOpR : 0, colHead);
   const a2 = W.noted('(b) Reserves and Surplus', rn, null, '', {labelStyle:'in1'});
   const sf = W.calc("Total Shareholders' Funds", [{r:a1},{r:a2}], 'tot');
@@ -23457,7 +23567,7 @@ function rbxSheetProfitLoss(book, fy, notes){
   const rIII = W.calc('III. Total Income (I + II)', [{r:rI},{r:rII}], 'tot');
   sh.skip(1); sh.add(['IV. Expenses'], 'sec', {fillBlank:true, styles:Array(N).fill('sec')});
   const e1 = NL('Purchases of Stock-in-Trade / Cost of materials consumed', 'Purchases of Stock-in-Trade', pl.purchaseLedgers, 1, '', {labelStyle:'in1'});
-  const e2 = W.line('Changes in inventories of finished goods, work-in-progress and stock-in-trade', 0, hasPrev?0:undefined, '', {labelStyle:'in1'});
+  const e2 = W.line('Changes in inventories of finished goods, work-in-progress and stock-in-trade', rbxR2(pl.changesInInventories), hasPrev?rbxR2(fy.prevPl.changesInInventories):undefined, '', {labelStyle:'in1'});
   const e3 = NL('Employee Benefits Expense', 'Employee Benefits Expense', pl.employeeLedgers, 1, '', {labelStyle:'in1'});
   const e4 = NL('Finance Costs', 'Finance Costs', pl.financeCostLedgers, 1, '', {labelStyle:'in1'});
   const e5 = NL('Depreciation and Amortisation Expense', 'Depreciation and Amortisation Expense', pl.depreciationLedgers, 1, '', {labelStyle:'in1'});
@@ -24555,6 +24665,7 @@ function rbxDeckData(){
     if(revAmt>0){ const party = v.entries.find(e=>{ const l = ledgerOf(e.ledgerId); return l && (e.dr||0)>0 && (l.group==='sundeb' || l.partyType==='customer'); });
       const nm = party ? ledgerOf(party.ledgerId).name : (v.entries.some(e=>{ const l = ledgerOf(e.ledgerId); return l && ['cash','bank'].includes(bucketOf(l)) && (e.dr||0)>0; }) ? 'Cash / counter sales' : 'Other'); salesBy.set(nm, (salesBy.get(nm)||0)+revAmt); }
   }
+  rbStockDays((d, x)=>{ if(d>=fy.curBounds.start && d<=fy.asOf && mon[d.slice(0,7)]) mon[d.slice(0,7)].exp -= x; });
   const curF = rbxNets(v=>v.date>=fy.curBounds.start && v.date<=fy.asOf);
   const expL = state.ledgers.filter(l=>expCat.has(l.group)).map(l=>({n:l.name, v:curF.get(l.id)||0})).filter(x=>x.v>0.004).sort((a,b)=>b.v-a.v);
   const is = incomeStatementData(), ibs = balanceSheetIFRSData(is.profitForPeriod), ratios = ratioAnalysisData(is, ibs);
@@ -24699,7 +24810,7 @@ async function rbxBuildDeck(){
     const B = {bold:true}, T = {bold:true, fill:{color:C.light}};
     const rows = [[hdrCell('Particulars'), hdrCell('Current period (₹)','right'), hdrCell('% of revenue','right'), hdrCell(`FY ${fy.priorFY} (₹)`,'right'), hdrCell('Change %','right')],
       r('I. Revenue from operations', pl.revenueFromOperations, pp&&pp.revenueFromOperations, B), r('II. Other income', pl.otherIncome, pp&&pp.otherIncome), r('III. Total income', pl.totalIncome, pp&&pp.totalIncome, T),
-      r('   Purchases of stock-in-trade', pl.purchasesOfStockInTrade, pp&&pp.purchasesOfStockInTrade), r('   Employee benefits expense', pl.employeeBenefitsExpense, pp&&pp.employeeBenefitsExpense),
+      r('   Purchases of stock-in-trade', pl.purchasesOfStockInTrade, pp&&pp.purchasesOfStockInTrade), r('   Changes in inventories', pl.changesInInventories, pp&&pp.changesInInventories), r('   Employee benefits expense', pl.employeeBenefitsExpense, pp&&pp.employeeBenefitsExpense),
       r('   Finance costs', pl.financeCosts, pp&&pp.financeCosts), r('   Depreciation and amortisation', pl.depreciationExpense, pp&&pp.depreciationExpense), r('   Other expenses', pl.otherExpenses, pp&&pp.otherExpenses),
       r('IV. Total expenses', pl.totalExpenses, pp&&pp.totalExpenses, T), r('V. Profit before tax', pl.profitBeforeTax, pp&&pp.profitBeforeTax, B), r('VI. Tax expense', pl.taxExpense, pp&&pp.taxExpense),
       r('VII. Profit / (loss) for the period', pl.profitForPeriod, pp&&pp.profitForPeriod, {bold:true, fill:{color:C.light}})];
@@ -24718,7 +24829,7 @@ async function rbxBuildDeck(){
 
   // 8. Cost structure
   { const s = mk(); sections.push('Cost structure'); title(s, 'Cost structure', `Where the money went — ${fy.periodLabel}`);
-    const mix = [['Purchases', pl.purchasesOfStockInTrade],['Employee benefits', pl.employeeBenefitsExpense],['Finance costs', pl.financeCosts],['Depreciation', pl.depreciationExpense],['Other expenses', pl.otherExpenses]].filter(x=>x[1]>0.004);
+    const mix = [['Cost of goods', pl.purchasesOfStockInTrade+pl.changesInInventories],['Employee benefits', pl.employeeBenefitsExpense],['Finance costs', pl.financeCosts],['Depreciation', pl.depreciationExpense],['Other expenses', pl.otherExpenses]].filter(x=>x[1]>0.004);
     if(mix.length) s.addChart(pptx.ChartType.doughnut, [{name:'Expenses', labels:mix.map(x=>x[0]), values:mix.map(x=>rbxR2(x[1]))}], {x:0.5, y:1.45, w:5.6, h:5.3, holeSize:55, chartColors:[C.green, C.gold, C.blue, C.mid, 'A3B5AB'], showPercent:true, showValue:false, dataLabelColor:C.white, dataLabelFontSize:11, showLegend:true, legendPos:'b', legendFontSize:11, legendFontFace:FONT, showTitle:true, title:'Expense mix (Schedule III heads)', titleFontSize:13, titleColor:C.dark});
     const top = D.expL.slice(0,10);
     if(top.length) s.addChart(pptx.ChartType.bar, [{name:'₹ lakh', labels:top.map(x=>x.n).reverse(), values:top.map(x=>lakh(x.v)).reverse()}], chartBase('Top 10 expense ledgers (₹ lakh)', {x:6.4, y:1.45, w:6.45, h:5.3, barDir:'bar', chartColors:[C.gold], showLegend:false, showValue:true, dataLabelPosition:'outEnd', dataLabelFontSize:9, dataLabelFormatCode:'0.0', dataLabelColor:C.ink, valAxisLabelFormatCode:'#,##0'}));
@@ -24959,6 +25070,7 @@ function isCore(){
       const nm = pe ? ledgerOf(pe.ledgerId).name : 'Cash / counter sales';
       const cm = custM[nm] || (custM[nm] = {}); cm[k] = (cm[k]||0) + rev; }
   }
+  if(isCC==='all') rbStockDays((d, x)=>{ if(d<=todayStr){ const k = d.slice(0,7); if(!first || k<first) first = k; const a = M[k] || (M[k] = blank()); a.cogs -= x; const em = expM.rb_stock_chg || (expM.rb_stock_chg = {}); em[k] = (em[k]||0)-x; } });
   const today = new Date().toISOString().slice(0,10), cur = today.slice(0,7);
   const months = first ? isMonthsBetween(first < cur ? first : cur, cur) : [cur];
   months.forEach(k=>{ if(!M[k]) M[k] = blank(); const a = M[k];
@@ -25688,7 +25800,7 @@ async function saveLandedCostAllocation({ purchaseVoucherId, charges, basis, pai
 // date rather than today. Every existing call site passes no second argument and is unaffected.
 // Used by archiveFY() to compute the new opening qty/rate an item should carry forward once an
 // older financial year's vouchers (and the stock movements embedded in them) are archived away.
-function stockValuation(item, asOfDate){
+function stockValuation(item, asOfDate, each){ // each(date, value) after every movement: see rbStockLine()
   const method = item.costingMethod==='fifo' ? 'fifo' : 'wavg';
   const fallbackRate = item.rate!=null ? item.rate : (item.openingRate||0);
   const openingQty = item.openingQty||0;
@@ -25701,10 +25813,11 @@ function stockValuation(item, asOfDate){
     if(asOfDate && m.date > asOfDate) continue;
     if(m.dir>0){
       const rate = m.rate!=null ? m.rate : fallbackRate;
+      const kept = qty<0 ? Math.max(0, m.qty+qty) : m.qty; // goods already sold before they were entered leave at once, at this cost
       inward += m.qty;
       qty += m.qty;
-      value += m.qty*rate;
-      if(method==='fifo') layers.push({ qty:m.qty, rate });
+      value += kept*rate;
+      if(method==='fifo' && kept>0) layers.push({ qty:kept, rate });
     } else {
       outward += m.qty;
       const issueQty = Math.max(0, Math.min(m.qty, qty)); // never consume cost below what's actually on hand
@@ -25725,6 +25838,7 @@ function stockValuation(item, asOfDate){
       qty -= m.qty; // qty itself can still go negative on an oversold item, same as before this round --
                      // only the VALUE is floored at zero, below, so an oversell can't show negative stock value
     }
+    if(each) each(m.date, r2(Math.max(0, value)));
   }
   if(value<0) value = 0;
   const avgCost = qty>0 ? value/qty : 0;
@@ -27634,6 +27748,7 @@ function qaMonthlyTrend(months){
       else if(['purch','dexp','iexp'].includes(bucketOf(l))) buckets[month].expenses += net;
     }
   }
+  rbStockDays((d, x)=>{ const m = d.slice(0,7); if(!buckets[m]) buckets[m] = {revenue:0, otherIncome:0, expenses:0}; buckets[m].expenses -= x; });
   const keys = Object.keys(buckets).sort().slice(-months);
   return keys.map(m=>{
     const b = buckets[m];
@@ -27653,6 +27768,7 @@ function qaPeriodTotals(predicate){
       else if(['purch','dexp','iexp'].includes(bucketOf(l))) expenses += net;
     }
   }
+  rbStockDays((d, x)=>{ if(predicate(d)) expenses -= x; });
   return { revenue:r2(revenue), otherIncome:r2(otherIncome), expenses:r2(expenses), profit:r2(revenue+otherIncome-expenses) };
 }
 // Quarter bounds relative to the COMPANY'S OWN financial year (fyLabelForDate/fyBoundsForLabel —
@@ -28674,7 +28790,7 @@ function abResolve(raw, ctx){
 /* ---------- 2. data (read-only) ---------- */
 let abCacheKey = '', abCache = new Map();
 function abMemo(k, fn){
-  const key = `${(state.vouchers || []).length}|${(state.ledgers || []).length}|${(state.items || []).length}|${abToday()}|${currentCompany && currentCompany.id}`;
+  const key = `${(state.vouchers || []).length}|${(state.ledgers || []).length}|${(state.items || []).length}|${abToday()}|${currentCompany && currentCompany.id}|${rbDataVersion}`;
   if(key !== abCacheKey){ abCacheKey = key; abCache = new Map(); }
   if(!abCache.has(k)) abCache.set(k, fn());
   return abCache.get(k);
@@ -28704,6 +28820,7 @@ function abFlows(from, to){
       }
       if(v.type === 'Sales' && Array.isArray(v.items)) v.items.forEach(it => { const r = f.items[it.itemId] || (f.items[it.itemId] = { id: it.itemId, name: it.name || (state.items || []).find(x => x.id === it.itemId)?.name || 'Item', qty: 0, amt: 0 }); r.qty += Number(it.qty) || 0; r.amt += (Number(it.qty) || 0) * (Number(it.rate) || 0); });
     }
+    rbStockDays((d, x) => { if(d < from || d > to) return; const M = mon(d.slice(0, 7)); f.expenses -= x; M.expenses -= x; const r = f.led.rb_stock_chg || (f.led.rb_stock_chg = { id: 'rb_stock_chg', name: RB_STK.rb_stock_chg.name, bucket: 'purch', amt: 0 }); r.amt -= x; });
     f.profit = f.revenue + f.otherIncome - f.expenses;
     Object.values(f.months).forEach(M => { M.profit = M.revenue + M.otherIncome - M.expenses; });
     return f;
@@ -32231,6 +32348,7 @@ function abR7ReportData(sp){
       const k = keyOf(v, party, l); add(k[0], k[1], val, k[2]);
     });
   }
+  if((sp.meas === 'profit' || sp.meas === 'exp') && !sp.ledger && ['month', 'quarter', 'year', 'weekday', 'ledger'].includes(sp.dim)) rbStockDays((d, x) => { if(d < from || d > to) return; const k = keyOf({ date: d, entries: [] }, null, RB_STK.rb_stock_chg); if(k) add(k[0], k[1], sp.meas === 'profit' ? x : -x, k[2]); });
   let rows = Object.values(out).filter(r => Math.abs(r.v) > 0.004);
   if(['month', 'quarter', 'year', 'weekday'].includes(sp.dim)){
     if(sp.dim === 'month') abMonthsBetween(from, to).forEach(k => { if(!out[k]) rows.push({ k, label: abMonLab(k + '-01').replace(/ (\d{2})(\d{2})$/, ' ’$2'), v: 0 }); });
@@ -32399,6 +32517,7 @@ function abR7Snapshot(D, asSeen){
     if(asSeen && v.createdAt && String(v.createdAt).slice(0, 10) > dl) continue;
     for(const e of v.entries || []){ const l = ledgerOf(e.ledgerId); if(!l) continue; const b = bucketOf(l), n = (e.dr || 0) - (e.cr || 0); if(b === 'sales' || b === 'dinc') rev -= n; else if(['purch', 'dexp', 'iexp'].includes(b)) exp += n; }
   }
+  exp -= rbStockMove(fy.start, D);
   s.rev = rev; s.profit = rev - exp; s.fyName = fy.name; s.worth = s.cash + s.recv + s.stock + s.fa - s.pay - s.loans;
   return s;
 }
@@ -36395,6 +36514,7 @@ function renderPaint(){
     ${modal==='editCompany' ? editCompanyModal() : ''}
     ${modal==='help' ? helpModal() : ''}
     ${modal==='isDetail' ? incomeDetailModal() : ''}
+    ${modal==='stockBooks' ? rbStockDialog() : ''}
     ${modal==='ledgerDetail' ? ledgerDetailModal() : ''}
     ${modal==='costCenterBreakup' ? costCenterBreakupModal() : ''}
     ${modal==='orderConvert' ? orderConvertModal() : ''}
@@ -38479,6 +38599,7 @@ function incomeDetailModal(){
     depreciation:          { label:'Depreciation and Amortisation Expense',ledgers: pl.depreciationLedgers, sign: 1, total: pl.depreciationExpense },
     otherExpenses:         { label:'Other Expenses',                       ledgers: pl.otherExpenseLedgers, sign: 1, total: pl.otherExpenses },
   };
+  if(!rbIsIndia() && pl.changesInInventories){ map.purchases.ledgers = map.purchases.ledgers.concat(rbStockRows(['rb_stock_chg'])); map.purchases.total = r2(map.purchases.total + pl.changesInInventories); }
   const d = map[isDetailCategory];
   if(!d) return '';
   return `
@@ -38498,6 +38619,7 @@ function incomeDetailModal(){
 }
 function ledgerDetailModal(){
   if(!ledgerDetailId) return '';
+  if(RB_STK[ledgerDetailId]){ modal = 'stockBooks'; return rbStockDialog(); }
   return `
     <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
       <div class="modal-card" style="width:560px;position:relative;">
@@ -48194,7 +48316,7 @@ function dashboardIncomeFYSeries(maxYears){
     const b = fyBoundsForLabel(fy);
     const pl = scheduleIIIProfitLossData(b.start, b.end);
     const revenue = pl.revenueFromOperations;
-    const cogs = pl.purchasesOfStockInTrade;
+    const cogs = r2(pl.purchasesOfStockInTrade + pl.changesInInventories);
     const netProfit = pl.profitForPeriod;
     const netMargin = revenue ? (netProfit/revenue*100) : 0;
     return { fy, revenue, cogs, netProfit, netMargin };
@@ -52656,6 +52778,7 @@ async function archiveFY(fy){
   // as they stood at the START of this FY (any older FY is either already archived, with its own
   // effect already folded in here, or never existed).
   const K = rbKeep('ledgers', 'items', 'stockAdjustments', 'fixedAssets', 'co:archivedFYs');
+  const stockLine = currentCompany.archivedFYs && currentCompany.archivedFYs.some(x=>x && x.stockOpen!=null) ? null : rbStockLine(), stockKept = stockLine ? { stockOpen:stockLine.base, stockEq:stockLine.open } : {}; // what the item list had on top of the ledgers at the very start
   const ledgerOpeningSnapshot = {};
   state.ledgers.forEach(l=> ledgerOpeningSnapshot[l.id] = l.opening||0);
   const itemOpeningSnapshot = {};
@@ -52712,7 +52835,7 @@ async function archiveFY(fy){
   state.stockAdjustments = (state.stockAdjustments||[]).filter(a=>!adjIds.has(a.id));
 
   currentCompany.archivedFYs = Array.isArray(currentCompany.archivedFYs) ? currentCompany.archivedFYs : [];
-  currentCompany.archivedFYs.push({ fy, archivedAt: archiveDoc.archivedAt, voucherCount: toArchive.length });
+  currentCompany.archivedFYs.push({ fy, archivedAt: archiveDoc.archivedAt, voucherCount: toArchive.length, ...stockKept });
   const idx = companies.findIndex(c=>c.id===currentCompany.id);
   if(idx>-1) companies[idx] = currentCompany;
 
@@ -57294,7 +57417,7 @@ function reportIncomeStatement(){
         ${pdrow('otherIncome','II. Other Income', money(pl.otherIncome), hasPrev?money(pp.otherIncome):'')}
         ${prow('III. Total Income (I + II)', money(pl.totalIncome), hasPrev?money(pp.totalIncome):'', {bold:true})}
         ${pdrow('purchases','&nbsp;&nbsp;Purchases of Stock-in-Trade', paren(pl.purchasesOfStockInTrade), hasPrev?paren(pp.purchasesOfStockInTrade):'', true)}
-        ${prow('&nbsp;&nbsp;Changes in Inventories of Finished Goods, WIP and Stock-in-Trade', '₹0.00', hasPrev?'₹0.00':'')}
+        ${prow('&nbsp;&nbsp;Changes in Inventories of Finished Goods, WIP and Stock-in-Trade', paren(pl.changesInInventories), hasPrev?paren(pp.changesInInventories):'')}
         ${pdrow('employeeBenefits','&nbsp;&nbsp;Employee Benefits Expense', paren(pl.employeeBenefitsExpense), hasPrev?paren(pp.employeeBenefitsExpense):'', true)}
         ${pdrow('financeCosts','&nbsp;&nbsp;Finance Costs', paren(pl.financeCosts), hasPrev?paren(pp.financeCosts):'', true)}
         ${pdrow('depreciation','&nbsp;&nbsp;Depreciation and Amortisation Expense', paren(pl.depreciationExpense), hasPrev?paren(pp.depreciationExpense):'', true)}
@@ -57310,6 +57433,7 @@ function reportIncomeStatement(){
     </div></div>
     </div>
     <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021.${hasPrev?' Figures are for the current financial year to date, with the immediately preceding financial year shown alongside for comparison, as Schedule III requires.':" This is the company's first financial year on the books, so there is no prior year yet to compare against."} Click any line above to see the individual ledger accounts behind it (all-time, not just this year). Employee Benefits Expense / Depreciation &amp; Amortisation / Finance Costs are detected from ledger names; everything else in the Direct/Indirect Expenses groups falls under Other Expenses. Income tax is not tracked separately from GST in this system (see the GST tab), so Current Tax and Deferred Tax show as nil. Earnings Per Share is not shown, as share count and face value are not tracked.</p>
+    ${rbStockNote(fy.curBounds.start, fy.asOf)}
     ${narrativePanel(incomeStatementNarrative(fy))}
   `;
 }
@@ -57420,6 +57544,7 @@ function reportBalanceSheet(){
     <p class="muted" style="font-size:12px;">Total Assets ${Math.abs(bs.totalAssets-bs.totalEquityAndLiab)<0.01?'matches':'does NOT match'} Total Equity and Liabilities (${rbMoney(bs.totalAssets)} vs ${rbMoney(bs.totalEquityAndLiab)}). A mismatch usually means an opening balance or entry was recorded on the wrong side.</p>
     </div>
     <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021 — including the Trade Payables MSME/Others split.${hasPrev?' The Previous Year column is as at the end of the preceding financial year, as Schedule III requires.':" This is the company's first financial year on the books, so there is no prior year yet to compare against."} Mark a Current Liabilities ledger as an MSME supplier from the Chart of Accounts to route it into (A) instead of (B). Ledgers under Investments, Provisions, Loans &amp; Advances, and Suspense Account now feed their own lines above; this system doesn't track loan tenure or deferred tax separately, so all borrowings are shown under Long-term and lines like Deferred Tax and Short-term Borrowings stay at ₹0.00 (a head this system doesn't track, not a confirmed nil balance) — review before filing. Note-level disclosures (ageing schedules, share reconciliation, promoter shareholding, Additional Regulatory Information) are not included.</p>
+    ${rbStockNote(fy.curBounds.start, fy.asOf)}
     ${narrativePanel(balanceSheetNarrative(fy))}
 
     <div class="section-title" style="margin-top:20px;">Financing Mix</div>
@@ -73384,7 +73509,7 @@ function aiMonthly(){
   });
 }
 function aiSum(ledgerId, from, to){
-  let s = 0; const l = ledgerOf(ledgerId); if(!l) return 0; const inc = aiIncome(l);
+  let s = 0; const l = ledgerOf(ledgerId); if(!l) return 0; if(l.virtual) return rbStockBal(l.id, to, from); const inc = aiIncome(l);
   for(const v of state.vouchers){ if(v.date<from || v.date>to) continue; for(const e of (v.entries||[])) if(e.ledgerId===ledgerId) s += inc ? (Number(e.cr)||0)-(Number(e.dr)||0) : (Number(e.dr)||0)-(Number(e.cr)||0); }
   return r2(s);
 }
@@ -73832,7 +73957,7 @@ function aiExplain(metric, ledgerId, periodKind){
   const { P, C } = aiPeriods(periodKind);
   const pick = l => metric==='sales' ? bucketOf(l)==='sales'
     : metric==='income' ? aiIncome(l) : metric==='expenses' ? aiExpense(l) : metric==='profit' ? (aiIncome(l) || aiExpense(l)) : l.id===ledgerId;
-  const ledgers = state.ledgers.filter(pick);
+  const ledgers = rbL().filter(pick);
   const sign = l => metric==='profit' && aiExpense(l) ? -1 : 1;
   const rows = ledgers.map(l => { const now = aiSum(l.id, P.from, P.to)*sign(l), before = aiSum(l.id, C.from, C.to)*sign(l); return { l, now:r2(now), before:r2(before), diff:r2(now-before) }; }).filter(r => r.now || r.before);
   const now = r2(rows.reduce((s,r) => s+r.now, 0)), before = r2(rows.reduce((s,r) => s+r.before, 0)), diff = r2(now-before);
@@ -73917,8 +74042,8 @@ function aiForecast(fy){
   const b = fyBoundsForLabel(fy), months = Array.from({ length:12 }, (_, i) => aiAddMonths(b.start.slice(0,7), i));
   const last = aiLastDataDate() || aiToday(), cur = aiMonthKey(last), lastFull = aiMonthEnd(cur)===last ? cur : aiAddMonths(cur, -1);
   const mm = aiMonthly(), rows = [];
-  state.ledgers.filter(l => aiIncome(l) || aiExpense(l)).forEach(l => {
-    const m = mm.get(l.id) || {};
+  rbL().filter(l => aiIncome(l) || aiExpense(l)).forEach(l => {
+    let m = mm.get(l.id) || {}; if(l.virtual){ m = {}; rbStockDays((d, x) => { const k = aiMonthKey(d); m[k] = r2((m[k]||0) - x); }); }
     const h12 = Array.from({ length:12 }, (_, i) => m[aiAddMonths(lastFull, -i)] || 0), p12 = Array.from({ length:12 }, (_, i) => m[aiAddMonths(lastFull, -12-i)] || 0);
     const base = h12.reduce((s,x) => s+x, 0)/12, prev = p12.reduce((s,x) => s+x, 0)/12;
     if(Math.abs(base) < 1 && !months.some(k => m[k])) return;
@@ -73926,7 +74051,7 @@ function aiForecast(fy){
     const hist = Object.keys(m).filter(k => k <= lastFull).length;
     const last24 = Array.from({ length:24 }, (_, i) => aiAddMonths(lastFull, -i));
     const season = mo => { if(hist < 24 || base<=0) return 1; const same = last24.filter(k => +k.slice(5,7)===mo).map(k => m[k] || 0); const avg = same.reduce((s,x) => s+x, 0)/Math.max(1, same.length); return Math.max(0.5, Math.min(1.8, 1 + 0.5*(avg/base - 1))); };
-    const vals = months.map(k => { if(k <= lastFull) return { k, v:r2(m[k]||0), actual:true }; const ahead = (+k.slice(0,4) - +lastFull.slice(0,4))*12 + (+k.slice(5,7) - +lastFull.slice(5,7)); return { k, v:r2(Math.max(0, base) * Math.pow(g, ahead + 5.5) * season(+k.slice(5,7))), actual:false }; }); // the 12-month average sits 5.5 months back
+    const vals = months.map(k => { if(k <= lastFull) return { k, v:r2(m[k]||0), actual:true }; const ahead = (+k.slice(0,4) - +lastFull.slice(0,4))*12 + (+k.slice(5,7) - +lastFull.slice(5,7)); return { k, v:r2((l.virtual ? base : Math.max(0, base)) * Math.pow(g, ahead + 5.5) * season(+k.slice(5,7))), actual:false }; }); // the 12-month average sits 5.5 months back
     rows.push({ l, inc:aiIncome(l), vals, total:r2(vals.reduce((s,x) => s+x.v, 0)), actualYTD:r2(vals.filter(x => x.actual).reduce((s,x) => s+x.v, 0)) });
   });
   rows.sort((a,b) => (b.inc - a.inc) || b.total - a.total);
@@ -75157,6 +75282,7 @@ function aiAnalyze(raw){
     if(measure==='rvp'){ for(const e of (v.entries||[])){ const l = ledgerOf(e.ledgerId); if(!l || !aiIsMoney(l)) continue; const k = keyOf(v, e, l); if(v.type==='Receipt') agg[k] = (agg[k]||0) + (+e.dr||0); if(v.type==='Payment') agg2[k] = (agg2[k]||0) + (+e.cr||0); } continue; }
     for(const e of (v.entries||[])){ const l = ledgerOf(e.ledgerId); if(!l) continue; const val = pick(v, e, l); if(val==null || !val) continue; const k = keyOf(v, e, l); agg[k] = (agg[k]||0) + val; }
   }
+  if(measure==='profit' && ['month','quarter','weekday','ledger'].includes(dim)) rbStockDays((d, x) => { if(d < P.from || d > P.to) return; const k = keyOf({ date:d, entries:[] }, null, RB_STK.rb_stock_chg); agg[k] = (agg[k]||0) + x; });
   let rows = Object.entries(agg).map(([k, val]) => ({ k, label: dim==='month' ? aiMonthLabel(k) : dim==='quarter' ? k.replace('-', ' ') : k, value:r2(val), value2: measure==='rvp' ? r2(agg2[k]||0) : undefined }));
   if(measure==='rvp') Object.keys(agg2).filter(k => !(k in agg)).forEach(k => rows.push({ k, label: dim==='month' ? aiMonthLabel(k) : k, value:0, value2:r2(agg2[k]) }));
   if(dim==='month' || dim==='quarter') rows.sort((a,b) => a.k < b.k ? -1 : 1);
@@ -75217,7 +75343,7 @@ function aiChartFor(res){
 function aiWhatIf(w){
   const end = aiLastDataDate() || aiToday(), from = addDays(end, -364);
   let rev = 0, varc = 0, fix = 0;
-  state.ledgers.forEach(l => { const s = aiSum(l.id, from, end); if(aiIncome(l)) rev += s; else if(aiExpense(l)){ if(['purch','dexp'].includes(bucketOf(l))) varc += s; else fix += s; } });
+  rbL().forEach(l => { const s = aiSum(l.id, from, end); if(aiIncome(l)) rev += s; else if(aiExpense(l)){ if(['purch','dexp'].includes(bucketOf(l))) varc += s; else fix += s; } });
   const base = { rev:r2(rev), varc:r2(varc), fix:r2(fix), profit:r2(rev - varc - fix) };
   const nrev = rev*(1 + w.price/100)*(1 + w.volume/100), nvar = varc*(1 + w.volume/100)*(1 + w.cost/100), nfix = fix + (+w.fixed||0)*12;
   const scen = { rev:r2(nrev), varc:r2(nvar), fix:r2(nfix), profit:r2(nrev - nvar - nfix) };
@@ -75297,7 +75423,7 @@ function aiYeConstitutionRate(){
 }
 function aiYeProfit(fy){
   const b = fyBoundsForLabel(fy); let inc = 0, exp = 0;
-  state.ledgers.forEach(l => { if(/income.?tax/i.test(l.name)) return; const s = aiSum(l.id, b.start, b.end); if(aiIncome(l)) inc += s; else if(aiExpense(l)) exp += s; });
+  rbL().forEach(l => { if(/income.?tax/i.test(l.name)) return; const s = aiSum(l.id, b.start, b.end); if(aiIncome(l)) inc += s; else if(aiExpense(l)) exp += s; });
   return r2(inc - exp);
 }
 function aiYeTax(fy){
@@ -75928,7 +76054,7 @@ function uaeFyList(){
 }
 function uaeCtEstimate(fy, o){
   o = o || {}; const b = fyBoundsForLabel(fy); let rev = 0, exp = 0, ent = 0, fines = 0, don = 0, ctx = 0, div = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const s = aiSum(l.id, b.start, b.end); if(!s) return;
     if(aiIncome(l)){ rev += s; if(/dividend/i.test(l.name)) div += s; }
     else if(aiExpense(l)){ exp += s; if(/entertain|hospitality/i.test(l.name)) ent += s; if(/\bfines?\b|penalt/i.test(l.name)) fines += s; if(/donation|charity/i.test(l.name)) don += s; if(/corporate tax|income tax/i.test(l.name)) ctx += s; }
@@ -77135,7 +77261,7 @@ function uaeIfrsPl(pl, from, to){
   const dep = pl.depreciationLedgers.filter(l => !tax.includes(l) && !emp.includes(l));
   const fin = pl.financeCostLedgers.filter(l => !tax.includes(l) && !emp.includes(l));
   const oth = exp.filter(l => !tax.includes(l) && !emp.includes(l) && !dep.includes(l) && !fin.includes(l));
-  const o = { revenue:r2(pl.revenueFromOperations), otherIncome:r2(pl.otherIncome), purchases:r2(pl.purchasesOfStockInTrade), emp:sum(emp), dep:sum(dep), fin:sum(fin), oth:sum(oth), tax:sum(tax), L:{ emp, dep, fin, oth, tax } };
+  const o = { revenue:r2(pl.revenueFromOperations), otherIncome:r2(pl.otherIncome), purchases:r2(pl.purchasesOfStockInTrade + pl.changesInInventories), emp:sum(emp), dep:sum(dep), fin:sum(fin), oth:sum(oth), tax:sum(tax), L:{ emp, dep, fin, oth, tax } };
   o.opProfit = r2(o.revenue + o.otherIncome - o.purchases - o.emp - o.dep - o.oth);
   o.pbt = r2(o.opProfit - o.fin); o.profit = r2(o.pbt - o.tax); o.oci = 0; o.tci = o.profit;
   return o;
@@ -77245,6 +77371,7 @@ function uaeReportIncomeStatement(){
     <p class="muted ifrs-small">${escapeHtml((currentCompany || {}).name || '')} — for the year ${d.fy.isHistorical ? 'ended' : 'to date'} ${uaeDate(d.asOf)}${d.has ? ` (comparative: ${escapeHtml(d.yearPrev)})` : ''}</p>
     <div class="panel"><div class="panel-body" style="padding:0">${uaeIfrsPlTable(d)}</div></div></div>
     ${uaeIfrsNote()}
+    ${rbStockNote(d.fy.curBounds.start, d.asOf)}
     ${narrativePanel(incomeStatementNarrative(d.fy))}`;
 }
 function uaeReportBalanceSheet(){
@@ -77257,7 +77384,8 @@ function uaeReportBalanceSheet(){
     <p class="muted ifrs-small">${escapeHtml((currentCompany || {}).name || '')} — as at ${uaeDate(d.asOf)}${d.has ? ` (comparative: ${uaeDate(d.fy.priorBounds.end)})` : ''}</p>
     <div class="panel"><div class="panel-body" style="padding:0">${uaeIfrsBsTable(d)}</div></div>
     <div class="panel"><div class="panel-head"><h2>Statement of Changes in Equity</h2></div><div class="panel-body" style="padding:0">${uaeIfrsSoce(d)}</div></div></div>
-    ${uaeIfrsNote()}`;
+    ${uaeIfrsNote()}
+    ${rbStockNote(d.fy.curBounds.start, d.asOf)}`;
 }
 function uaeIfrsAoa(kind){
   const d = uaeIfrsData(), co = currentCompany || {}, has = d.has, rows = [[co.name || ''], [kind==='pl' ? 'Statement of Profit or Loss and Other Comprehensive Income' : 'Statement of Financial Position'], [kind==='pl' ? `For the year ${d.fy.isHistorical ? 'ended' : 'to date'} ${uaeDate(d.asOf)}` : `As at ${uaeDate(d.asOf)}`], ['Amounts in AED (IFRS, IAS 1)'], [], ['Particulars', d.yearCur, ...(has ? [d.yearPrev] : [])]];
@@ -77928,7 +78056,7 @@ function afCtRate(fy){ const b = fyBoundsForLabel(fy); return rbIsKe() ? 30 : (b
 function afFyList(){ try{ return uaeFyList(); }catch(e){ return [fyLabelForDate(aiToday())]; } }
 function afCtEstimate(fy){
   const b = fyBoundsForLabel(fy), f = afTax().ctf[fy] || {}; let rev = 0, exp = 0, dep = 0, fines = 0, don = 0, ctx = 0, ent = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const s = aiSum(l.id, b.start, b.end); if(!s) return;
     if(aiIncome(l)) rev += s;
     else if(aiExpense(l)){ exp += s; if(/depreciat|amorti/i.test(l.name)) dep += s; if(/\bfines?\b|penalt/i.test(l.name)) fines += s; if(/donation|charity/i.test(l.name)) don += s; if(/corporat|income tax/i.test(l.name)) ctx += s; if(/entertain/i.test(l.name)) ent += s; }
@@ -77952,7 +78080,7 @@ function afCtEstimate(fy){
 }
 function afCtTaxableRaw(fy){
   const b = fyBoundsForLabel(fy); let rev = 0, exp = 0, adds = 0;
-  state.ledgers.forEach(l => { const s = aiSum(l.id, b.start, b.end); if(!s) return; if(aiIncome(l)) rev += s; else if(aiExpense(l)){ exp += s; if(/\bfines?\b|penalt|donation|corporat|income tax/i.test(l.name)) adds += s; } });
+  rbL().forEach(l => { const s = aiSum(l.id, b.start, b.end); if(!s) return; if(aiIncome(l)) rev += s; else if(aiExpense(l)){ exp += s; if(/\bfines?\b|penalt|donation|corporat|income tax/i.test(l.name)) adds += s; } });
   return r2(rev - exp + adds);
 }
 async function afPostCtProvision(fy){
@@ -79771,7 +79899,7 @@ function ghGslRate(fy){ const b = fyBoundsForLabel(fy); return (b.end >= '2023-0
 afCtEstimate = (o => function(fy){
   if(!rbIsGh()) return o.apply(this, arguments);
   const b = fyBoundsForLabel(fy), f = afTax().ctf[fy] || {}, s = afSettings(); let rev = 0, exp = 0, dep = 0, fines = 0, don = 0, ctx = 0, gslx = 0, ent = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const v = aiSum(l.id, b.start, b.end); if(!v) return;
     if(aiIncome(l)) rev += v;
     else if(aiExpense(l)){ exp += v; if(/depreciat|amorti/i.test(l.name)) dep += v; if(/\bfines?\b|penalt/i.test(l.name)) fines += v; if(/donation|charity/i.test(l.name)) don += v; if(l.afType==='ctexp' || /corporat|income tax/i.test(l.name)) ctx += v; if(l.afType==='gslexp' || /sustainability levy/i.test(l.name)) gslx += v; if(/entertain/i.test(l.name)) ent += v; }
@@ -79798,7 +79926,7 @@ afCtEstimate = (o => function(fy){
 afCtTaxableRaw = (o => function(fy){
   if(!rbIsGh()) return o.apply(this, arguments);
   const b = fyBoundsForLabel(fy); let rev = 0, exp = 0, adds = 0;
-  state.ledgers.forEach(l => { const v = aiSum(l.id, b.start, b.end); if(!v) return; if(aiIncome(l)) rev += v; else if(aiExpense(l)){ exp += v; if(l.afType==='ctexp' || l.afType==='gslexp' || /\bfines?\b|penalt|donation|corporat|income tax|sustainability levy/i.test(l.name)) adds += v; } });
+  rbL().forEach(l => { const v = aiSum(l.id, b.start, b.end); if(!v) return; if(aiIncome(l)) rev += v; else if(aiExpense(l)){ exp += v; if(l.afType==='ctexp' || l.afType==='gslexp' || /\bfines?\b|penalt|donation|corporat|income tax|sustainability levy/i.test(l.name)) adds += v; } });
   return r2(rev - exp + adds);
 })(afCtTaxableRaw);
 async function ghPostGslProvision(fy){
@@ -83878,7 +84006,7 @@ function inxAudit(fy){
     const p = E.map(e => ledgerOf(e.ledgerId)).find(l => l && l.gstin);
     if(p && /^[0-9]{2}[A-Z0-9]{13}$/.test(String(p.gstin).toUpperCase())) reg += exp; else if(E.some(e => /rent|insurance|electric|fuel|petrol|diesel/i.test((ledgerOf(e.ledgerId) || {}).name || '') && inxN(e.dr) > 0) && !p) exempt += exp; else unreg += exp;
   });
-  const gp = turnover ? r2((turnover - P.purchasesOfStockInTrade) / turnover * 100) : 0, np = turnover ? r2(P.profitBeforeTax / turnover * 100) : 0;
+  const gp = turnover ? r2((turnover - P.purchasesOfStockInTrade - P.changesInInventories) / turnover * 100) : 0, np = turnover ? r2(P.profitBeforeTax / turnover * 100) : 0;
   return { B, P, turnover, cashIn:r2(cashIn), cashOut:r2(cashOut), cashInPct, cashOutPct, limit, needed: turnover > limit, c40a3, ss, tt, st, s43b, msme, tds:Object.values(tds).sort((a, b) => a.k.localeCompare(b.k)), ded:r2(ded), dep:r2(dep), reg:r2(reg), unreg:r2(unreg), exempt:r2(exempt), gp, np };
 }
 function inxAuditHtml(fy, A, forPrint){
@@ -84012,7 +84140,7 @@ function inxXbrlFacts(fy){
     ['Inventories','Inventories', bs.inventoriesTotal, 'I'], ['TradeReceivablesCurrent','Trade receivables', bs.tradeReceivablesTotal, 'I'], ['CashAndBankBalances','Cash and bank balances', bs.cashTotal, 'I'],
     ['ShortTermLoansAndAdvances','Short-term loans and advances', bs.loanAdvancesTotal, 'I'], ['OtherCurrentAssets','Other current assets', bs.otherCurrentAssetsTotal, 'I'], ['Assets','Total assets', bs.totalAssets, 'I'],
     ['RevenueFromOperations','Revenue from operations', P.revenueFromOperations, 'D'], ['OtherIncome','Other income', P.otherIncome, 'D'], ['Income','Total income', P.totalIncome, 'D'],
-    ['PurchasesOfStockInTrade','Purchases of stock-in-trade', P.purchasesOfStockInTrade, 'D'], ['EmployeeBenefitExpense','Employee benefits expense', P.employeeBenefitsExpense, 'D'], ['FinanceCosts','Finance costs', P.financeCosts, 'D'],
+    ['PurchasesOfStockInTrade','Purchases of stock-in-trade', P.purchasesOfStockInTrade, 'D'], ['ChangesInInventoriesOfFinishedGoodsWorkInProgressAndStockInTrade','Changes in inventories', P.changesInInventories, 'D'], ['EmployeeBenefitExpense','Employee benefits expense', P.employeeBenefitsExpense, 'D'], ['FinanceCosts','Finance costs', P.financeCosts, 'D'],
     ['DepreciationDepletionAndAmortisationExpense','Depreciation and amortisation', P.depreciationExpense, 'D'], ['OtherExpenses','Other expenses', P.otherExpenses, 'D'], ['Expenses','Total expenses', P.totalExpenses, 'D'],
     ['ProfitBeforeTax','Profit before tax', P.profitBeforeTax, 'D'], ['CurrentTax','Current tax (from the computation)', D.X.payable, 'D'], ['DeferredTax','Deferred tax (from the deferred tax sheet)', D.move, 'D'],
     ['ProfitLossForPeriod','Profit for the period', r2(P.profitBeforeTax - D.X.payable - D.move), 'D'],
@@ -85873,6 +86001,7 @@ function usBook(from, to){
       if(/depreciation/i.test(n)) out.dep += net; if(/state (income|franchise) tax/i.test(n)) out.stateTax += net; }
     if(l.usType==='taxcur' && /state/i.test(v.narration || '')) out.stateTax += net;
   }); });
+  out.expense -= rbStockMove(from, to);
   out.pbt = r2(out.income - out.expense); return out;
 }
 function usSalesByState(from, to){
@@ -86443,8 +86572,8 @@ function usEmpFromForm(){ const f = {}; US_EMP_FIELDS.forEach(([k, t]) => { cons
 /* ---------- US Company Compliance & SEC (view 'uscorp') + US GAAP statements ---------- */
 const USC_TABS = [['home','Overview'],['entity','Entity & states'],['cap','Cap table'],['board','Board & officers'],['sec','SEC & SOX'],['gaap','US GAAP statements'],['laws','Laws']];
 const uscUi = { vt:'home', fy:'' };
-function usBal(id, to, from){ const l = (state.ledgers || []).find(x => x.id===id); let b = from ? 0 : (+(l && l.opening) || 0); state.vouchers.forEach(v => { if(!v.date || v.date > to || (from && v.date < from)) return; (v.entries || []).forEach(e => { if(e.ledgerId===id) b += (+e.dr || 0) - (+e.cr || 0); }); }); return r2(b); }
-function usGroupBal(pred, to, from){ return r2(state.ledgers.filter(pred).reduce((s, l) => s + usBal(l.id, to, from), 0)); }
+function usBal(id, to, from){ if(RB_STK[id]) return rbStockBal(id, to, from); const l = (state.ledgers || []).find(x => x.id===id); let b = from ? 0 : (+(l && l.opening) || 0); state.vouchers.forEach(v => { if(!v.date || v.date > to || (from && v.date < from)) return; (v.entries || []).forEach(e => { if(e.ledgerId===id) b += (+e.dr || 0) - (+e.cr || 0); }); }); return r2(b); }
+function usGroupBal(pred, to, from){ return r2(rbL().filter(pred).reduce((s, l) => s + usBal(l.id, to, from), 0)); }
 function usSecDeadlines(fyEnd){
   const f = (currentCompany || {}).usFiler || 'private'; if(f==='private') return [];
   const k = f==='laf' ? 60 : f==='af' ? 75 : 90, q = f==='laf' || f==='af' ? 40 : 45, out = [], add = (due, t, form) => out.push({ due:usBiz(due), t, form });
@@ -89149,6 +89278,7 @@ function giBook(from, to){
     if(giIsIncomeL(l)){ o.income -= d; if(giBucket(l)==='dinc' && /interest|rent|dividend/i.test(n)) o.passive -= d; }
     else if(giIsExpenseL(l)){ o.expense += d; if(/depreciation|amortis/i.test(n)) o.dep += d; if(/entertain|hospitality/i.test(n)) o.ent += d; if(/fine|penalt/i.test(n)) o.fines += d; if(/donation|charit/i.test(n)) o.charity += d; if(/interest/i.test(n)) o.interestPaid += d; }
   }); });
+  o.expense -= rbStockMove(from, to);
   Object.keys(o).forEach(k => { if(typeof o[k]==='number') o[k] = r2(o[k]); });
   o.pbt = r2(o.income - o.expense); return o;
 }
@@ -89756,9 +89886,9 @@ function giCorpObligations(){
   return out.sort((a, b) => a.due.localeCompare(b.due));
 }
 // balances at a date and the FRS 102 / Companies Act format 1 statements
-function gicBal(to, from){ const m = {}; state.ledgers.forEach(l => { m[l.id] = from ? 0 : (+l.opening || 0); }); state.vouchers.forEach(v => { if(!v.date || v.date > to || (from && v.date < from)) return; (v.entries || []).forEach(e => { if(m[e.ledgerId] != null) m[e.ledgerId] += (+e.dr || 0) - (+e.cr || 0); }); }); return m; }
+function gicBal(to, from){ const m = {}; state.ledgers.forEach(l => { m[l.id] = from ? 0 : (+l.opening || 0); }); state.vouchers.forEach(v => { if(!v.date || v.date > to || (from && v.date < from)) return; (v.entries || []).forEach(e => { if(m[e.ledgerId] != null) m[e.ledgerId] += (+e.dr || 0) - (+e.cr || 0); }); }); rbL().forEach(l => { if(l.virtual) m[l.id] = rbStockBal(l.id, to, from); }); return m; }
 function giStatements(fy){
-  const L = state.ledgers, B = gicBal(fy.end), M = gicBal(fy.end, fy.start), sum = (map, f) => r2(L.filter(f).reduce((s, l) => s + (map[l.id] || 0), 0)), bk = l => bucketOf(l) || '';
+  const L = rbL(), B = gicBal(fy.end), M = gicBal(fy.end, fy.start), sum = (map, f) => r2(L.filter(f).reduce((s, l) => s + (map[l.id] || 0), 0)), bk = l => bucketOf(l) || '';
   const isInt = l => /interest/i.test(l.name || '');
   const pl = { turnover:-sum(M, l => bk(l)==='sales'), cos:sum(M, l => ['purch','dexp'].includes(bk(l))), admin:sum(M, l => bk(l)==='iexp' && !isInt(l) && l.giType!=='ctexp'), other:-sum(M, l => bk(l)==='dinc' && !isInt(l)), intRec:-sum(M, l => bk(l)==='dinc' && isInt(l)), intPay:sum(M, l => bk(l)==='iexp' && isInt(l)), tax:sum(M, l => l.giType==='ctexp') };
   pl.gross = r2(pl.turnover - pl.cos); pl.op = r2(pl.gross - pl.admin + pl.other); pl.pbt = r2(pl.op + pl.intRec - pl.intPay); pl.pat = r2(pl.pbt - pl.tax);
@@ -92980,7 +93110,7 @@ function ruIsIns(l){ return l.afType==='ruins' || /insurance contribution|social
 // figures for any stretch of the year (used for the year and for each cumulative reporting period)
 function ruPeriodFigures(from, to){
   let rev = 0, exp = 0, dep = 0, fines = 0, don = 0, ctx = 0, ent = 0, ins = 0, pay = 0, prop = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const v = aiSum(l.id, from, to); if(!v) return;
     if(aiIncome(l)) rev += v;
     else if(aiExpense(l)){ exp += v; if(/depreciat|amorti/i.test(l.name)) dep += v; if(/\bfines?\b|penalt/i.test(l.name)) fines += v; if(/donation|charity|sponsor/i.test(l.name)) don += v; if(l.afType==='ctexp' || /profit tax|income tax|usn tax/i.test(l.name)) ctx += v; if(/entertain|representation/i.test(l.name)) ent += v; if(ruIsIns(l) || /contribution/i.test(l.name)) ins += v; if(l.name===EMPLOYEE_SALARY_LEDGER_NAME || /salar|wage/i.test(l.name)) pay += v; }
@@ -94246,7 +94376,7 @@ afWhtRows = (o => function(){ return o.apply(this, arguments).map(r => { if(!rbI
 function saFyCur(){ return afFyList().slice().sort().pop(); }
 function saFigures(from, to){
   let rev = 0, exp = 0, dep = 0, fines = 0, don = 0, ctx = 0, zkx = 0, ent = 0, eos = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const v = aiSum(l.id, from, to); if(!v) return;
     if(aiIncome(l)) rev += v;
     else if(aiExpense(l)){ exp += v; if(/depreciat|amorti/i.test(l.name)) dep += v; if(/\bfines?\b|penalt/i.test(l.name)) fines += v; if(/donation|charity/i.test(l.name)) don += v; if(l.afType==='ctexp' || /income tax expense/i.test(l.name)) ctx += v; if(l.afType==='zkexp' || /^zakat (expense|charge)/i.test(l.name)) zkx += v; if(/entertain/i.test(l.name)) ent += v; if(l.afType==='eosexp' || /end.of.service/i.test(l.name)) eos += v; }
@@ -96212,7 +96342,7 @@ function ngNewAct(b){ return b.end >= '2025-07-01'; }   // accounting years endi
 function ngTet(b){ const y = +b.end.slice(0,4); return y <= 2021 ? 2 : y===2022 ? 2.5 : 3; }
 function ngFigures(from, to){
   let rev = 0, exp = 0, dep = 0, fines = 0, don = 0, ctx = 0, dlx = 0, ent = 0;
-  state.ledgers.forEach(l => {
+  rbL().forEach(l => {
     const v = aiSum(l.id, from, to); if(!v) return;
     if(aiIncome(l)) rev += v;
     else if(aiExpense(l)){ exp += v; if(/depreciat|amorti/i.test(l.name)) dep += v; if(/\bfines?\b|penalt/i.test(l.name)) fines += v; if(/donation|charity/i.test(l.name)) don += v; if(l.afType==='ctexp' || /income tax expense/i.test(l.name)) ctx += v; if(l.afType==='dlexp' || /development levy|tertiary education tax/i.test(l.name)) dlx += v; if(/entertain/i.test(l.name)) ent += v; }
@@ -105759,8 +105889,7 @@ function cfoKind(l){ if(aiIncome(l)) return ['sales', 'dirinc'].includes(l.group
   if(/income tax|corporat(e|ion) tax|zakat|deferred tax|tax expense/.test(n) && !/payroll|employer|fica|futa|\bpaye\b|national insurance|\bprsi\b/.test(n)) return 'tax';
   if(['purch', 'dexp'].includes(l.group) || bucketOf(l)==='purch') return 'cogs'; return 'opex'; }
 // how much stock grew in a month beyond what the stock ledger already shows (0 for companies that keep no stock items)
-function cfoStockAt(d){ return aiCache('cfoStock|' + d, () => { let val = 0; (state.items || []).forEach(it => { try{ val += stockValuation(it, d).value; }catch(e){} }); const led = state.ledgers.filter(l => l.group==='stock').reduce((a, l) => a + ledgerBalanceAsOf(l.id, d), 0); return { val:r2(val), led:r2(led) }; }); }
-function cfoStockAdj(mk){ if(!(state.items || []).length) return 0; const a = cfoStockAt(aiMonthEnd(aiAddMonths(mk, -1))), b = cfoStockAt(aiMonthEnd(mk)); return r2((b.val - a.val) - (b.led - a.led)); }
+function cfoStockAdj(mk){ return rbStockMove(mk + '-01', aiMonthEnd(mk)); }
 function cfoLastMonth(){ const t = aiToday(), cur = t.slice(0, 7); const last = (typeof aiLastDataDate==='function' && aiLastDataDate()) || t; return last.slice(0, 7) < cur ? last.slice(0, 7) : aiAddMonths(cur, -1); }
 function cfoPnl(mk){
   const M = aiMonthly(), o = { mk, rev:0, oth:0, cogs:0, opex:0, dep:0, int:0, tax:0, by:{} };
@@ -105809,7 +105938,7 @@ function cfoForecast(sc){
 function cfoBal(){
   const by = b => r2(state.ledgers.filter(l => bucketOf(l)===b).reduce((s, l) => s + ledgerBalance(l.id), 0));
   const grp = gs => r2(state.ledgers.filter(l => gs.includes(l.group)).reduce((s, l) => s + ledgerBalance(l.id), 0));
-  const cash = cfoCash(), deb = grp(['sundeb']), stLed = grp(['stock']), st = cfoStockAt(aiToday()), stock = (state.items || []).length && st.val > 0 ? st.val : stLed, otherCa = grp(['ca', 'loanadv']);
+  const cash = cfoCash(), deb = grp(['sundeb']), stLed = grp(['stock', 'unsold']), stock = r2(stLed + ledgerBalance('rb_stock_reg')), otherCa = grp(['ca', 'loanadv']);
   const curA = r2(cash + deb + stock + otherCa), cred = -grp(['sundcr']), duties = -grp(['duties', 'prov', 'provsub', 'curl', 'bankod']), curL = r2(cred + duties);
   const debt = -grp(['loan', 'secloan', 'unsloan']), fa = grp(['fa', 'inv']);
   let assets = 0, liab = 0; state.ledgers.forEach(l => { const c = aiCat(l), b = ledgerBalance(l.id); if(c==='Assets') assets += b; else if(c==='Liabilities') liab -= b; });
@@ -107934,7 +108063,6 @@ function cashFlowForecastData(){
 function rbAgentPlan(){ const end = addDays(aiToday(), 90); return rbCashPlan('exp').ev.filter(e => e.d <= end).map(e => ({ date:e.d, amount:e.amt, risky:!!e.risky })); }
 
 /* ---------- one profit figure: stock that is still on the shelf is not a cost ---------- */
-function rbStockMove(from, to){ if(!(state.items || []).length) return 0; const a = cfoStockAt(addDays(from, -1)), b = cfoStockAt(to); return r2((b.val - a.val) - (b.led - a.led)); }
 // revenue, costs and profit between two dates, worked out the way the AI CFO does it
 function rbPnl(from, to){
   return aiCache(`pnl|${from}|${to}`, () => { const o = { from, to, rev:0, oth:0, cost:0, by:{} }; state.ledgers.forEach(l => { const k = cfoKind(l); if(!k) return; const v = aiSum(l.id, from, to); if(!v) return; if(k==='rev') o.rev += v; else if(k==='oth') o.oth += v; else { o.cost += v; o.by[l.id] = r2(v); } });
@@ -107942,11 +108070,11 @@ function rbPnl(from, to){
 }
 // what "this month against last month" means: the same days of both months, up to the last sale or cost entered. With none this month yet:
 // the last two months that have entries. The words are made here, because they hold month names.
-const RB_FAIR_TR = { en:['{a} vs {b}', 'vs {x} in {b}', 'The same days of both months.', 'No sales or costs entered for {c} yet, so the last two months with entries are shown.', 'Stock you still hold is not counted as a cost, as in AI CFO. The Profit and Loss report shows the entries as posted.'],
-  ta:['{a}, {b} ஒப்பீடு', '{b}: {x}', 'இரண்டு மாதங்களிலும் அதே நாட்கள்.', '{c} மாத விற்பனை அல்லது செலவு இன்னும் பதிவாகவில்லை; பதிவுகள் உள்ள கடைசி இரண்டு மாதங்கள் காட்டப்படுகின்றன.', 'கையிருப்பில் உள்ள சரக்கு செலவாகக் கணக்கிடப்படவில்லை (AI CFO போலவே). லாப நட்ட அறிக்கை பதிவுகளை அப்படியே காட்டும்.'],
-  hi:['{a} और {b} की तुलना', '{b}: {x}', 'दोनों महीनों के वही दिन।', '{c} की बिक्री या खर्च अभी दर्ज नहीं है, इसलिए एंट्री वाले आखिरी दो महीने दिखाए गए हैं।', 'बचा हुआ स्टॉक खर्च में नहीं गिना गया (AI CFO की तरह)। लाभ-हानि रिपोर्ट एंट्रियाँ जैसी हैं वैसी दिखाती है।'],
-  ar:['{a} مقابل {b}', 'مقابل {x} في {b}', 'نفس الأيام من الشهرين.', 'لم تُسجّل مبيعات أو تكاليف لشهر {c} بعد، لذلك يظهر آخر شهرين فيهما قيود.', 'المخزون المتبقي لا يُحسب تكلفة، كما في المدير المالي الذكي. ويعرض تقرير الأرباح والخسائر القيود كما سُجّلت.'],
-  ru:['{a} и {b}', '{b}: {x}', 'Одинаковые дни обоих месяцев.', 'За {c} ещё нет продаж и расходов, поэтому показаны последние два месяца с записями.', 'Остаток товара не считается расходом, как в ИИ-финдиректоре. Отчёт о прибылях и убытках показывает записи как есть.'] };
+const RB_FAIR_TR = { en:['{a} vs {b}', 'vs {x} in {b}', 'The same days of both months.', 'No sales or costs entered for {c} yet, so the last two months with entries are shown.', 'Stock you still hold is not counted as a cost, as in the Profit and Loss report.'],
+  ta:['{a}, {b} ஒப்பீடு', '{b}: {x}', 'இரண்டு மாதங்களிலும் அதே நாட்கள்.', '{c} மாத விற்பனை அல்லது செலவு இன்னும் பதிவாகவில்லை; பதிவுகள் உள்ள கடைசி இரண்டு மாதங்கள் காட்டப்படுகின்றன.', 'கையிருப்பில் உள்ள சரக்கு செலவாகக் கணக்கிடப்படவில்லை, லாப நட்ட அறிக்கையைப் போலவே.'],
+  hi:['{a} और {b} की तुलना', '{b}: {x}', 'दोनों महीनों के वही दिन।', '{c} की बिक्री या खर्च अभी दर्ज नहीं है, इसलिए एंट्री वाले आखिरी दो महीने दिखाए गए हैं।', 'बचा हुआ स्टॉक खर्च में नहीं गिना गया, जैसा लाभ-हानि रिपोर्ट में है।'],
+  ar:['{a} مقابل {b}', 'مقابل {x} في {b}', 'نفس الأيام من الشهرين.', 'لم تُسجّل مبيعات أو تكاليف لشهر {c} بعد، لذلك يظهر آخر شهرين فيهما قيود.', 'المخزون المتبقي لا يُحسب تكلفة، كما في تقرير الأرباح والخسائر.'],
+  ru:['{a} и {b}', '{b}: {x}', 'Одинаковые дни обоих месяцев.', 'За {c} ещё нет продаж и расходов, поэтому показаны последние два месяца с записями.', 'Остаток товара не считается расходом, как и в отчёте о прибылях и убытках.'] };
 function rbFairSay(i, v){ return (RB_FAIR_TR[rbLang] || RB_FAIR_TR.en)[i].replace(/\{(\w)\}/g, (_, k) => v && v[k]!=null ? v[k] : ''); }
 function rbMonthName(mk){ try{ return new Date(mk + '-15T12:00:00').toLocaleDateString({ ta:'ta-IN', hi:'hi-IN', ar:'ar-AE', ru:'ru-RU' }[rbLang] || 'en-GB', { month:'long' }); }catch(e){ return mk; } }
 function rbLastTrade(){ return aiCache('lastTrade', () => { const t = aiToday(), ok = new Set(state.ledgers.filter(l => aiIncome(l) || aiExpense(l)).map(l => l.id)); let m = ''; state.vouchers.forEach(v => { if(v.date > m && v.date <= t && (v.entries || []).some(e => ok.has(e.ledgerId))) m = v.date; }); return m; }); }
@@ -107955,10 +108083,6 @@ function rbFairMonths(){
   const A = rbMonthName(mk) + (full ? '' : ` 1–${n}`), B = rbMonthName(pm) + (full ? '' : ` 1–${m}`);
   return { full, a:[mk + '-01', full ? e : last], b:[pm + '-01', `${pm}-${String(m).padStart(2, '0')}`], A, B, title:rbFairSay(0, { a:A, b:B }), note:mk < cur ? rbFairSay(3, { c:rbMonthName(cur) }) : full ? '' : rbFairSay(2) };
 }
-// Ask Your Books answers from the entries as posted (like the Profit and Loss report). When stock makes the profit different, it also gives the Dashboard / AI CFO figure.
-abAnswer = (o => function(){
-  const a = o.apply(this, arguments); try{ const P = a && a.metric==='profit' && a.title==='Profit' && !a.entity && a.ctx && !a.ctx.entity && a.ctx.period; if(P && P.from && P.to && a.text && (state.items || []).length){ const to = P.to > aiToday() ? aiToday() : P.to, st = rbStockMove(P.from, to); if(Math.abs(st) > 1 && P.from <= to) a.text += ` This is profit as posted. Counting the stock you still hold, it is **${fosM(rbPnl(P.from, to).np)}**, the figure on the Dashboard and in AI CFO.`; } }catch(e){ console.warn('stock note', e); } return a;
-})(abAnswer);
 
 /* ---------- one to-do list: Dashboard, AI Accountant and Financial OS ----------
    fosToday() finds the money jobs and filings. The bookkeeping jobs the AI Accountant used to list on its own
