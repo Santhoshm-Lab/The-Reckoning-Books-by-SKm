@@ -123,6 +123,11 @@ const D = [
   ok(hin[2][0] === 'Sales' && hin[3][0] === 'Sales', 'cash sale and credit sale are sales', hin.slice(2));
   const yr = await page.evaluate(() => ['paid to Vel Industries in November 2026', 'bought from Vel Industries in 2026', 'sale to Meera Stores in November 2026'].map(q => ({ q, draft: (abAnswer(q, null).actions || []).some(a => /draft/.test(a.act)), voice: aiVoiceParse(q).ok, box: cmdkResults(q).some(x => /^draft/i.test(x.title)) })));
   yr.forEach(y => ok(!y.draft && !y.voice && !y.box, `“${y.q}” is a question, not an entry of 2,026`, y));
+  // amounts as people say them, in the chat, by voice and in the command box
+  const amt = await page.evaluate(() => [['வாடகை 5 ஆயிரம் ரொக்கமாக கொடுத்தேன்', 5000], ['paid 5 thousand rent', 5000], ['paid 5k rent', 5000], ['paid 2 lakh to Vel Industries by bank', 200000], ['received 1.5 lakh from Meera Stores', 150000], ['किराया 5 हज़ार नकद दिया', 5000], ['paid 2 crore to Vel Industries', 20000000]].map(([q, v]) => {
+    const t = r => r.lines ? Object.values(r.lines).reduce((s, x) => s + (x[0] || 0), 0) : 0; modal = null; vform = null; view = 'dashboard'; const it = cmdkResults(q).find(x => /^draft/i.test(x.title)); if (it) it.run(); const box = vform ? vform.entries.reduce((s, e) => s + (e.dr || 0), 0) : 0;
+    return { q, v, chat: t(draftR(q)), voice: aiVoiceParse(q).amount, box }; }));
+  amt.forEach(x => ok(x.chat === x.v && x.voice === x.v && x.box === x.v, `“${x.q}” is ${x.v} everywhere`, x));
   // the voice page of the AI Accountant uses the same reader
   const vo = await page.evaluate(() => { const r = aiVoiceParse('purchased 20 table fans from Vel Industries at 1000'); return { ok: r.ok, type: r.type, amount: r.amount, total: r.total }; });
   ok(!(vo.ok && vo.type === 'Payment' && vo.amount === 20), 'voice entry: 20 fans are not a payment of 20', vo);

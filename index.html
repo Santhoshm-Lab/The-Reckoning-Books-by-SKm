@@ -31342,7 +31342,7 @@ function abR8Percent(q){ const r = q.match(/^(?:what is |how much is |calculate 
 // "bijli ka bill 3500 cash se diya": an entry said in Hindi, Tamil or Arabic words; a question or a span of time is not one
 function abSaidEntry(raw){
   const s = String(raw || ''); if(/\?\s*$/.test(s) || /\b(kitn[aei]|kya|kaun|kab|kahan|kis(ko|ne|e)?|tak|saal|mahin[ae]|hafte|din)\b|कितन|क्या|किस|कब|தர வேண்டும்|எவ்வளவு|யார்|كم|من هو|متى/i.test(s) || new RegExp(`\\b${AB_MON_RE}\\b`, 'i').test(s)) return null;
-  const x = rbvEntryXlate(s); return x && !/^(paid|received) 20[2-4]\d( |$)/.test(x) ? x : null;
+  const x = rbvEntryXlate(s); return x && !/^(paid|received) 20[2-4]\d( |$)/.test(x) ? aiVoiceNormalize(x) : null; // “5 thousand” and the word for cash are read too
 }
 // the only number is a year or a count of days: “paid to Vel in November 2026” is a question, not an entry of 2,026
 function abOnlyTime(raw){
@@ -38899,8 +38899,10 @@ function cameraScanModal(){
 // the same Save-button review/validation flow as picking "New Payment Voucher" from this same
 // palette would. Returns null whenever the phrase doesn't look transaction-shaped (needs a number AND
 // a recognizable pay/receive verb), so it never interferes with ordinary searches.
+// “5 thousand”, “5k” and “1.5 lakh” are amounts as they are said
+function rbSaidAmounts(s){ return String(s || '').replace(/(\d[\d,]*(?:\.\d+)?)\s*(k|hundred|thousands?|lakhs?|lacs?|crores?|cr|millions?|mn)\b/gi, (m, n, u) => String(Math.round(parseFloat(n.replace(/,/g, '')) * (u.toLowerCase() === 'hundred' ? 100 : AB_UNIT[u.toLowerCase()] || AB_UNIT[u.toLowerCase().replace(/s$/, '')] || 1) * 100) / 100)); }
 function parseTransactionPhrase(text){
-  const raw = (text||'').trim();
+  const raw = rbSaidAmounts(text).trim();
   if(raw.length < 4) return null;
   const lower = raw.toLowerCase();
   const amountMatch = raw.match(/(?:₹|rs\.?|inr)?\s*([\d][\d,]*(?:\.\d{1,2})?)/i);
@@ -60168,7 +60170,7 @@ function reportFinancialPerformance(){
       ${section(12, 'Economic Value Added (EVA)', null, finPerfEvaCard(eva), finPerfEvaInterpretation(eva))}
       ${section(13, 'Efficiency & Cash Conversion Cycle', 'Inventory, receivables and payables turnover, tied together', finPerfEfficiencyCard(cur.ratios), finPerfEfficiencyInterpretation(cur.ratios))}
     </div>
-    <p class="muted" style="font-size:12px;margin-top:18px;">Cost of Sales is treated as the variable cost and every other expense bucket as fixed for the Break-even analysis — the standard simplifying assumption for a ledger-based system with no per-unit sales-quantity data. Benchmarking figures and the EVA Cost of Capital are whatever you type in above — this system holds no industry-average or market data of its own. Quality of Earnings and the Cash Conversion Cycle compare a point-in-time/life-to-date cash figure against period profit — a standard simplification, not a true same-period match, since this system doesn't split Operating Cash Flow by financial year.</p>
+    <p class="muted" style="font-size:12px;margin-top:18px;">Cost of Sales is treated as the variable cost and every other expense bucket as fixed for the Break-even analysis — the standard simplifying assumption for a ledger-based system with no per-unit sales-quantity data. Benchmarking figures and the EVA Cost of Capital are whatever you type in above — this system holds no industry-average or market data of its own.</p>
   `;
 }
 
@@ -60343,7 +60345,7 @@ function buildPresentationSlides(audience){
   const series = financialPerformanceFYSeries(6);
   const cur = series[series.length-1];
   const prev = series.length>1 ? series[series.length-2] : null;
-  const cf = cashFlowData();
+  const cf = cashFlowData(cur.from, cur.to); // the deck speaks about its last year
   const variance = finPerfVarianceData();
   const altman = altmanZScoreData(cur.is, cur.bs);
   const fcf = freeCashFlowData(cf);
@@ -60424,7 +60426,7 @@ function buildPresentationSlides(audience){
     chartHtml: cashFlowWaterfallCard(cf),
     bullets: [
       ...finPerfCashFlowInterpretation(cf),
-      `Free Cash Flow — cash left after operating and investing activity — stands at ${rbMoney(fcf.fcf)} ${rbSpanIn()}.`,
+      `Free Cash Flow — cash left after operating and investing activity — stands at ${rbMoney(fcf.fcf)} in FY ${cur.fy}.`,
     ],
   });
 
@@ -60539,7 +60541,7 @@ function buildPresentationSlides(audience){
   if(revGrowth!=null) takeaways.push(`Revenue ${revGrowth>=0?'grew':'declined'} ${Math.abs(revGrowth).toFixed(1)}% year-on-year.`);
   if(cur.ratios.netMargin!=null) takeaways.push(`Net Margin stands at ${fmtPct(cur.ratios.netMargin)}.`);
   if(cur.ratios.currentRatio!=null) takeaways.push(`Current Ratio of ${fmtRatio(cur.ratios.currentRatio)}× ${cur.ratios.currentRatio>=1?'covers':'falls short of'} short-term obligations.`);
-  takeaways.push(`Operating activities have generated ${rbMoney(cf.operating)} in net cash ${rbSpanIn()}.`);
+  takeaways.push(`Operating activities have generated ${rbMoney(cf.operating)} in net cash in FY ${cur.fy}.`);
   if(altman.zScore!=null) takeaways.push(`Financial Health Score (Altman Z″) reads ${fmtRatio(altman.zScore)} — ${altman.zone.charAt(0).toUpperCase()+altman.zone.slice(1)} zone.`);
   takeaways.push(meta.ask);
 
@@ -74008,7 +74010,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h144 · 27 Dec 2026';
+const RB_BUILD = 'h145 · 28 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -93202,6 +93204,8 @@ function k87ChargesView(){ const pu = k87PaidUp(), A = k87AuditCheck();
     <section class="panel"><div class="panel-head"><h2>Audit exemption check</h2></div><div class="panel-body"><div class="table-wrap"><table class="rb-card-table"><tr><td>Turnover (last full year)</td><td class="num">${afMoney(A.turnover)}</td><td>${A.turnover <= 50000000 ? '✓ KES 50 million or less' : '✗ over KES 50 million'}</td></tr><tr><td>Net assets</td><td class="num">${A.na==null ? '—' : afMoney(A.na)}</td><td>${A.na==null ? 'Enter it in Company profile' : A.na <= 20000000 ? '✓ KES 20 million or less' : '✗ over KES 20 million'}</td></tr></table></div>
       <p class="uae-p">${A.pub ? 'A public company must be audited.' : A.unknown ? 'Add the net assets to see if the company can skip the audit.' : A.exempt ? '<b>Likely exempt from audit</b> as a small company — members holding 10% or more can still ask for an audit, and banks, KRA and lenders may want audited accounts.' : '<b>Audit required.</b>'}</p><p class="muted ai-small">Small company audit exemption: turnover not over KES 50 million and net assets not over KES 20 million; not a public or regulated company or part of a group that includes one (Companies Act 2015, s.711). Confirm with your adviser.</p></div></section></div>`;
 }
+// the amnesty is about 2025 and earlier: a business that began later has nothing to settle
+function k87Before26(){ const co = currentCompany || {}; return (!!co.incorporationDate && co.incorporationDate <= '2025-12-31') || rbBooksStart() <= '2025-12-31' || (state.ledgers || []).some(l => Math.abs(Number(l.opening) || 0) > 0.004); }
 viewAfCorp = (o => function(){
   const h = o.apply(this, arguments); if(!k87On() || !['changes','charges'].includes(afUi.cc)) return h;
   let body = ''; try{ body = afUi.cc==='changes' ? k87ChangesView() : k87ChargesView(); }catch(e){ console.error(e); body = `<div class="empty">Could not build this screen: ${escapeHtml(e.message || '')}</div>`; }
@@ -93216,7 +93220,7 @@ afCorpObligations = (o => function(){
   C.charges.filter(c => c.created && !c.regOn).forEach(c => add({ id:'k87ch-' + c.created + c.chargee, cat:'Registry', title:`Register the charge in favour of ${c.chargee || 'the lender'}`, due:afAddDays(c.created, 30), freq:'Within 30 days of creation', law:'Companies Act 2015, Part XXXII', pen:'An unregistered charge is void against a liquidator and creditors', fix:'charges' }));
   const pu = k87PaidUp(), hasSec = C.secs.some(s => !s.resigned) || !!p.secretary; if(pu >= 5000000 && !hasSec) add({ id:'k87sec', cat:'Officers', title:'Appoint a company secretary (paid-up capital KES 5 million or more)', how:'Appoint a Certified Public Secretary and file the appointment on BRS within 14 days.', law:'Companies Act 2015, s.243–249', fix:'charges' });
   if(p.residentDirector===false && pu < 5000000 && !hasSec) add({ id:'k87cp', cat:'Officers', title:'Name a resident contact person (no director lives in Kenya)', how:'A private company without a secretary and with no resident director must name a natural person living in Kenya.', law:'Companies Act 2015', fix:'profile' });
-  if(today <= '2026-12-31') add({ id:'k87amnesty', cat:'KRA', title:'Tax amnesty — pay principal tax owed for periods to 31 Dec 2025 to have penalties and interest waived', due:'2026-12-31', freq:'One-off (Finance Act 2026)', law:'Tax Procedures Act (amnesty)', fix:'' });
+  if(today <= '2026-12-31' && k87Before26()) add({ id:'k87amnesty', cat:'KRA', title:'Tax amnesty — pay principal tax owed for periods to 31 Dec 2025 to have penalties and interest waived', due:'2026-12-31', freq:'One-off (Finance Act 2026)', law:'Tax Procedures Act (amnesty)', fix:'' });
   return items;
 })(afCorpObligations);
 
@@ -120187,7 +120191,7 @@ Down|குறைந்தது|घटा
 Sales and cost of sales|விற்பனையும் விற்பனைச் செலவும்|बिक्री और बिक्री की लागत
 Reference number|குறிப்பு எண்|संदर्भ नंबर
 Which of your {a} companies need attention. The task board, document requests, review notes and fees are in Firm Mode.|உங்கள் {a} நிறுவனங்களில் எவற்றுக்குக் கவனம் தேவை. பணிப் பலகை, ஆவணக் கோரிக்கைகள், மறுஆய்வுக் குறிப்புகள், கட்டணங்கள் Firm Mode-இல் உள்ளன.|आपकी {a} कंपनियों में किस पर ध्यान चाहिए। काम का बोर्ड, दस्तावेज़ माँग, समीक्षा नोट और फ़ीस Firm Mode में हैं।
-Cost of Sales is treated as the variable cost and every other expense bucket as fixed for the Break-even analysis — the standard simplifying assumption for a ledger-based system with no per-unit sales-quantity data. Benchmarking figures and the EVA Cost of Capital are whatever you type in above — this system holds no industry-average or market data of its own. Quality of Earnings and the Cash Conversion Cycle compare a point-in-time/life-to-date cash figure against period profit — a standard simplification, not a true same-period match, since this system doesn't split Operating Cash Flow by financial year.|லாப நட்டமற்ற நிலைப் பகுப்பாய்வில் விற்பனைச் செலவு மாறும் செலவாகவும், மற்ற எல்லாச் செலவுகளும் நிலையான செலவாகவும் எடுத்துக்கொள்ளப்படுகின்றன — ஒரு அலகு விற்பனை அளவு இல்லாத கணக்கு முறையில் இது வழக்கமான எளிய அனுமானம். ஒப்பீட்டு எண்களும் EVA மூலதனச் செலவும் நீங்கள் மேலே உள்ளிட்டவை — தொழில் சராசரியோ சந்தைத் தரவோ இதில் இல்லை. வருவாயின் தரமும் பணச் சுழற்சியும் இன்றுவரையான பண எண்ணைக் காலத்தின் லாபத்துடன் ஒப்பிடுகின்றன — இயக்கப் பணப்புழக்கம் நிதியாண்டு வாரியாகப் பிரிக்கப்படாததால் இது எளிமைப்படுத்திய ஒப்பீடு.|ब्रेक-ईवन विश्लेषण में बिक्री की लागत को परिवर्तनशील और बाकी सभी खर्चों को स्थिर माना गया है — जहाँ प्रति इकाई बिक्री मात्रा न हो वहाँ यह आम सरल मान्यता है। तुलना के आँकड़े और EVA पूँजी लागत वही हैं जो आपने ऊपर डाले — इसमें उद्योग औसत या बाज़ार का डेटा नहीं है। आय की गुणवत्ता और नकदी चक्र आज तक की नकदी को अवधि के लाभ से मिलाते हैं — परिचालन नकदी प्रवाह वित्तीय वर्ष के अनुसार नहीं बँटता, इसलिए यह सरल तुलना है।
+Cost of Sales is treated as the variable cost and every other expense bucket as fixed for the Break-even analysis — the standard simplifying assumption for a ledger-based system with no per-unit sales-quantity data. Benchmarking figures and the EVA Cost of Capital are whatever you type in above — this system holds no industry-average or market data of its own.|லாப நட்டமற்ற நிலைப் பகுப்பாய்வில் விற்பனைச் செலவு மாறும் செலவாகவும், மற்ற எல்லாச் செலவுகளும் நிலையான செலவாகவும் எடுத்துக்கொள்ளப்படுகின்றன — ஒரு அலகு விற்பனை அளவு இல்லாத கணக்கு முறையில் இது வழக்கமான எளிய அனுமானம். ஒப்பீட்டு எண்களும் EVA மூலதனச் செலவும் நீங்கள் மேலே உள்ளிட்டவை — தொழில் சராசரியோ சந்தைத் தரவோ இதில் இல்லை.|ब्रेक-ईवन विश्लेषण में बिक्री की लागत को परिवर्तनशील और बाकी सभी खर्चों को स्थिर माना गया है — जहाँ प्रति इकाई बिक्री मात्रा न हो वहाँ यह आम सरल मान्यता है। तुलना के आँकड़े और EVA पूँजी लागत वही हैं जो आपने ऊपर डाले — इसमें उद्योग औसत या बाज़ार का डेटा नहीं है।
 {a} return filed — GST payment for {b} found in your books.|{a} ரிட்டர்ன் தாக்கலானது — {b}-க்கான GST கட்டணம் உங்கள் கணக்கில் உள்ளது.|{a} रिटर्न फ़ाइल — {b} का GST भुगतान आपकी बहियों में मिला।
 {a} returns filed — GST payments for {b} found in your books.|{a} ரிட்டர்ன்கள் தாக்கலாயின — {b}-க்கான GST கட்டணங்கள் உங்கள் கணக்கில் உள்ளன.|{a} रिटर्न फ़ाइल — {b} के GST भुगतान आपकी बहियों में मिले।
 GSTR-3B for {a} looks clear on GSTIN/HSN, but {b} bank entry from that month is still unreconciled — reconcile the bank first so this period's GST figures don't change under you after filing.|{a}-க்கான GSTR-3B GSTIN/HSN-இல் சரியாக உள்ளது; ஆனால் அந்த மாதத்தின் {b} வங்கிப் பதிவு இன்னும் சமன்செய்யப்படவில்லை — தாக்கலுக்குப் பின் GST எண்கள் மாறாதிருக்க முதலில் வங்கியைச் சமன்செய்யவும்.|{a} का GSTR-3B GSTIN/HSN पर ठीक लगता है, पर उस महीने की {b} बैंक एंट्री का मिलान बाकी है — पहले बैंक मिलान करें ताकि फ़ाइल करने के बाद GST के आँकड़े न बदलें।
