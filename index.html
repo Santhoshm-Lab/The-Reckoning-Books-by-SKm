@@ -27033,14 +27033,24 @@ function rbInvoiceIndex(vouchers, number){
   }
   return index;
 }
+function rbIndiaDocIndex(){
+  const maps=gstDocNumberMaps();
+  return rbInvoiceIndex(state.vouchers,v=>{
+    if(v.type==='Sales') return maps.inv.get(v.id);
+    if(v.type==='Credit Note') return v.assetSale?v.assetSale.no:maps.cn.get(v.id);
+    if(v.type==='Debit Note') return maps.dn.has(v.id)?(v.assetSale?v.assetSale.no:maps.dn.get(v.id)):'';
+    return '';
+  });
+}
 function rbIrnConflict(v, irn){
   const prior = einvRegister()[v.id];
+  if(state.einvHub?.recs?.[v.id]?.st==='cancelled') return true;
   return !!(prior && prior.irn && String(prior.irn).toLowerCase() !== String(irn).toLowerCase());
 }
 // Accepts one response object, an array of them, or {data:...}/{results:[...]} wrappers.
 function einvImportResponses(json){
   let list = Array.isArray(json) ? json : (json && Array.isArray(json.results) ? json.results : json && Array.isArray(json.data) ? json.data : json && json.data && typeof json.data==='object' ? [json.data] : [json]);
-  const byNo = rbInvoiceIndex(state.vouchers.filter(v=>v.type==='Sales'),salesVoucherInvoiceNumber);
+  const byNo = rbIsIndia()?rbIndiaDocIndex():rbInvoiceIndex(state.vouchers.filter(v=>v.type==='Sales'),salesVoucherInvoiceNumber);
   const out = { matched:[], unmatched:[] };
   for(const r0 of list){
     const r = r0 && (r0.Data || r0.data || r0);
@@ -27050,8 +27060,13 @@ function einvImportResponses(json){
     const payload = einvDecodeJwtPayload(qr); const inner = payload && payload.data ? (typeof payload.data==='string' ? (()=>{ try{ return JSON.parse(payload.data); }catch(e){ return {}; } })() : payload.data) : (payload||{});
     const docNo = String(r.DocNo || inner.DocNo || '').trim().toUpperCase();
     const v = byNo.get(docNo);
-    if(!v || rbIrnConflict(v,irn) || (inner.DocNo && String(inner.DocNo).trim().toUpperCase()!==docNo) || (inner.Irn && String(inner.Irn).toLowerCase()!==String(irn).toLowerCase())){ out.unmatched.push(docNo || String(irn).slice(0,12)+'…'); continue; }
-    einvRegister()[v.id] = { irn, ackNo: String(r.AckNo||r.ackNo||''), ackDt: String(r.AckDt||r.ackDt||''), qr: qr||'', docNo, at:new Date().toISOString() };
+    const seller = String(currentCompany?.gstin || '').trim().toUpperCase();
+    const mismatch = [r.SellerGstin,r.SellerGstIn,inner.SellerGstin,inner.SellerGstIn].some(g=>g && seller && String(g).trim().toUpperCase()!==seller);
+    const typ = v?.type==='Credit Note'?'CRN':v?.type==='Debit Note'?'DBN':'INV';
+    const conflict = [r.DocTyp,inner.DocTyp].some(t=>t && String(t).toUpperCase()!==typ);
+    if(!v || mismatch || conflict || rbIrnConflict(v,irn) || (inner.DocNo && String(inner.DocNo).trim().toUpperCase()!==docNo) || (inner.Irn && String(inner.Irn).toLowerCase()!==String(irn).toLowerCase())){ out.unmatched.push(docNo || String(irn).slice(0,12)+'…'); continue; }
+    const old=einvRegister()[v.id]||{};
+    einvRegister()[v.id] = { ...old, irn, ackNo: String(r.AckNo||r.ackNo||old.ackNo||''), ackDt: String(r.AckDt||r.ackDt||old.ackDt||''), qr: qr||old.qr||'', docNo, at:new Date().toISOString() };
     out.matched.push(docNo);
   }
   return out;
@@ -31836,7 +31851,7 @@ function abUnderstood(S, a){
 function abAnswer(question, ctx){
   let S = null, a;
   abCacheKey = ''; // every question works from the books as they are now (an edited voucher keeps the same count)
-  try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
+  try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (rbIsIndia() && rbIndiaQuestion(question)) || (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
   catch(e){ console.warn('Reko', e); abChartRec = null; abDrillCtx = null; a = abHUnknown(S || { raw: question, q: abNorm(question), has: new Set(), entities: [] }); }
   finally{ abChartRec = null; abDrillCtx = null; }
   try{
@@ -50089,6 +50104,7 @@ function unlockedMonthOptions(){
 }
 async function lockBookPeriod(monthKey){
   if(!currentCompany || isReadOnlyMode()) return false;
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey) || (currentCompany.bookClose?.lockedThrough || '') >= lastDateOfMonth(monthKey)) return false;
   const label = rbWhen(new Date(monthKey+'-01T00:00:00'), {month:'long', year:'numeric'});
   currentCompany.bookClose = currentCompany.bookClose || { lockedThrough:null, history:[] };
   currentCompany.bookClose.lockedThrough = lastDateOfMonth(monthKey);
@@ -61550,7 +61566,7 @@ function tdsReturnData(key, kind){
   state.taxDeductions.filter(t=>t.kind===kind).forEach(t=>t.taxLedgerId && taxLedgers.add(t.taxLedgerId));
   // challans: payments that debit the TDS/TCS payable ledger, from the quarter's 2nd month to 7 days after it ends (30 Apr for Q4)
   const chFrom = Q.from.slice(0,5) + String(Number(Q.from.slice(5,7))+1).padStart(2,'0') + '-01';
-  const endD = new Date(Q.to); endD.setDate(endD.getDate() + (Q.q===4 ? 30 : 7));
+  const endD = new Date(Q.to); endD.setUTCDate(endD.getUTCDate() + (Q.q===4 ? 30 : 7));
   const chTo = endD.toISOString().slice(0,10);
   const challans = [];
   for(const v of state.vouchers){
@@ -61564,6 +61580,8 @@ function tdsReturnData(key, kind){
   });
   const deducted = r2(deductees.reduce((s,d)=>s+d.tax,0)), deposited = r2(challans.reduce((s,c)=>s+c.amount,0));
   const issues = [];
+  const malformedPan = deductees.filter(d=>d.pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(d.pan).trim().toUpperCase()));
+  if(malformedPan.length) issues.push({level:'fix',title:'Check PAN format',help:'Compare the PAN on each listed ledger with the source document.',rows:malformedPan});
   const noPan = deductees.filter(d=>!d.pan);
   if(noPan.length) issues.push({ level:'fix', title:`${noPan.length} deductee${noPan.length===1?'':'s'} without a PAN`, help:`Add the PAN on the party under Ledgers (or a GSTIN, which contains it). Without a PAN the return shows "PANNOTAVBL" and TDS should have been deducted at the higher rate of 20% (${Q.fy>=2026?'Income-tax Act, 2025':'section 206AA'}).`, rows:noPan });
   const choose = deductees.filter(d=>/choose/.test(d.rpu));
@@ -63048,7 +63066,8 @@ function gst2bParse(json){
   const root = (json && json.data) ? json.data : json;
   if(!root || !root.docdata) throw new Error('This is not a GSTR-2B JSON file (no "docdata" section).');
   const dd = root.docdata, docs = [];
-  const num = x => r2(Number(x)||0);
+  const num = x => { if(x!=null && x!=='' && (!['number','string'].includes(typeof x) || !Number.isFinite(Number(x)))) throw new Error('Invalid GSTR-2B amount'); return r2(Number(x)||0); };
+  if(root.rtnprd && !gst2bPeriodBounds(String(root.rtnprd))) throw new Error('Invalid GSTR-2B period');
   const dmyToIso = d => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(d||'')); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
   const itemsTax = items => (items||[]).reduce((a,it)=>({ txval:a.txval+num(it.txval), i:a.i+num(it.igst), c:a.c+num(it.cgst), s:a.s+num(it.sgst) }), {txval:0,i:0,c:0,s:0});
   (dd.b2b||[]).forEach(sup=>(sup.inv||[]).forEach(inv=>{ const t = itemsTax(inv.items); docs.push({ kind:'INV', ctin:String(sup.ctin||'').toUpperCase(), trdnm:sup.trdnm||'', num:String(inv.inum||''), date:dmyToIso(inv.dt), val:num(inv.val), txval:r2(t.txval), i:r2(t.i), c:r2(t.c), s:r2(t.s), tax:r2(t.i+t.c+t.s), itcavl:(inv.itcavl||'Y').toUpperCase()!=='N', rev:(inv.rev||'N').toUpperCase()==='Y', sign:1 }); }));
@@ -63058,7 +63077,7 @@ function gst2bParse(json){
 }
 function gst2bPeriodBounds(rtnprd){
   const m = /^(\d{2})(\d{4})$/.exec(rtnprd||''); if(!m) return null;
-  const y = Number(m[2]), mo = Number(m[1]); const last = new Date(y, mo, 0).getDate();
+  const y = Number(m[2]), mo = Number(m[1]); if(mo<1 || mo>12 || y<2017) return null; const last = new Date(y, mo, 0).getDate();
   return { from:`${y}-${m[1]}-01`, to:`${y}-${m[1]}-${String(last).padStart(2,'0')}`, label:rbWhen(new Date(y, mo-1, 1), {month:'long',year:'numeric'}) };
 }
 // Purchase-side vouchers that took input credit (Purchase, Debit Note, or any voucher debiting input GST)
@@ -63081,24 +63100,37 @@ function gst2bReconcile(data){
   const used = new Set(), rows = [];
   const norm = x => String(x||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
   const days = (a,b) => (a&&b) ? Math.abs((new Date(a)-new Date(b))/86400000) : 999;
-  const windowFrom = per ? new Date(new Date(per.from).getFullYear(), new Date(per.from).getMonth()-12, 1).toISOString().slice(0,10) : '0000';
+  const windowFrom = per ? String(Number(per.from.slice(0,4))-1)+per.from.slice(4) : '0000';
+  const recipient = String((currentCompany||{}).gstin||'').trim().toUpperCase();
+  const wrong = data.gstin && recipient && data.gstin.trim().toUpperCase()!==recipient;
+  const key = d=>JSON.stringify([d.ctin,d.kind,norm(d.num),d.date]);
+  const copies = new Map();
+  for(const d of data.docs) copies.set(key(d),(copies.get(key(d))||0)+1);
   for(const d of data.docs){
     const cands = books.filter(b=>!used.has(b.id) && b.ctin===d.ctin && b.date>=windowFrom && (!per || b.date<=per.to) && Math.sign(b.tax||1)===d.sign);
-    let best = null, bestScore = -1e9;
+    let best = null, bestScore = -1e9, tied = false, reason = '';
     for(const b of cands){
       const taxDiff = Math.abs(Math.abs(b.tax)-d.tax);
       let sc = -days(b.date,d.date)*0.5 - taxDiff*0.2;
-      if(d.num && norm(b.narration).includes(norm(d.num))) sc += 100;
+      if(norm(d.num) && norm(b.narration).includes(norm(d.num))) sc += 100;
       if(taxDiff<=1) sc += 50;
-      if(sc>bestScore){ bestScore = sc; best = b; }
+      if(sc>bestScore){ bestScore = sc; best = b; tied=false; }
+      else if(sc===bestScore) tied=true;
     }
+    if(wrong) reason='Different GSTIN';
+    else if(!d.ctin || !norm(d.num) || !d.date) reason='Incomplete document';
+    else if(copies.get(key(d))>1) reason='Duplicate document';
+    else if(tied) reason='Multiple candidates';
+    if(reason) best=null;
     let status, b = null;
     if(best){
       b = best; used.add(best.id);
       const taxDiff = r2(Math.abs(best.tax)-d.tax);
-      status = Math.abs(taxDiff)<=1 ? 'matched' : 'mismatch';
+      const split = ['i','c','s'].some(k=>d[k]!=null && Math.abs(r2(Math.abs(best[k]||0)-Math.abs(d[k])))>1);
+      if(split && Math.abs(taxDiff)<=1) reason='Tax heads differ';
+      status = !reason && Math.abs(taxDiff)<=1 ? 'matched' : 'mismatch';
     } else status = 'only2b';
-    rows.push({ status, d, b, diff: b ? r2(Math.abs(b.tax)-d.tax) : null });
+    rows.push({ status, d, b, reason, diff: b ? r2(Math.abs(b.tax)-d.tax) : null });
   }
   if(per){
     books.filter(b=>!used.has(b.id) && b.date>=per.from && b.date<=per.to).forEach(b=>rows.push({ status: b.ctin ? 'onlybooks' : 'nogstin', d:null, b, diff:null }));
@@ -63139,7 +63171,7 @@ function gst2bPanel(){
     <div class="table-scroll"><table class="rb-card-table" id="gst2bTable">
       <tr><th>Status</th><th>Supplier</th><th>2B document</th><th class="num">2B tax</th><th>Your voucher</th><th class="num">Books tax</th><th class="num">Difference</th></tr>
       ${shown.map(r=>`<tr ${r.b?`data-edit-voucher="${escapeAttr(r.b.id)}" style="cursor:pointer;"`:''}>
-        <td data-label="Status"><span class="pill ${r.status==='matched'?'pos':r.status==='mismatch'||r.status==='onlybooks'||r.status==='nogstin'?'neg':''}">${GST2B_LABEL[r.status]}</span></td>
+        <td data-label="Status"><span class="pill ${r.status==='matched'?'pos':r.status==='mismatch'||r.status==='onlybooks'||r.status==='nogstin'?'neg':''}">${r.reason || GST2B_LABEL[r.status]}</span></td>
         <td data-label="Supplier">${escapeHtml(r.d ? (r.d.trdnm||r.d.ctin) : (r.b.party||'—'))}<div class="muted" style="font-size:12px;">${escapeHtml(r.d ? r.d.ctin : (r.b.ctin||'no GSTIN on file'))}</div></td>
         <td data-label="2B document">${r.d ? `${escapeHtml(r.d.kind==='INV'?'':r.d.kind+' ')}${escapeHtml(r.d.num)} · ${escapeHtml(rbDate(r.d.date))}${r.d.itcavl?'':' · ITC not available'}` : '—'}</td>
         <td class="num" data-label="2B tax">${r.d ? money(r.d.sign*r.d.tax) : '—'}</td>
@@ -63155,7 +63187,7 @@ function downloadGst2bWorkbook(){
   if(!gst2b) return; if(typeof XLSX==='undefined'){ toast('Excel export library did not load — check your connection'); return; }
   const R = gst2bReconcile(gst2b), wb = XLSX.utils.book_new();
   const rows = [['Status','Supplier GSTIN','Supplier','2B document type','2B number','2B date','2B taxable','2B IGST','2B CGST','2B SGST','ITC available','Voucher date','Voucher type','Narration','Books IGST','Books CGST','Books SGST','Tax difference']];
-  R.rows.forEach(r=>rows.push([GST2B_LABEL[r.status], r.d?r.d.ctin:(r.b.ctin||''), r.d?r.d.trdnm:(r.b.party||''), r.d?r.d.kind:'', r.d?r.d.num:'', r.d?r.d.date:'', r.d?r.d.sign*r.d.txval:'', r.d?r.d.sign*r.d.i:'', r.d?r.d.sign*r.d.c:'', r.d?r.d.sign*r.d.s:'', r.d?(r.d.itcavl?'Y':'N'):'', r.b?r.b.date:'', r.b?r.b.v.type:'', r.b?r.b.narration:'', r.b?r.b.i:'', r.b?r.b.c:'', r.b?r.b.s:'', r.diff===null?'':r.diff]));
+  R.rows.forEach(r=>rows.push([r.reason || GST2B_LABEL[r.status], r.d?r.d.ctin:(r.b.ctin||''), r.d?r.d.trdnm:(r.b.party||''), r.d?r.d.kind:'', r.d?r.d.num:'', r.d?r.d.date:'', r.d?r.d.sign*r.d.txval:'', r.d?r.d.sign*r.d.i:'', r.d?r.d.sign*r.d.c:'', r.d?r.d.sign*r.d.s:'', r.d?(r.d.itcavl?'Y':'N'):'', r.b?r.b.date:'', r.b?r.b.v.type:'', r.b?r.b.narration:'', r.b?r.b.i:'', r.b?r.b.c:'', r.b?r.b.s:'', r.diff===null?'':r.diff]));
   const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = rows[0].map((_,i)=>({wch:i===13?40:14})); XLSX.utils.book_append_sheet(wb, ws, 'Reconciliation');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['GSTR-2B period', gst2b.rtnprd],['ITC available in 2B', R.itc2b],['ITC in books (2B month)', R.itcBooks],[],['Matched', R.counts.matched],['Amount differs', R.counts.mismatch],['In 2B, not in books', R.counts.only2b],['In books, not in 2B', R.counts.onlybooks+R.counts.nogstin]]), 'Summary');
   XLSX.writeFile(wb, `GSTR2B_Reconciliation_${gst2b.rtnprd||'period'}.xlsx`);
@@ -63355,7 +63387,9 @@ function gstccImsRows(){
   return rec.rows.filter(r=>r.d).map(r=>{
     const d = r.d, cn = d.kind==='CN';
     let act, why, reduce = 0;
-    if(cn){ act = 'Accept'; why = r.status==='matched' ? 'Credit note is in your books' : 'Credit note from supplier — accept and reduce ITC (or keep pending while you check)'; reduce = d.tax; }
+    if(r.reason || !d.itcavl || d.rev){ act='Pending'; why=r.reason || (d.rev?'Check reverse charge':'Review credit eligibility'); }
+    else if(cn && r.status!=='matched'){ act='Pending'; why='Check the credit note against your books'; }
+    else if(cn){ act = 'Accept'; why = r.status==='matched' ? 'Credit note is in your books' : 'Credit note from supplier — accept and reduce ITC (or keep pending while you check)'; reduce = d.tax; }
     else if(r.status==='matched'){ act = 'Accept'; why = 'Matches your books'; }
     else if(r.status==='mismatch'){ act = 'Pending'; why = `Tax differs by ₹${fmt(Math.abs(r.diff))} — ask the supplier to amend, or correct your entry`; }
     else { act = 'Pending'; why = 'Not in your books — record the purchase if it is yours, otherwise Reject'; }
@@ -71983,8 +72017,9 @@ function attachHandlers(){
     document.getElementById('gst2bUploadBtn')?.addEventListener('click', ()=>document.getElementById('gst2bFile')?.click());
     document.getElementById('gst2bFile')?.addEventListener('change', e=>{
       const f = e.target.files && e.target.files[0]; if(!f) return;
-      const rd = new FileReader();
+      const rd = new FileReader(), rbUploadCompany=currentCompany;
       rd.onload = ()=>{
+        if(rbUploadCompany!==currentCompany) return;
         try{ const parsed = gst2bParse(JSON.parse(rd.result)); parsed.fileName = f.name; gst2b = parsed; gst2bFilter = 'all'; gst2bLimit = GST2B_PAGE; toast(`GSTR-2B loaded — ${parsed.docs.length} supplier documents`); render(); setTimeout(()=>document.getElementById('gst2bPanel')?.scrollIntoView({block:'start'}),60); }
         catch(err){ toast('Could not read that file: '+(err && err.message ? err.message : 'not valid JSON'), {type:'error'}); }
       };
@@ -74397,7 +74432,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h147 · 28 Dec 2026';
+const RB_BUILD = 'h148 · 28 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -76398,7 +76433,7 @@ function aiMsme43b(asOf){
   if(!rbIsIndia()) return [];
   const out = [];
   state.ledgers.filter(l => l.isMSME && aiIsSupplier(l)).forEach(l => {
-    partyOutstandingInvoices(l.id).forEach(inv => { const age = aiDays(inv.date, asOf); const lim = Math.min(45, l.creditDays!=null && l.creditDays!=='' ? +l.creditDays : 45); if(age > lim) out.push({ l, inv, age, lim }); });
+    partyOutstandingInvoices(l.id, asOf).forEach(inv => { const age = aiDays(inv.date, asOf); const lim = Math.min(45, l.creditDays!=null && l.creditDays!=='' ? +l.creditDays : 45); if(age > lim) out.push({ l, inv, age, lim }); });
   });
   return out;
 }
@@ -76412,7 +76447,7 @@ function aiSupplierMsg(row){
 function aiTaxView(){
   const tx = aiUi.tx, opts = aiTaxMonthOpts(); if(!tx.month) tx.month = opts[0];
   const g = aiGstCheck(tx.month);
-  let rec = null; try{ if(typeof gst2b!=='undefined' && gst2b && gst2b.docs) rec = gst2bReconcile(gst2b); }catch(e){}
+  let rec = null; try{ if(typeof gst2b!=='undefined' && gst2b?.docs && gstHome().gstin && gst2b.gstin?.trim()===gstHome().gstin) rec = gst2bReconcile(gst2b); }catch(e){}
   let td = null; try{ td = tdsAdvanceTaxData(); }catch(e){}
   const tdsMiss = td ? td.findings.filter(f => /TDS/.test(f.category) && /Missed/i.test(f.category)) : [];
   const msme = aiMsme43b(aiLastDataDate() && aiLastDataDate() < aiToday() ? aiLastDataDate() : aiToday());
@@ -76429,9 +76464,9 @@ function aiTaxView(){
     <section class="panel"><div class="panel-head"><h2>🔁 Input credit vs GSTR-2B</h2>${rec && rec.per ? `<span class="muted ai-sub">${escapeHtml(rec.per.label)}</span>` : ''}</div><div class="panel-body">
       ${rec ? `<div class="ai-kpis"><div><span>Credit in GSTR-2B</span><b>${aiShort(rec.itc2b)}</b></div><div><span>Credit in your books</span><b>${aiShort(rec.itcBooks)}</b></div><div><span>At risk</span><b class="${rec.tax.onlybooks ? 'neg' : ''}">${aiShort(rec.tax.onlybooks + Math.abs(rec.tax.mismatch))}</b></div></div>
         <ul class="ai-list">${['mismatch','onlybooks','only2b','nogstin'].filter(k => rec.counts[k]).map(k => `<li><b>${rec.counts[k]}</b> ${lbl[k]}</li>`).join('') || '<li>Everything matches ✓</li>'}</ul>
-        ${rec.rows.filter(r => r.status!=='matched').slice(0, 12).map((r, i) => `<div class="ai-2b ${r.status}"><div><b>${escapeHtml(String((r.b && r.b.party) || (r.d && r.d.trdnm) || 'Supplier').replace(/\s*\((creditor|supplier)\)\s*$/i, ''))}</b> · ${escapeHtml(lbl[r.status])}<div class="muted ai-small">${r.d ? `Inv ${escapeHtml(r.d.num)} · ${aiDateLabel(r.d.date)} · GST ${aiMoney(r.d.tax)}` : ''}${r.b ? ` Books: ${aiDateLabel(r.b.date)} · GST ${aiMoney(Math.abs(r.b.tax))}` : ''}</div>
-          <div class="muted ai-small">${r.status==='onlybooks' ? 'Your supplier has not uploaded this invoice — you cannot claim the credit until they do.' : r.status==='mismatch' ? 'The GST amounts differ — claim the lower one until it is corrected.' : r.status==='only2b' ? 'A supplier billed you but it is not in your books — enter the purchase (or confirm it is not yours).' : 'Add the supplier’s GSTIN on the ledger so the credit can be matched.'}</div></div>
-          <div class="ai-2b-ac">${['onlybooks','mismatch'].includes(r.status) ? `<button type="button" class="btn small secondary" data-ai-2bmsg="${i}">💬 Ask supplier</button>` : ''}${r.status==='only2b' && !ro ? `<button type="button" class="btn small" data-ai-2bdraft="${i}">Create purchase draft</button>` : ''}</div></div>`).join('')}`
+        ${rec.rows.filter(r => r.status!=='matched').slice(0, 12).map((r, i) => `<div class="ai-2b ${r.status}"><div><b>${escapeHtml(String((r.b && r.b.party) || (r.d && r.d.trdnm) || 'Supplier').replace(/\s*\((creditor|supplier)\)\s*$/i, ''))}</b> · ${escapeHtml(r.reason||lbl[r.status])}<div class="muted ai-small">${r.d ? `Inv ${escapeHtml(r.d.num)} · ${aiDateLabel(r.d.date)} · GST ${aiMoney(r.d.tax)}` : ''}${r.b ? ` Books: ${aiDateLabel(r.b.date)} · GST ${aiMoney(Math.abs(r.b.tax))}` : ''}</div>
+          <div class="muted ai-small">${r.reason ? 'Compare source documents before acting.' : r.status==='onlybooks' ? 'Check the period and confirm this invoice with the supplier.' : r.status==='mismatch' ? 'Review the difference before claiming credit.' : r.status==='only2b' ? 'A supplier billed you but it is not in your books — enter the purchase (or confirm it is not yours).' : 'Add the supplier’s GSTIN on the ledger so the credit can be matched.'}</div></div>
+          <div class="ai-2b-ac">${!r.reason && ['onlybooks','mismatch'].includes(r.status) ? `<button type="button" class="btn small secondary" data-ai-2bmsg="${i}">💬 Ask supplier</button>` : ''}${r.status==='only2b' && !r.reason && r.d?.kind==='INV' && !ro ? `<button type="button" class="btn small" data-ai-2bdraft="${i}">Create purchase draft</button>` : ''}</div></div>`).join('')}`
         : `<p class="muted">Load the GSTR-2B JSON from the GST portal (Returns → GSTR-2B → Download JSON) to see which input credits are safe.</p><label class="btn secondary ai-file">⇪ Load GSTR-2B JSON<input type="file" id="aiTx2b" accept=".json,application/json" hidden></label>`}
     </div></section>
     <section class="panel"><div class="panel-head"><h2>💸 TDS check</h2>${td ? `<span class="muted ai-sub">FY ${escapeHtml(td.fy)}</span>` : ''}</div><div class="panel-body">
@@ -76452,10 +76487,10 @@ function aiTaxView(){
 function wireAiTax(){
   const $ = id => document.getElementById(id);
   $('aiTxMonth')?.addEventListener('change', e => { aiUi.tx.month = e.target.value; render(); });
-  $('aiTx2b')?.addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if(!f) return; const rd = new FileReader(); rd.onload = () => { try{ const p = gst2bParse(JSON.parse(rd.result)); p.fileName = f.name; gst2b = p; toast(`GSTR-2B loaded — ${p.docs.length} supplier documents`); }catch(err){ toast('That is not a GSTR-2B JSON file'); } render(); }; rd.readAsText(f); });
-  const rows = () => { try{ return gst2bReconcile(gst2b).rows.filter(r => r.status!=='matched').slice(0, 12); }catch(e){ return []; } };
+  $('aiTx2b')?.addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if(!f) return; const rd = new FileReader(), rbUploadCompany=currentCompany; rd.onload = () => { if(currentCompany!==rbUploadCompany) return; try{ const p = gst2bParse(JSON.parse(rd.result)); if(!gstHome().gstin || p.gstin.trim()!==gstHome().gstin){toast('Check the company GSTIN before using this GSTR-2B file',{type:'error'});return;} p.fileName = f.name; gst2b = p; toast(`GSTR-2B loaded — ${p.docs.length} supplier documents`); }catch(err){ toast('That is not a GSTR-2B JSON file'); } render(); }; rd.readAsText(f); });
+  const rows = () => { try{ if(!gstHome().gstin||gst2b.gstin?.trim()!==gstHome().gstin)return []; return gst2bReconcile(gst2b).rows.filter(r => r.status!=='matched').slice(0, 12); }catch(e){ return []; } };
   document.querySelectorAll('[data-ai-2bmsg]').forEach(b => b.addEventListener('click', async () => { const r = rows()[+b.getAttribute('data-ai-2bmsg')]; if(!r) return; const msg = aiSupplierMsg(r); try{ await navigator.clipboard.writeText(msg); toast('Message copied — paste it to the supplier'); }catch(e){} window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank', 'noopener'); }));
-  document.querySelectorAll('[data-ai-2bdraft]').forEach(b => b.addEventListener('click', () => { const r = rows()[+b.getAttribute('data-ai-2bdraft')]; if(!r || !r.d) return; const d = r.d;
+  document.querySelectorAll('[data-ai-2bdraft]').forEach(b => b.addEventListener('click', () => { const r = rows()[+b.getAttribute('data-ai-2bdraft')]; if(!r || !r.d || r.d.kind!=='INV' || r.reason || r.status!=='only2b') return; const d = r.d;
     aiBillDraft({ data:{ supplier:d.trdnm || d.ctin, gstin:d.ctin, invoiceNo:d.num, date:d.date || aiToday(), taxable:d.txval, cgst:d.c, sgst:d.s, igst:d.i, total:d.val }, supplierLedgerId: (state.ledgers.find(l => String(l.gstin||'').toUpperCase()===d.ctin) || {}).id || '' }); }));
 }
 
@@ -84490,14 +84525,18 @@ async function einvImport(text, name){
     return;
   }
   const rows = String(text).split(/\r?\n/).map(l => l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(x => x.replace(/^"|"$/g, '').replace(/""/g, '"').trim())).filter(r => r.length >= 2 && r[0] && r[1]);
-  const byNo = c === 'India' ? rbInvoiceIndex(einvList().map(x=>x.v),einvNo) : new Map(einvList().map(x => [String(einvNo(x.v)).toUpperCase(), x.v]));
+  const byNo = c === 'India' ? rbIndiaDocIndex() : new Map(einvList().map(x => [String(einvNo(x.v)).toUpperCase(), x.v]));
   let ok = 0, miss = 0, bad = 0;
   for(const r of rows){
     if(/invoice/i.test(r[0]) && /ref|irn|number/i.test(r[1])) continue;
     const v = byNo.get(r[0].toUpperCase()); if(!v || (c === 'India' && rbIrnConflict(v,r[1]))){ miss++; continue; }
     if(c === 'India' && !/^[0-9a-f]{64}$/i.test(r[1])){ bad++; continue; }
     if(c === 'Kenya' || c === 'Ghana') v.vat = { ...(v.vat || {}), cu: r[1] };
-    if(c === 'India') einvRegister()[v.id] = { irn: r[1].toLowerCase(), ackNo: r[2] || '', ackDt: r[3] || '', qr: r[4] || '', docNo: einvNo(v), at: new Date().toISOString() };
+    if(c === 'India'){
+      const old=einvRegister()[v.id]||{};
+      r[2]=r[2]||old.ackNo||''; r[3]=r[3]||old.ackDt||''; r[4]=r[4]||old.qr||'';
+      einvRegister()[v.id] = { ...old, irn:r[1].toLowerCase(),ackNo:r[2],ackDt:r[3],qr:r[4],docNo:r[0],at:new Date().toISOString() };
+    }
     einvSetRec(v.id, { st:'approved', ref: r[1], ack: r[2] || '', ackDt: r[3] || '', qr: r[4] || '', why:'' }, 'Imported'); ok++;
   }
   if(ok){ if(c === 'Kenya' || c === 'Ghana') await saveVouchers(); if(c === 'India') await saveEinvoiceRegister(); await einvSave(); }
@@ -84921,8 +84960,8 @@ const inxN = v => Number(v) || 0;
 const inxId = () => 'ix' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function inxTyLabel(ty){ return `${ty}-${String(ty + 1).slice(2)}`; }
 function inxCurTy(){ return inTaxYear(aiToday().slice(0, 7)); }
-function inxFyList(){ const cur = fyLabelForDate(aiToday()); return [cur, priorFYLabel(cur), priorFYLabel(priorFYLabel(cur))]; }
-function inxFy(){ if(!inxUi.fy) inxUi.fy = (aiToday().slice(5, 7) <= '06') ? priorFYLabel(fyLabelForDate(aiToday())) : fyLabelForDate(aiToday()); return inxUi.fy; }
+function inxFyList(){ const cur = inxTyLabel(inxCurTy()); return [cur, priorFYLabel(cur), priorFYLabel(priorFYLabel(cur))]; }
+function inxFy(){ if(!inxUi.fy) inxUi.fy = (aiToday().slice(5, 7) <= '06') ? priorFYLabel(inxTyLabel(inxCurTy())) : inxTyLabel(inxCurTy()); return inxUi.fy; }
 function inxIn(label, attr, val, o){ o = o || {}; const ro = isReadOnlyMode() ? 'disabled' : '';
   if(o.chk) return `<label class="us-in us-chk"><input type="checkbox" ${attr} ${val ? 'checked' : ''} ${ro}> ${label}</label>`;
   if(o.opts) return `<label class="us-in"><span>${label}</span><select ${attr} ${ro}>${o.opts.map(([k, l]) => `<option value="${escapeAttr(String(k))}" ${String(val)===String(k) ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select></label>`;
@@ -85299,7 +85338,7 @@ function inxComputation(fy){
   add('Add: CSR spending (not deductible, sec 37 Explanation 2)', csr);
   add('Add: cash payments above ₹10,000 to one person in a day (sec 40A(3))', A.c40a3.reduce((s, x) => s + x.amt, 0));
   if(B.end < aiToday()) add('Add: statutory dues not paid by the return due date (sec 43B)', A.s43b.reduce((s, x) => s + x.unpaid, 0));
-  add('Add: MSME dues unpaid beyond 45 days (sec 43B(h))', A.msme.reduce((s, x) => s + x.amt, 0), 'Outstanding today — deductible in the year you pay');
+  add('Add: MSME dues unpaid beyond 45 days (sec 43B(h))', A.msme.reduce((s, x) => s + x.amt, 0), 'Check outstanding amounts at the review date against supplier terms and acceptance dates');
   (c.adj || []).forEach(a => add(a.label || 'Other adjustment', inxN(a.amt), 'Entered by you'));
   const pbt = r2(P.profitBeforeTax), before = r2(pbt + lines.reduce((s, l) => s + l.amt, 0));
   const setoff = Math.min(Math.max(0, before), inxN(c.prevLoss)), income = r2(Math.max(0, before - setoff)), rounded = Math.round(income / 10) * 10;
@@ -85357,7 +85396,7 @@ function inxAudit(fy){
     const paid = r2(state.vouchers.filter(v => v.date >= dayAfter && v.date <= due).reduce((s, v) => s + (v.entries || []).filter(e => e.ledgerId===l.id).reduce((a, e) => a + inxN(e.dr), 0), 0));
     return { l, bal, paid:Math.min(bal, paid), unpaid:r2(Math.max(0, bal - paid)) };
   }).filter(Boolean);
-  const msme = (() => { try{ return (fy===fyLabelForDate(aiToday()) || fy===priorFYLabel(fyLabelForDate(aiToday()))) ? aiMsme43b(B.end < aiToday() ? B.end : aiToday()).map(x => ({ party:x.l.name, date:x.inv.date, age:x.age, amt:r2(x.inv.remaining) })) : []; }catch(e){ return []; } })();
+  const msme = (() => { try{ return inxFyList().includes(fy) ? aiMsme43b(B.end < aiToday() ? B.end : aiToday()).map(x => ({ party:x.l.name, date:x.inv.date, age:x.age, amt:r2(x.inv.remaining) })) : []; }catch(e){ return []; } })();
   // TDS by section
   const tds = {}; state.taxDeductions.filter(t => t.date >= B.start && t.date <= B.end).forEach(t => { const k = t.kind + ' ' + t.sectionCode; (tds[k] = tds[k] || { k, n:0, base:0, tax:0 }); tds[k].n++; tds[k].base = r2(tds[k].base + inxN(t.baseAmount)); tds[k].tax = r2(tds[k].tax + inxN(t.taxAmount)); });
   let ded = 0, dep = 0; [1, 2, 3, 4].forEach(q => { try{ const d = tdsReturnData(`${+fy.slice(0, 4)}-Q${q}`, 'TDS'); if(d){ ded += inxN(d.deducted); dep += inxN(d.deposited); } }catch(e){} });
@@ -99962,14 +100001,26 @@ function i98R42Annual(fyY){
 }
 
 /* ---------------- GSTR-6 (Input Service Distributor) ---------------- */
+// Allocate whole paise by largest remainder. Stable unit order breaks equal ties.
+function rbIsdParts(amount,weights){
+  const target=Math.round(Math.abs(amount)*100), total=weights.reduce((a,b)=>a+b,0);
+  if(!total) return weights.map(()=>0);
+  const shares=weights.map((w,index)=>{const x=target*(w/total);return {index,n:Math.floor(x),tail:x-Math.floor(x)};});
+  const left=target-shares.reduce((a,b)=>a+b.n,0);
+  const order=shares.slice().sort((a,b)=>b.tail-a.tail||a.index-b.index);
+  for(let i=0;i<left;i++) order[i].n++;
+  return shares.map(v=>v.n?Math.sign(amount)*v.n/100:0);
+}
 function i98Isd(mk){
   const D = i98().isd, isdSt = (D.gstin || '').slice(0, 2), inv = D.invoices.filter(x => (x.date || '').slice(0, 7)===mk && x.eligible!==false);
   const units = D.units.filter(u => i98N(u.turnover) > 0), tot = units.reduce((s, u) => s + i98N(u.turnover), 0);
   const recv = inv.reduce((a, x) => ({ c:a.c + i98N(x.c), s:a.s + i98N(x.s), i:a.i + i98N(x.i) }), { c:0, s:0, i:0 });
   let n = 0;
+  const weights=units.map(u=>i98N(u.turnover));
+  const parts=['c','s','i'].map(k=>rbIsdParts(recv[k],weights));
   const dist = units.map(u => {
     const sh = tot ? i98N(u.turnover) / tot : 0, same = (u.gstin || '').slice(0, 2)===isdSt;
-    const c = r2(recv.c * sh), s = r2(recv.s * sh), i = r2(recv.i * sh);
+    const [c,s,i]=parts.map(p=>p[n]);
     const out = same ? { c, s, i } : { c:0, s:0, i:r2(c + s + i) };
     n++; return { u, share:sh, same, no:`ISD/${mk.replace('-', '')}/${String(n).padStart(3, '0')}`, ...out, total:r2(out.c + out.s + out.i) };
   });
@@ -100024,8 +100075,8 @@ function i98Lut(){
 /* ---------------- Bill of Supply, Rule 55 challans, Section 34 ---------------- */
 function i98BosList(per){
   const ctx = i98Ctx(), comp = gstccSettings().regType==='composition';
-  return state.vouchers.filter(v => v.type==='Sales' && v.date >= per.from && v.date <= per.to).filter(v => { if(comp) return true; const t = gstVoucherTax(v); if(t.outTot > 0.004) return false; const d = i98Doc(v, ctx); return !(d.cat==='overseas' || d.cat==='sez'); })
-    .map((v, k) => ({ v, no:`BOS/${fyLabelForDate(v.date)}/${String(k + 1).padStart(4, '0')}`, party:gstVoucherParty(v, 'dr', ctx.ledgerMap), val:r2(voucherAmount(v)) }));
+  return state.vouchers.filter(v => v.type==='Sales' && v.date).filter(v => { if(comp) return true; const t = gstVoucherTax(v); if(t.outTot > 0.004) return false; const d = i98Doc(v, ctx); return !(d.cat==='overseas' || d.cat==='sez'); })
+    .map((v, k) => ({ v, no:`BOS/${fyLabelForDate(v.date)}/${String(k + 1).padStart(4, '0')}`, party:gstVoucherParty(v, 'dr', ctx.ledgerMap), val:r2(voucherAmount(v)) })).filter(x=>x.v.date>=per.from && x.v.date<=per.to);
 }
 function i98PrintBos(vId){
   const per = gstActiveFilingPeriod().period, row = i98BosList({ from:'1900-01-01', to:'2999-12-31' }).find(x => x.v.id===vId); if(!row) return;
@@ -100273,7 +100324,7 @@ function i98PayFys(){ const ys = new Set((state.salaryVouchers || []).map(s => i
 function i98Bonus(fyY){
   const B = i98().bonus[fyY] || {}, rate = Math.min(20, Math.max(8.33, i98N(B.rate) || 8.33));
   const minWage = i98N(B.minWage), ceiling = Math.max(7000, minWage), limit = 21000;
-  const svs = (state.salaryVouchers || []).filter(s => i98FyOf(s.month)===fyY);
+  const svs = (state.salaryVouchers || []).filter(s => !s.voided && s.month && i98FyOf(s.month)===fyY);
   const by = {};
   svs.forEach(s => { const r = by[s.employeeId] || (by[s.employeeId] = { months:0, days:0, wage:0, calc:0, max:0, gross:0 }); const basic = i98N(s.basic) + i98N(s.da); r.months++; r.days += s.payableDays!=null ? i98N(s.payableDays) : 26; r.wage += basic; r.calc += Math.min(basic, ceiling); r.max = Math.max(r.max, basic); r.gross += i98N(s.basic) + i98N(s.hra) + i98N(s.allowances); });
   const rows = (state.employees || []).filter(e => by[e.id]).map(e => {
@@ -106843,6 +106894,474 @@ function viewCos(){
 }
 // India review is derived from the same filtered obligations as the command centre.
 // A locally recorded reference is never evidence of portal acceptance on its own.
+// India annual workpapers. No writes or external calls. Sources are references,
+// never automatically activated tax rules. All money comparisons use paise.
+function rbWorkSources(){
+  return [
+    ['GSTR-2B','GSTN advisory, October 2021','https://tutorial.gst.gov.in/downloads/news/updated%20advisory_gstr_2b_12_10_2021.pdf'],
+    ['IRN','IRP reporting window, April 2025','https://einvoice6.gst.gov.in/content/revised-time-limit-for-e-invoice-reporting-for-businesses-with-aato-of-%E2%82%B910-crores-above/'],
+    ['TDS','Income Tax Department, April 2026 transition','https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance'],
+    ['MCA','MCA V3 filing FAQ, July 2025','https://www.mca.gov.in/bin/dms/getdocument?mds=obd2Sfxdh0Lui3yMybiT7A%3D%3D&type=open'],
+    ['MSME','MSMED Act 2006, sections 2, 15 and 16','https://upload.indiacode.nic.in/showfile?actid=AC_MH_166_1466_00019_00019_1683182806520&filename=msme_act_2006.pdf&type=actfile'],
+    ['GST','GSTN taxpayer welcome kit','https://tutorial.gst.gov.in/downloads/news/welcome_kit_for_new_taxpyers.pdf']
+  ];
+}
+function rbIndiaQuestion(q){
+  if(!/\b(source|reference|official guidance|official link)\b/i.test(q)) return null;
+  const k = /2[ -]?b\b/i.test(q)?0:/e[ -]?invoic|\birn\b/i.test(q)?1:/\btds\b/i.test(q)?2:/\b(roc|mca)\b/i.test(q)?3:/msme/i.test(q)?4:/\bgst\b/i.test(q)?5:-1;
+  if(k<0) return null;
+  const [title,ref,url]=rbWorkSources()[k];
+  return abAns({title,value:'Official reference',text:ref+'. Check the current version and applicability with your adviser. '+url,sources:[ref,url]});
+}
+function rbYearAllowed(){
+  return !!(currentCompany && currentUser && rbIsIndia() && isCompanyOwner() && !hpActive() && memberModuleAccess('cos')!=='hidden');
+}
+function rbYearText(en,ta,hi){return rbLang==='ta'?ta:rbLang==='hi'?hi:en;}
+function rbYearDesk(){
+  if(!rbYearAllowed()) return '';
+  const tr=rbYearText, title=tr('Annual review','ஆண்டு ஆய்வு','वार्षिक समीक्षा'), now=cosToday(), y=Number(now.slice(0,4))-(now.slice(5,7)<'04'?1:0);
+  return inxPanel(title,`<div class="cos-row"><label>${tr('Tax year','வரி ஆண்டு','कर वर्ष')} <select data-rbyear>${[y,y-1,y-2].map(n=>`<option value="${n}">${n}–${String(n+1).slice(-2)}</option>`).join('')}</select></label>
+    ${cosBtn(tr('Review books','கணக்குகளை ஆய்வு செய்','खाते जाँचें'),'runindia',{company:currentCompany.id})}</div>
+    <p class="muted">${tr('April to March · Owner review · No filings','ஏப்ரல் முதல் மார்ச் வரை · உரிமையாளர் ஆய்வு · தாக்கல் இல்லை','अप्रैल से मार्च · मालिक की समीक्षा · कोई फाइलिंग नहीं')}</p><div aria-live="polite" data-rbwork></div>`);
+}
+function rbMseWindow(accepted,days){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(accepted) || !Number.isFinite(Date.parse(accepted)) || new Date(accepted).toISOString().slice(0,10)!==accepted) return '';
+  if(days==null || days==='') days=15;
+  if(!Number.isInteger(+days) || +days<0) return '';
+  return addDays(accepted,Math.min(+days,45));
+}
+function rbYearLedger(vs,ledgers){
+  const ids=new Set(ledgers.map(l=>l.id)), groups=new Map(), exceptions=[];
+  let debit=0,credit=0;
+  for(const v of vs){
+    const rows=v.entries||[], sums=[0,0], parts=[];
+    let bad=false;
+    for(const e of rows){
+      const dr=Math.round(Number(e.dr??0)*100), cr=Math.round(Number(e.cr??0)*100);
+      if(!ids.has(e.ledgerId)||!Number.isSafeInteger(dr)||!Number.isSafeInteger(cr)||dr<0||cr<0||dr*cr!==0) bad=true;
+      if(!Number.isFinite(dr+cr)) continue;
+      sums[0]+=dr; sums[1]+=cr; parts.push([e.ledgerId,dr,cr]);
+    }
+    debit+=sums[0]; credit+=sums[1];
+    if(bad || sums[0]!==sums[1] || !rows.length) exceptions.push([v.date,v.type,v.id,sums[0]/100,sums[1]/100,'Check ledgers and both sides']);
+    if(!sums[0]) continue;
+    const key=JSON.stringify([v.date,v.type,parts.sort()]);
+    if(groups.has(key)) exceptions.push([v.date,v.type,v.id,sums[0]/100,sums[1]/100,'Compare with '+groups.get(key)]);
+    else groups.set(key,v.id);
+  }
+  return {debit:debit/100,credit:credit/100,exceptions};
+}
+function rbYearBook(y){
+  if(!rbYearAllowed() || !Number.isInteger(y) || y<2017 || y>9998) throw new Error('Check company and year');
+  const co=currentCompany,fy=inxTyLabel(y), B=inxB(fy), today=cosToday(), at=B.end<today?B.end:today;
+  const inYear=d=>d>=B.start && d<=B.end, vs=state.vouchers.filter(v=>inYear(v.date));
+  const lines=[], sheets={}, failures=[], checks=[], sheet=(name,headers,rows)=>sheets[name]=[headers,...rows];
+  function run(name,fn){ try{fn();}catch(err){failures.push(name);console.warn('Annual review',name,err.name);} }
+  const result=(area,test,value,note)=>checks.push([area,test,value,note]);
+  const months=Array.from({length:12},(_,i)=>aiAddMonths(y+'-04',i));
+  const led=rbYearLedger(vs,state.ledgers);
+  result('9H','Debit less credit',r2(led.debit-led.credit),'Voucher movements only');
+  result('9I','Voucher exceptions',led.exceptions.length,'Review possible duplicates before correcting');
+  sheet('Voucher review',['Date','Type','ID','Debit','Credit','Next step'],led.exceptions);
+  const settings=gstccSettings();
+  run('GST',()=>{
+    const periods=[], issues=[],hsn=[], codes=new Set();
+    for(const m of months){
+      const d=gstReturnData(gstPeriodFromKey(m)), g=d.g3b;
+      const out=r2(g.t31a.i+g.t31a.c+g.t31a.s+g.t31b.i);
+      periods.push([m,d.books.ledgerTax,d.totals.tax,out,d.books.excludedTax,r2(d.totals.tax-out),r2(g.itc.i+g.itc.c+g.itc.s),r2(g.t31d.i+g.t31d.c+g.t31d.s),g.cashTotal,d.fixCount]);
+      for(const doc of d.docs) for(const h of doc.hsn||[]) lines.push(['GST',doc.num||doc.id,doc.date,String(h.hsn||''),h.rt]);
+      for(const issue of d.issues) issues.push([m,issue.level,issue.title,issue.help]);
+      for(const h of d.hsnB2B.concat(d.hsnB2C)){
+        hsn.push([m,h.hsn,h.rt,h.txval,h.i,h.c,h.s]);codes.add(h.hsn);
+      }
+    }
+    sheet('GST monthly',['Month','Ledger output','GSTR-1 draft','3B outward draft','Ledger less 1','1 less 3B','Input','RCM','Cash estimate','Fixes'],periods);
+    sheet('GST findings',['Month','Priority','Item','Next step'],issues);
+    sheet('HSN and SAC',['Month','Code','Rate','Taxable','IGST','CGST','SGST'],hsn);
+    result('9A','Output differences',periods.filter(r=>r[4]||r[5]).length,'Months. Drafts from books, compare with actual filed returns');
+    result('9A','HSN and SAC codes',codes.size,'Check rates by supply date, including exports and SEZ');
+    const flagged=vs.filter(v=>v.type==='Sales' && gstVoucherTax(v).outTot>0);
+    result('9J','Sales with output tax',flagged.length,settings.regType==='composition'||!co.gstin?'Check registration history and bill of supply':'Review changes in registration');
+  });
+  run('GST annual schedules',()=>{
+    const p=i98(), r=i98R42Annual(y), lut=i98Lut(), isd=months.map(m=>{
+      const a=i98Isd(m), input=r2(a.recv.i+a.recv.c+a.recv.s),sent=r2(a.dist.reduce((v,d)=>v+d.total,0));
+      return [m,a.inv.length,input,sent,r2(input-sent),a.ok?'Configured':'Confirm setup'];
+    });
+    sheet('ISD',['Month','Invoices','Credit','Allocated','Residual','Status'],isd);
+    const refunds=p.refunds.filter(x=>inYear(x.to||x.relDate||x.filedOn));
+    sheet('Refunds',['Period end','Status','Filed','Check'],refunds.map(x=>[x.to,x.status,x.filedOn,i98RfdCheck(x).notes.join(' / ')]));
+    result('9A','Common credit difference',Object.keys(p.r42).some(k=>inYear(k.slice(0,7)+'-01'))?r.diff:'No periods','Template estimate. Check annual apportionment');
+    result('9A','Current LUT',lut.till||'No expiry','Check export coverage for each supply date');
+    const bills=i98BosList({from:B.start,to:B.end});
+    sheet('Bills of supply',['Number','Date','Party','Value','Output tax'],bills.map(b=>[b.no,b.v.date,b.party?.name||'',b.val,r2(gstVoucherTax(b.v).outTot)]));
+    const evidence=rbIndiaReviewRows(cosObligations().filter(o=>inYear(o.due)));
+    sheet('Filing evidence',['Area','Obligation','Due','Local status','Owner','Reference','Review'],evidence);
+  });
+  run('Input tax',()=>{
+    const c=gstccItcChecks(), review=c.r37.filter(x=>inYear(x.date)).map(x=>[x.date,x.v.id,x.party,x.itc,'Unpaid balance today']);
+    c.blocked.filter(x=>inYear(x.date)).forEach(x=>review.push([x.date,x.v.id,x.head,x.itc,'Possible blocked credit']));
+    sheet('Input review',['Date','ID','Party or ledger','Credit','Check'],review);
+    result('9A','Input review',review.length,'Potential issues only. Confirm eligibility and reversals');
+    const per=gst2b && gst2bPeriodBounds(gst2b.rtnprd);
+    if(!per || !inYear(per.from) || !co.gstin || !gst2b.gstin || gst2b.gstin.trim().toUpperCase()!==co.gstin.trim().toUpperCase()){
+      result('9A','GSTR-2B','Unavailable','Load a matching statement for this company and year'); return;
+    }
+    const rec=gst2bReconcile(gst2b);
+    sheet('2B exceptions',['GSTIN','Document','Voucher','Reason','Difference'],rec.rows.filter(r=>r.status!=='matched'||!r.d?.itcavl||r.d?.rev).map(r=>[r.d?.ctin||r.b?.ctin,r.d?.num,r.b?.id,r.reason||(r.d?.rev?'Reverse charge':r.d && !r.d.itcavl?'Credit unavailable':GST2B_LABEL[r.status]),r.diff]));
+    result('9A','2B less books',r2(rec.itc2b-rec.itcBooks),per.label+' only. Check skipped sections '+Object.keys(gst2b.skipped||{}).join(', '));
+  });
+  run('E-invoice',()=>{
+    const c=gstccChecks(), items=[],reg=state.einvoiceRegister||{}, seen=new Map();
+    for(const v of vs){
+      if(!['Sales','Credit Note','Debit Note'].includes(v.type)) continue;
+      const e=reg[v.id], irn=String(e?.irn||'').trim().toLowerCase();
+      if(irn){
+        if(seen.has(irn)) items.push([v.date,v.id,'Compare IRN with '+seen.get(irn)]);
+        seen.set(irn,v.id);
+        if(!/^[0-9a-f]{64}$/.test(irn)||!e.ackNo||!e.qr) items.push([v.date,v.id,'Check IRN, acknowledgement and QR']);
+      }else if(v.type!=='Sales' && c.einvNeeded) items.push([v.date,v.id,'Check note applicability']);
+    }
+    for(const [rows,msg] of [[c.noIrn,'Check missing IRN'],[c.late30,'Check reporting window'],[c.ewb,'Check transport details and e-way bill']]) rows.filter(x=>inYear(x.v.date)).forEach(x=>items.push([x.v.date,x.v.id,msg]));
+    sheet('E-invoice',['Date','Voucher','Check'],items);
+    result('9B','Document checks',items.length,'IRN and transport alerts use the rolling company scan. No signature verification');
+  });
+  run('Transport',()=>{
+    const bills=i98().ewb.filter(e=>inYear(e.docDate));
+    sheet('Transport',['Number','Date','Status','Valid through','Review'],bills.map(e=>[e.docNo,e.docDate,i98EwbStatus(e),e.validUpto||'',i98EwbCheck(e).map(c=>c.m).join(' / ')]));
+  });
+  run('Withholding',()=>{
+    const list=[],errors=[];
+    for(const kind of ['TDS','TCS']) for(let q=1;q<=4;q++){
+      const d=tdsReturnData(y+'-Q'+q,kind);
+      for(const t of d.deductees) lines.push([kind,t.t.voucherId||'',t.date,String(t.section||''),t.t.rate]);
+      list.push([kind,q,d.deductees.length,d.deducted,d.deposited,r2(d.deducted-d.deposited),d.issues.length]);
+      d.issues.forEach(i=>errors.push([kind,q,i.level,i.title,i.help]));
+    }
+    sheet('Withholding',['Kind','Quarter','Rows','Tax','Possible deposits','Difference','Flags'],list);
+    sheet('Withholding review',['Kind','Quarter','Priority','Issue','Next step'],errors);
+    result('9C','Quarter differences',list.filter(r=>r[5]).length,'Check challans and non-resident payments separately');
+  });
+  run('Tax bridge',()=>{
+    const d=inxDeferred(fy),x=d.X;
+    const bridge=[['Book profit',x.pbt],...x.lines.map(l=>[l.label,l.amt,l.note]),['Before loss relief',x.before],['Loss set-off',-x.setoff],['Taxable income',x.income],['Ordinary tax',x.tax.total],['MAT estimate',x.mat],['Tax payable',x.payable],['Advance tax',x.adv],['Tax withheld',x.tds],['Balance',x.bal],['Deferred movement',d.move]];
+    sheet('Tax bridge',['Description','Amount','Basis'],bridge);
+    result('9D','Tax balance estimate',x.bal,'Check regime, exclusions, loss relief, credits and MAT');
+  });
+  run('Schedules',()=>{
+    const dep=inxItDep(fy);
+    sheet('Depreciation',['Block','Rate','Opening','Full additions','Half additions','Sales','Depreciation','Closing'],Object.values(dep).filter(d=>d.k).map(d=>[d.name,d.rate,d.open,d.addFull,d.addHalf,d.sales,d.dep,d.close]));
+    const prior=new Map(inxXbrlFacts(inxTyLabel(y-1)).map(r=>[r.el,r.v]));
+    sheet('AOC comparison',['Item','Tag','Previous','Selected','Variance'],inxXbrlFacts(fy).map(r=>[r.label,r.el,prior.get(r.el),r.v,r2(r.v-(prior.get(r.el)||0))]));
+  });
+  run('Payroll',()=>{
+    const rows=[],issues=[];
+    for(const mk of months){
+      const a=cosPayCheck(mk),seen=new Set();
+      for(const r of a){
+        const s=r.s, key=s.employeeId;
+        if(seen.has(key)) issues.push([mk,s.id,'Check multiple payslips']);
+        seen.add(key);
+        for(const i of r.iss) issues.push([mk,s.id,i]);
+      }
+      rows.push([mk,a.length,...[r=>r.g,...['pf','esi','pt','tds','employerPF','employerESI','netPay'].map(k=>r=>+r.s[k]||0)].map(f=>r2(a.reduce((sum,r)=>sum+f(r),0)))]);
+    }
+    sheet('Payroll',['Month','Slips','Gross','PF','ESI','PT','TDS','Employer PF','Employer ESI','Net'],rows);
+    sheet('Payroll review',['Month','Slip','Check'],issues);
+    result('9E','Payroll flags',issues.length,'Compare deductions, attendance, payslips and payments');
+  });
+  run('Employee schedules',()=>{
+    const bonus=i98Bonus(y), gratuity=i98Gratuity();
+    sheet('Bonus',['Employee','Days','Wages','Estimate'],bonus.rows.map(r=>[r.e.name,r.days,r.wage,r.bonus]));
+    result('9E','Gratuity provision difference',gratuity.delta,'Current estimate only. Confirm assumptions and obligations');
+    const tax=[],leave=[];
+    for(const e of state.employees||[]){
+      if(inxSalaryRows(e.id,y).length){
+        const x=inxForm130(e.id,y);
+        tax.push([e.name,x.gross,x.pf,x.pt,x.tax,x.tdsAll,x.bal]);
+      }
+      for(const [k,v] of Object.entries(inxLeaveBal(e))) leave.push([e.name,k,v.open,v.acc,v.taken,v.bal]);
+    }
+    sheet('Salary tax',['Employee','Gross','PF','PT','Tax estimate','Withheld','Difference'],tax);
+    sheet('Leave today',['Employee','Type','Opening','Accrued','Taken','Balance'],leave);
+  });
+  run('ROC',()=>{
+    const rows=rocObligationsNow().filter(o=>inYear(o.due)).map(o=>[o.form,o.title,o.due,o.status,o.rec?.filedOn||'',o.rec?.srn||'']);
+    sheet('ROC',['Form','Duty','Due','Local status','Recorded date','SRN'],rows);
+    result('9F','ROC deadlines tracked',rows.length,'Confirm classification, meeting dates and portal receipts');
+  });
+  run('Supplier balances',()=>{
+    const rows=[];
+    for(const l of state.ledgers.filter(l=>l.isMSME && rbIsSupplier(l))){
+      for(const inv of partyOutstandingInvoices(l.id,at)){
+        if(!(inv.remaining>0)) continue;
+        const date=inv.date, noTerms=rbMseWindow(date,''), agreed=l.creditDays==null||l.creditDays===''?'':rbMseWindow(date,l.creditDays);
+        rows.push([l.name,inv.voucherId,date,inv.remaining,noTerms,agreed,rbMseWindow(date,45),noTerms?gstccDays(date,at):'',l.udyamNo||l.udyam||'']);
+      }
+    }
+    sheet('MSME',['Supplier','Voucher','Invoice','Outstanding','15 day scenario','Credit terms capped at 45','45 day scenario','Age','Udyam on ledger'],rows);
+    result('9G','Small supplier balances',r2(rows.reduce((a,r)=>a+r[3],0)),'Invoice dates are proxies. Confirm classification, acceptance, disputes and written terms');
+  });
+  run('Accounts',()=>{
+    const rows=[];
+    for(const year of [y-1,y]){
+      const b=inxB(inxTyLabel(year)),p=scheduleIIIProfitLossData(b.start,b.end),bs=scheduleIIIBalanceSheetData(scheduleIIIProfitLossData(null,b.end).profitForPeriod,b.end),c=cashFlowData(b.start,b.end);
+      rows.push([year,p.revenueFromOperations,p.profitBeforeTax,p.profitForPeriod,bs.totalAssets,bs.totalEquityAndLiab,r2(bs.totalAssets-bs.totalEquityAndLiab),c.operating,c.investing,c.financing,c.closingCash,c.actualCash,r2(c.closingCash-c.actualCash)]);
+    }
+    sheet('Statements',['Start year','Revenue','PBT','Profit','Assets','Equity and liabilities','Difference','Operating','Investing','Financing','Closing cash','Ledger cash','Cash difference'],rows);
+    result('9H','Balance sheet difference',rows[1][6],'Confirm opening balances, comparative period and stock valuation');
+    result('9H','Cash difference',rows[1][12],'Check bank and cash balances');
+    const tb=state.ledgers.map(l=>[l.name,l.group,r2(ledgerBalanceAsOf(l.id,B.end))]);
+    sheet('Trial balance',['Ledger','Group','Net debit at closing'],tb);
+    result('9H','Closing ledger sum',r2(tb.reduce((a,r)=>a+r[2],0)),'Positive balances are debits. Check opening differences');
+  });
+  run('Changes',()=>{
+    const logs=rbLogAll(false).filter(e=>inYear((e.at||'').slice(0,10)));
+    const gaps=logs.filter(e=>!e.by||!e.at||!e.action||(/edit|update/i.test(e.action)&&(!e.before||!e.after))||(/delete/i.test(e.action)&&!e.before));
+    sheet('Edit evidence',['Timestamp','Action','Voucher','Actor','Before','After'],logs.map(e=>[e.at,e.action,e.voucherId,e.byName||e.by,!!e.before,!!e.after]));
+    result('9I','Edit evidence gaps',gaps.length,rbLogWait()?'Incomplete archives. Load the audit trail and repeat':'Loaded records only. Verify full history in Audit Trail');
+    result('9I','Locked through',co.bookClose?.lockedThrough||'No lock','Check approvals and recovery separately');
+  });
+  run('State coverage',()=>{
+    const rows=INDIAN_STATES.map(st=>[st,IN_PT[st]?'Table':IN_NO_PT.includes(st)?'Listed without PT':'Check locally',INX_LWF[st]?'Table':'Check locally',st===co.state?'Selected':'']);
+    sheet('State coverage',['State or UT','PT configuration','LWF configuration','Company'],rows);
+    result('9K','State settings',co.state||'Missing','Verify employer location, local rules and effective dates');
+  });
+  run('Planning',()=>{
+    sheet('Budget',['Ledger','Budget','Actual','Variance'],budgetVsActualData(fy).map(r=>[r.ledger.name,r.budgetAmt,r.actual,r.variance]));
+    const fc=[];
+    for(const scenario of ['base','best','worst']) for(const r of cfoForecast(scenario).rows) fc.push([scenario,r.mk,r.rev,r.np,r.cash]);
+    sheet('Cash scenarios',['From latest books','Month','Revenue','Profit','Cash'],fc);
+    result('Finance','Budget lines',sheets.Budget.length-1,'Company budget year. Forecasts use latest balances, independently of review year');
+  });
+  sheet('Sources',['Topic','Publication or scope','Reference'],rbWorkSources());
+  sheet('Review',['Area','Measure','Result','Review instructions'],checks);
+  sheet('Scope',['Company','Tax year','Prepared','Build','Limitations'],[[co.name,fy,today,RB_BUILD,'Loaded books only. Estimates, no portal confirmation or professional certification.'],['Incomplete sections',failures.join(', ')||'None reported']]);
+  return {checks,sheets,failures,fy,lines};
+}
+function rbWorkValue(x){
+  if(typeof x==='number') return cosE(Number.isFinite(x)?fmt(x):'—');
+  if(/^\d{4}-\d{2}-\d{2}$/.test(String(x))) return cosE(rbDate(x));
+  if(/^\d{4}-\d{2}$/.test(String(x))) return cosE(rbMon(x));
+  return cosE(String(x??''));
+}
+function rbWorkExport(data,mode){
+  if(!rbYearAllowed()) return;
+  const file='India-review-'+data.fy;
+  const sheets=Object.entries(data.sheets).reverse();
+  if(mode==='print'){
+    inxPrint(file,sheets.map(([n,rows])=>'<h2>'+cosE(n)+'</h2>'+inxTable(rows[0].map(cosE),rows.slice(1).map(row=>row.map(rbWorkValue)))).join('')); return;
+  }
+  if(mode==='excel' && typeof XLSX!=='undefined'){
+    const wb=XLSX.utils.book_new();
+    for(const [name,rows] of sheets){
+      const ws=XLSX.utils.aoa_to_sheet(rows.map(row=>row.map(v=>typeof v==='string'?csvNeutralizeFormula(v):v)));
+      ws['!cols']=rows[0].map((_,i)=>({wch:Math.min(60,Math.max(15,...rows.slice(0,60).map(row=>String(row[i]??'').length+2)))}));
+      XLSX.utils.book_append_sheet(wb,ws,name);
+    }
+    XLSX.writeFile(wb,file+'.xlsx');return;
+  }
+  downloadCSV(['Section','Row',...Array.from({length:Math.max(...sheets.map(([,r])=>r[0].length))},(_,i)=>'Field '+(i+1))],sheets.flatMap(([n,r])=>r.map((row,i)=>[n,i,...row])),file+'.csv');
+}
+// The accountant fills in independent control totals. Blanks stay untested.
+function rbControlTemplate(data){
+  const id=String(currentCompany.id), fy=data.fy, out=[['Company ID','Year','Period','Measure','Independent INR']];
+  function add(period,measure){out.push([id,fy,period,measure,'']);}
+  for(const [period,measure] of rbControlTargets(data)) add(period,measure);
+  return out;
+}
+function rbControlTargets(data){
+  const t=[],s=data.sheets;
+  for(const row of (s['GST monthly']||[]).slice(1)){
+    t.push([row[0],'GSTR-1 output',row[2]],[row[0],'GSTR-3B outward',row[3]],[row[0],'RCM liability',row[7]]);
+  }
+  for(const row of (s.Payroll||[]).slice(1)){
+    for(const [k,i] of [['PF employee',3],['ESI employee',4],['PT',5],['Salary TDS',6],['Net pay',9]]) t.push([row[0],k,row[i]]);
+  }
+  for(const r of (s.Withholding||[]).slice(1)) t.push(['Q'+r[1],r[0]+' deducted or collected',r[3]],['Q'+r[1],r[0]+' deposits',r[4]]);
+  for(const r of (s['Tax bridge']||[]).slice(1)) if(['Book profit','Taxable income','Advance tax','Balance'].includes(r[0])) t.push(['Annual',r[0],r[1]]);
+  const a=s.Statements?.[2];
+  if(a) t.push(['Annual','Revenue',a[1]],['Annual','Assets',a[4]],['Annual','Liabilities and equity',a[5]],['Annual','Closing cash',a[11]]);
+  return t.filter(r=>Number.isFinite(r[2]));
+}
+function rbControlCompare(data,text){
+  const input=importCsvRows(text.replace(/^\uFEFF/,''),','), headers=rbControlTemplate(data)[0], map=new Map();
+  const targets=rbControlTargets(data),key=(p,m)=>JSON.stringify([p,m]), known=new Set(targets.map(t=>key(t[0],t[1])));
+  if(JSON.stringify(input.shift())!==JSON.stringify(headers)) throw Error('template');
+  for(const row of input){
+    if(row.every(v=>!v.trim())) continue;
+    const [id,fy,p,m,raw]=row.map(v=>v.trim()), k=key(p,m);
+    if(row.length!==5||id!==String(currentCompany.id)||fy!==data.fy||!known.has(k)||map.has(k)) throw Error('scope');
+    if(raw!=='' && (!/^-?\d{1,12}(?:\.\d{1,2})?$/.test(raw)||!Number.isFinite(+raw))) throw Error('amount');
+    map.set(k,raw===''?null:Number(raw));
+  }
+  return [['Period','Measure','Books','Independent','Books less independent','Result'],...targets.map(([p,m,amount])=>{
+    const v=map.get(key(p,m)),diff=v==null?null:(Math.round(amount*100)-Math.round(v*100))/100;
+    return [p,m,amount,v??'',diff??'',diff==null?'Missing':diff?'Investigate':'Agrees'];
+  })];
+}
+function rbControlWire(box,data,valid){
+  const tr=rbYearText, target=box.querySelector('[data-rbtie]'),file=box.querySelector('[data-rbcompare]');
+  box.querySelector('[data-rbblank]').onclick=()=>{
+    if(!valid()) return;
+    const rows=rbControlTemplate(data);
+    downloadCSV(rows.shift(),rows,'Control-totals-'+data.fy+'.csv');
+  };
+  file.onchange=async()=>{
+    const f=file.files[0];file.value='';
+    if(!valid()||!f) return;
+    delete data.sheets['Control totals'];target.replaceChildren();file.disabled=true;
+    try{
+      if(f.size>256000) throw Error('size');
+      const text=await f.text();
+      if(!valid()) return;
+      const rows=rbControlCompare(data,text),bad=rows.slice(1).filter(r=>r[5]==='Investigate'),missing=rows.slice(1).filter(r=>r[5]==='Missing');
+      data.sheets['Control totals']=rows;
+      target.innerHTML='<p>'+tr('Differences','வேறுபாடுகள்','अंतर')+' '+bad.length+' · '+tr('Missing','விடுபட்டவை','अनुपलब्ध')+' '+missing.length+'</p>'+inxTable(rows[0],[...bad,...missing,...rows.slice(1).filter(r=>r[5]==='Agrees')].map(row=>row.map(rbWorkValue)),{cards:true});
+    }catch(e){if(valid()) target.textContent=tr('Check the original CSV headings, company, year, duplicate rows and amounts.','CSV தலைப்புகள், நிறுவனம், ஆண்டு, நகல்கள் மற்றும் தொகைகளைச் சரிபார்க்கவும்.','CSV के शीर्षक, कंपनी, वर्ष, दोहरी पंक्तियाँ और राशि जाँचें।');}
+    finally{file.disabled=false;}
+  };
+}
+// Detached local review of stored IRP JWS. Only an independently obtained
+// public key is accepted. Never trust a key or URL embedded in a document.
+async function rbReviewKey(pem){
+  const m=/^-----BEGIN PUBLIC KEY-----([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----$/.exec(pem.trim());
+  if(!m) throw Error('Public key');
+  const key=await crypto.subtle.importKey('spki',Uint8Array.from(atob(m[1].replace(/\s/g,'')),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+  if(key.algorithm.modulusLength<2048) throw Error('Key size');
+  return key;
+}
+async function rbCheckQr(key,token,ref){
+  if(!token) return 'Missing QR';
+  try{
+    const parts=token.split('.');
+    if(parts.length!==3||parts.some(p=>!/^[a-zA-Z0-9_-]+$/.test(p))) return 'Invalid format';
+    const bytes=p=>Uint8Array.from(atob(p.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+    const json=p=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes(p)));
+    const h=json(parts[0]);
+    if(h.alg!=='RS256'||h.crit||h.b64===false) return 'Unsupported header';
+    if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,bytes(parts[2]),new TextEncoder().encode(parts[0]+'.'+parts[1]))) return 'Signature mismatch';
+    const signed=json(parts[1]), fields=typeof signed.data==='string'?JSON.parse(signed.data):signed.data||signed;
+    const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim()!==''&&a.trim().toUpperCase()===b.trim().toUpperCase();
+    if(!eq(fields.SellerGstin||fields.SellerGstIn,ref.seller)||!eq(fields.DocNo,ref.no)||!eq(fields.Irn||fields.IRN,ref.irn)||!eq(fields.DocTyp,ref.type)) return 'Check document identity';
+    if(!fields.DocDt||String(fields.DocDt).replace(/-/g,'/')!==ref.date||fields.TotInvVal==null||fields.TotInvVal===''||Math.round(Number(fields.TotInvVal)*100)!==Math.round(ref.total*100)) return 'Check date or value';
+    return 'Matches supplied key and fields';
+  }catch(e){return 'Unreadable QR';}
+}
+function rbQrWire(box,data,valid){
+  const el=box.querySelector('[data-rbkey]'),status=box.querySelector('[data-rbkeyresult]');
+  el.onchange=async()=>{
+    const f=el.files[0]; el.value='';
+    if(!f||!valid()) return;
+    el.disabled=true; delete data.sheets['Signed QR'];status.textContent='…';
+    try{
+      if(f.size>16384) throw Error('Size');
+      const key=await rbReviewKey(await f.text());
+      if(!valid()) return;
+      const b=inxB(data.fy),nums=gstDocNumberMaps(),rows=[],reg=state.einvoiceRegister||{};
+      for(const v of state.vouchers){
+        if(!valid()) return;
+        const e=reg[v.id];
+        if(!e||v.date<b.start||v.date>b.end) continue;
+        const type=v.type==='Sales'?'INV':v.type==='Credit Note'?'CRN':v.type==='Debit Note'?'DBN':'';
+        const no=type==='INV'?nums.inv.get(v.id):type==='CRN'?nums.cn.get(v.id):type==='DBN'?nums.dn.get(v.id):'';
+        const result=await rbCheckQr(key,e.qr,{no,type,irn:e.irn,seller:currentCompany.gstin,date:formatDateDDMMYYYY(v.date),total:voucherAmount(v)});
+        rows.push([v.date,no||v.id,result]);
+      }
+      if(!valid()) return;
+      const head=['Date','Document','Offline check'];
+      data.sheets['Signed QR']=[head,...rows];
+      status.innerHTML=inxTable(head,rows.map(row=>row.map(rbWorkValue)),{cards:true,empty:'No registered documents in this year.'});
+    }catch(e){if(valid())status.textContent=rbYearText('Check the RSA public key file.','பொது விசையைச் சரிபார்க்கவும்.','सार्वजनिक कुंजी जाँचें।');}
+    finally{el.disabled=false;}
+  };
+}
+// Offline reference list for reviewer-selected simple rates only. This does
+// not change the rule engine or supersede thresholds and eligibility checks.
+function rbRateHeader(){
+  return ['Kind','Code','From YYYY-MM-DD','Through YYYY-MM-DD','Percent','Version','Source URL','Reviewer','Approval'];
+}
+function rbRateRows(input,lines){
+  const rows=importCsvRows(input.replace(/^\uFEFF/,''),','), index=new Map(), approved=[];
+  if(JSON.stringify(rows.shift())!==JSON.stringify(rbRateHeader())) throw Error('Headers');
+  function date(s){return /^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;}
+  for(const row of rows){
+    if(row.every(x=>!x.trim())) continue;
+    const r=row.map(x=>x.trim()),[kind,code,from,to,percent,version,source,who,approval]=r;
+    if(row.length!==9 || !['GST','TDS','TCS'].includes(kind)||!code) throw Error('Columns');
+    if(!approval || approval==='DRAFT') continue;
+    if(approval!=='APPROVED'||!date(from)||!date(to)||from>to||!/^\d{1,3}(?:\.\d{1,4})?$/.test(percent)||+percent>100||!version||!who||!/^https:\/\/[^\s]+$/.test(source)) throw Error('Evidence');
+    const k=kind+'|'+code;
+    if(!index.has(k)) index.set(k,[]);
+    index.get(k).push(r);approved.push(r);
+  }
+  const results=[['Kind','Document','Date','Code','Recorded %','Reference %','Version','Review']];
+  for(const [kind,id,d,code,rate] of lines){
+    const hits=(index.get(kind+'|'+code)||[]).filter(r=>r[2]<=d && r[3]>=d);
+    const ref=hits.length===1?hits[0]:null;
+    results.push([kind,id,d,code,rate,ref?+ref[4]:'',ref?ref[5]:'',!hits.length?'No reference':hits.length>1?'Overlapping rules':rate==null||rate===''||+rate!==+ref[4]?'Check rate':'Same rate']);
+  }
+  return {approved,results};
+}
+function rbRateWire(box,data,valid){
+  const el=box.querySelector('[data-rbrates]'),target=box.querySelector('[data-rbratesout]'),tr=rbYearText;
+  box.querySelector('[data-rbratetemplate]').onclick=()=>{
+    if(!valid()) return;
+    const list=new Map();
+    for(const [kind,,,code] of data.lines) if(code)list.set(kind+'|'+code,[kind,code,'','','','','','','DRAFT']);
+    downloadCSV(rbRateHeader(),Array.from(list.values()),'Rate-reference-'+data.fy+'.csv');
+  };
+  el.onchange=async()=>{
+    const f=el.files[0]; el.value='';
+    if(!valid()||!f)return;
+    el.disabled=true; target.replaceChildren();delete data.sheets['Rate review'];delete data.sheets['Rate references'];
+    try{
+      if(f.size>2000000) throw Error('Size');
+      const text=await f.text();if(!valid())return;
+      const {approved,results}=rbRateRows(text,data.lines);
+      data.sheets['Rate references']=[rbRateHeader(),...approved];
+      data.sheets['Rate review']=results;
+      const exceptions=results.slice(1).filter(r=>r[7]!=='Same rate');
+      target.innerHTML='<p>'+tr('Approved rows','ஒப்புதல் வரிகள்','स्वीकृत पंक्तियाँ')+' '+approved.length+' · '+tr('Lines to review','ஆய்வுக்கான வரிகள்','जाँच की पंक्तियाँ')+' '+exceptions.length+' / '+(results.length-1)+'</p>'+inxTable(results[0],exceptions.slice(0,50).map(r=>r.map(rbWorkValue)),{cards:true,empty:'Export to inspect all rows.'});
+    }catch(e){if(valid()) target.textContent=tr('Check dates, rate, source, reviewer and version in the template.','தேதி, விகிதம், ஆதாரம், மதிப்பாய்வாளர், பதிப்பைச் சரிபார்க்கவும்.','तारीख, दर, स्रोत, समीक्षक और संस्करण जाँचें।');}
+    finally{el.disabled=false;}
+  };
+}
+function rbPaperName(name){
+  const pair={
+    'Voucher review':['வவுச்சர் ஆய்வு','वाउचर समीक्षा'],'GST monthly':['மாத GST','मासिक GST'],'GST findings':['GST ஆய்வு','GST जाँच'],'HSN and SAC':['HSN மற்றும் SAC','HSN और SAC'],
+    'Refunds':['திருப்பித் தரும் தொகை','रिफंड'],'Bills of supply':['வழங்கல் பட்டியல்கள்','आपूर्ति बिल'],'Filing evidence':['தாக்கல் சான்றுகள்','फाइलिंग प्रमाण'],'Input review':['உள்ளீட்டு வரி ஆய்வு','इनपुट कर जाँच'],'2B exceptions':['2B வேறுபாடுகள்','2B अंतर'],
+    'E-invoice':['மின் விலைப்பட்டியல்','ई-इनवॉइस'],'Transport':['போக்குவரத்து','परिवहन'],'Withholding':['வரி பிடித்தம்','कर कटौती'],'Withholding review':['வரி பிடித்த ஆய்வு','कर कटौती जाँच'],'Tax bridge':['வரி கணக்கீடு','कर गणना'],'Depreciation':['தேய்மானம்','मूल्यह्रास'],'AOC comparison':['AOC ஒப்பீடு','AOC तुलना'],
+    'Payroll':['ஊதியம்','वेतन'],'Payroll review':['ஊதிய ஆய்வு','वेतन समीक्षा'],'Bonus':['ஊக்கத்தொகை','बोनस'],'Salary tax':['ஊதிய வரி','वेतन कर'],'Leave today':['விடுப்பு நிலை','अवकाश शेष'],'Statements':['நிதி அறிக்கைகள்','वित्तीय विवरण'],'Trial balance':['இருப்பாய்வு','ट्रायल बैलेंस'],'Edit evidence':['மாற்றச் சான்றுகள்','बदलाव के प्रमाण'],'State coverage':['மாநில விதிகள்','राज्य नियम'],'Budget':['வரவு செலவுத் திட்டம்','बजट'],'Cash scenarios':['பணப்புழக்க மதிப்பீடுகள்','नकदी अनुमान'],'Sources':['ஆதாரங்கள்','स्रोत'],'Review':['ஆய்வு','समीक्षा'],'Scope':['வரம்பு','दायरा']
+  }[name];
+  return pair?rbYearText(name,pair[0],pair[1]):name;
+}
+async function rbRunYear(btn){
+  const panel=btn.closest('.panel'),box=panel?.querySelector('[data-rbwork]'),select=panel?.querySelector('[data-rbyear]');
+  if(!box||!select||!rbYearAllowed()||btn.dataset.company!==String(currentCompany.id)) return;
+  const y=+select.value,co=currentCompany,u=currentUser,tr=rbYearText;
+  const valid=()=>btn.isConnected && co===currentCompany && u===currentUser && rbYearAllowed() && +select.value===y;
+  btn.disabled=true;box.textContent=tr('Checking…','ஆய்வு…','जाँच जारी…');
+  select.onchange=()=>box.replaceChildren();
+  try{
+    if(typeof __rbWant==='function') await __rbWant('in');
+    if(!valid()){box.replaceChildren();return;}
+    const data=rbYearBook(y),{checks,sheets,failures}=data;
+    const summary=tr('Review only. Figures use loaded books. Working papers are in English.','ஆய்வுக்கு மட்டும். ஏற்றிய கணக்குகளின் அடிப்படையில் ஆங்கில அறிக்கை.','केवल समीक्षा। लोड किए गए खातों की रिपोर्ट अंग्रेज़ी में है।');
+    box.innerHTML='<p>'+summary+'</p>'+(failures.length?'<p role="alert">'+tr('Incomplete','முடிவடையவில்லை','अधूरा')+' · '+cosE(failures.join(', '))+'</p>':'')+
+      '<div class="cos-row">'+['csv',...(typeof XLSX==='undefined'?[]:['excel']),'print'].map(k=>'<button type="button" class="btn small secondary" data-rbpaper="'+k+'">'+(k==='print'?tr('Print / PDF','அச்சு / PDF','प्रिंट / PDF'):k.toUpperCase())+'</button>').join('')+'</div>'+
+      `<details class="cos-det"><summary>${tr("Compare independent totals","தனித் தொகைகளை ஒப்பிடு","स्वतंत्र योग मिलाएँ")}</summary><p>${tr("Fill the final column from filed returns, bank statements or signed accounts. Use rupees without thousands separators. Leave unknown amounts blank. Keep the other columns unchanged.","தாக்கல் செய்த படிவங்கள், வங்கி அல்லது கணக்குகளிலிருந்து கடைசி நிரலில் ரூபாயை மட்டும் உள்ளிடவும். தெரியாத தொகையை காலியாக விடவும்.","अंतिम कॉलम में रिटर्न, बैंक या खातों से रुपये भरें। अज्ञात राशि खाली छोड़ें। बाकी कॉलम न बदलें।")}</p><button type="button" class="btn secondary small" data-rbblank>${tr("CSV template","CSV மாதிரி","CSV नमूना")}</button> <label>${tr("Compare CSV","CSV ஒப்பிடு","CSV मिलाएँ")} <input type="file" accept=".csv" data-rbcompare></label><div data-rbtie></div></details>`+
+      `<details class="cos-det"><summary>${tr("Signed QR review","QR கையொப்ப ஆய்வு","QR हस्ताक्षर जाँच")}</summary><p>${tr("Use the trusted IRP public key for these documents. Checks RS256 signatures and invoice details locally. Key authenticity and current cancellation status require separate confirmation.","நம்பகமான IRP பொது விசையுடன் உள்ளூரில் சரிபார்க்கவும். ரத்து நிலையைத் தனியாக உறுதி செய்யவும்.","विश्वसनीय IRP सार्वजनिक कुंजी से स्थानीय जाँच करें। रद्द करने की स्थिति अलग से जाँचें।")}</p><label>RSA public key (SPKI PEM) <input data-rbkey type="file" accept=".pem,.txt"></label><div data-rbkeyresult></div></details>`+
+      `<details class="cos-det"><summary>${tr("GST, TDS and TCS rate comparison","GST, TDS, TCS விகித ஒப்பீடு","GST, TDS और TCS दर मिलान")}</summary><p>${tr("Enter a rate per code and date range, version, source URL and reviewer. Only rows marked APPROVED are compared. The app cannot confirm the reviewer’s identity. Check thresholds and exemptions separately. No settings change.","குறியீடு, தேதி, விகிதம், பதிப்பு, ஆதார இணைப்பு, மதிப்பாய்வாளர் ஆகியவற்றை நிரப்பவும். APPROVED வரிகள் மட்டும் ஒப்பிடப்படும். வரம்புகளைத் தனியாகச் சரிபார்க்கவும்.","कोड, तारीख, दर, संस्करण, स्रोत और समीक्षक भरें। सिर्फ APPROVED पंक्तियों का मिलान होगा। सीमाएँ अलग से जाँचें।")}</p><button type="button" class="btn secondary small" data-rbratetemplate>${tr("Rate template","விகித மாதிரி","दर नमूना")}</button> <label>${tr("Compare rates","விகிதங்களை ஒப்பிடு","दर मिलाएँ")} <input type="file" accept=".csv" data-rbrates></label><div data-rbratesout></div></details>`+
+      inxTable(tr(sheets.Review[0],['பிரிவு','அளவீடு','முடிவு','ஆய்வு வழிமுறை'],['क्षेत्र','माप','परिणाम','समीक्षा निर्देश']),checks.map(r=>r.map(rbWorkValue)),{cards:true})+
+      Object.entries(sheets).filter(([n])=>n!=='Review').map(([n,r])=>'<details class="cos-det"><summary>'+cosE(rbPaperName(n))+' · '+(r.length-1)+'</summary>'+inxTable(r[0].map(cosE),r.slice(1,51).map(row=>row.map(rbWorkValue)))+(r.length>51?'<p>First 50 rows. Export for the full list.</p>':'')+'</details>').join('');
+    rbControlWire(box,data,valid); rbQrWire(box,data,valid); rbRateWire(box,data,valid);
+    box.querySelectorAll('[data-rbpaper]').forEach(el=>el.onclick=()=>{if(valid()) rbWorkExport(data,el.dataset.rbpaper);});
+  }catch(e){box.textContent=tr('Could not prepare review','ஆய்வைத் தயாரிக்க முடியவில்லை','समीक्षा तैयार नहीं हुई');console.warn('Annual review',e.name);}
+  finally{btn.disabled=false;}
+}
+
 function rbIndiaReviewRows(list){
   return list.map(o=>{
     const ref = String(o.ev && o.ev.ref || '').trim(), owner = String(o.owner || '').trim(), flags = [];
@@ -106910,7 +107429,7 @@ function cosCcView(){
   const grp = cosUi.g ? cosGroupView() : '';
   const overN = L.filter(o => o.status==='overdue').length, bulk = `<details class="cos-det cos-start"><summary>Where the list starts, and filings already made</summary><div class="cos-row cos-bulk"><label>Track filings from <input type="date" data-cos-from value="${cosA(cosTrackFrom())}" ${ro}></label><label>Filed up to <input type="date" id="cosUpTo" value="${cosA(afAddDays(cosToday(), -1))}" ${ro}></label>${cosBtn(`Mark all filed up to this date${overN ? ` (${overN} overdue)` : ''}`, 'bulkdone')}${(cosS().bulk || []).length ? cosBtn('Undo last', 'bulkundo') : ''}</div>${cosEarlier ? `<p class="muted ai-small">${cosEarlier} older filing${cosEarlier===1 ? '' : 's'} fell due before your books begin and ${cosEarlier===1 ? 'is' : 'are'} not counted.</p>` : ''}</details>`;
   const custom = `<details class="cos-det"><summary>Add your own deadline</summary><div class="uae-form uae-form-2"><label>What <input type="text" id="cosCuT" placeholder="e.g. Renew trade licence" ${ro}></label><label>Due <input type="date" id="cosCuD" ${ro}></label><label>Area <input type="text" id="cosCuC" placeholder="Licence" ${ro}></label><label>Penalty if missed <input type="text" id="cosCuP" ${ro}></label></div>${cosBtn('Add', 'cuadd', {}, '')}</details>`;
-  return `${grp}${inxPanel('Compliance health', top + rbYearStrip(L))}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, `<p class="rem-strip"><span>🔔 Get these dates as reminders on your phone, even when the app is closed.</span><button type="button" class="btn small" data-rem-open>Set reminders</button></p>` + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + bulk + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}${rbIsIndia() ? rbIndiaReview(P) : ''}`;
+  return `${grp}${inxPanel('Compliance health', top + rbYearStrip(L))}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, `<p class="rem-strip"><span>🔔 Get these dates as reminders on your phone, even when the app is closed.</span><button type="button" class="btn small" data-rem-open>Set reminders</button></p>` + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + bulk + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}${rbIsIndia() ? rbIndiaReview(P) + rbYearDesk() : ''}`;
 }
 function cosGroupView(){
   const snap = cosSnapAll(), mine = (typeof visibleCompanies==='function' ? visibleCompanies() : companies).filter(c => !c.sharedDemo || snap[c.id]);
@@ -107321,6 +107840,7 @@ document.addEventListener('click', async ev => {
     const pw = (document.getElementById('cosSpPw') || {}).value || String(e.pan || e.idNo || '').replace(/\s/g, '').toUpperCase(); if(!pw || pw.length < 4){ toast('Add the employee’s ID number, or type a password of 4 or more characters'); return; }
     uaeDownload(`Payslip_${s.month}_${(e.name || '').replace(/[^\w]+/g, '_')}_protected.html`, await cosSecurePayslip(s, e, pw), 'text/html'); toast('Protected payslip downloaded — send the password separately', { type:'success' }); return; }
   const b = t.closest('[data-cos]'); if(!b) return; const a = b.dataset.cos, S = cosS(), d = b.dataset, $ = id => document.getElementById(id) || {};
+  if(a==='runindia'){ rbRunYear(b); return; }
   if(a==='indiareview'){
     if(rbIsIndia() && cosUi.tab==='cc') downloadCSV(['Area','Obligation','Due','Local status','Owner','Reference','Review'],rbIndiaReviewRows(cosMonthPick(cosObligations())),'India-review-'+cosToday()+'.csv');
     return;
