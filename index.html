@@ -22741,7 +22741,14 @@ function rbYearPace(){
   const y = addDays(to, -364), from = first > y ? first : y, n = Math.max(1, Math.round((new Date(to) - new Date(from)) / 864e5) + 1), p = incomeStatementDataForPeriod(from, to);
   return { from, days:n, revenue:p.revenue * 365 / n, costOfSales:p.costOfSales * 365 / n };
 }
-function ratioAnalysisData(is, bs, asOfDate){
+// h146: the statements and the ratios of the year that is chosen; with "All years" everything since the books began. A year that is still
+// running is brought to a whole year for the days a bill stays open.
+function rbSpanFin(){
+  const s = rbSpan(); if(s.all){ const is = incomeStatementData(), bs = balanceSheetIFRSData(is.profitForPeriod); return { is, bs, ratios:ratioAnalysisData(is, bs) }; }
+  const is = incomeStatementDataForPeriod(s.from, s.to), bs = balanceSheetIFRSDataAsOf(incomeStatementDataForPeriod(null, s.to).profitForPeriod, s.to);
+  return { is, bs, ratios:ratioAnalysisData(is, bs, s.to, s.to<fyBoundsForLabel(activeFY).end ? rbYearPace() : null) };
+}
+function ratioAnalysisData(is, bs, asOfDate, yearPace){
   const bal = id => asOfDate ? ledgerBalanceAsOf(id, asOfDate) : ledgerBalance(id);
   const currentAssets = bs.currentAssetsTotal;
   const currentLiab = bs.currentLiabTotal;
@@ -22771,7 +22778,7 @@ function ratioAnalysisData(is, bs, asOfDate){
   const roe = bs.totalEquity ? is.profitForPeriod/bs.totalEquity*100 : null;
   const assetTurnover = bs.totalAssets ? is.revenue/bs.totalAssets : null;
 
-  const pace = asOfDate ? is : rbYearPace();
+  const pace = yearPace || (asOfDate ? is : rbYearPace());
   const receivablesTurnover = receivables ? pace.revenue/receivables : null;
   const dso = receivablesTurnover ? 365/receivablesTurnover : null;
   const payablesTurnover = payables ? pace.costOfSales/payables : null;
@@ -22829,6 +22836,7 @@ function rbSpan(){
 }
 const rbSpanTag = () => activeFY ? rbFY(activeFY) : 'life-to-date', rbSpanIn = () => activeFY ? 'in FY '+activeFY : 'life-to-date';
 function rbSpanSay(){ const s = rbSpan(); return s.all ? `All years, since the books began, up to ${humanDate(new Date().toISOString().slice(0,10))}` : `For the period ${humanDate(s.from)} to ${humanDate(s.to)}`; }
+const rbSpanAsOf = () => { const s = rbSpan(); return s.to && s.to<new Date().toISOString().slice(0,10) ? 'as of '+humanDate(s.to) : 'as of today'; };
 function rbSpanIs(){ const s = rbSpan(); return s.all ? incomeStatementData() : incomeStatementDataForPeriod(s.from, s.to); }
 function rbSpanCf(){ const s = rbSpan(); return cashFlowData(s.from, s.to); }
 function rbSpanMonths(n){ const s = rbSpan(); return cashFlowMonthlySeries(n, s.from, s.to); }
@@ -23361,9 +23369,7 @@ function buildReportsWorkbook(){
   XLSX.utils.book_append_sheet(wb, buildScheduleIIIPLSheet(fyData.pl, currentCompany.name, fyData.periodLabel, fyData.prevPl, fyData.prevPeriodLabel), 'Income Statement');
   XLSX.utils.book_append_sheet(wb, buildScheduleIIIBalanceSheetSheet(fyData.bs, currentCompany.name, fyData.asOfLabel, fyData.prevBs, fyData.prevAsOfLabel), 'Balance Sheet');
 
-  const is = incomeStatementData();
-  const bs = balanceSheetIFRSData(is.profitForPeriod);
-  const ratios = ratioAnalysisData(is, bs);
+  const { is, bs, ratios } = rbSpanFin();
   XLSX.utils.book_append_sheet(wb, buildRatiosSheet(ratios), 'Ratio Analysis');
 
   const cf = rbSpanCf();
@@ -23409,9 +23415,7 @@ function exportBalanceSheetToExcelPlain(){
 }
 function exportRatiosToExcelPlain(){
   if(typeof XLSX === 'undefined'){ toast('Excel export library did not load — check your connection'); return; }
-  const is = incomeStatementData();
-  const bs = balanceSheetIFRSData(is.profitForPeriod);
-  const ratios = ratioAnalysisData(is, bs);
+  const { is, bs, ratios } = rbSpanFin();
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, buildRatiosSheet(ratios), 'Ratio Analysis');
   const safeName = (currentCompany.name||'Company').replace(/[^a-z0-9]+/gi,'_');
@@ -24240,10 +24244,10 @@ function rbxSheetCashFlow(book){
 
 /* ---------- Ratio Analysis ---------- */
 function rbxSheetRatios(book){
-  const is = incomeStatementData(), bs = balanceSheetIFRSData(is.profitForPeriod), ra = ratioAnalysisData(is, bs);
+  const { is, bs, ratios:ra } = rbSpanFin();
   const sh = book.sheet('Ratio Analysis', {landscape:true, tab:'6B8E23', header:'Ratio Analysis'});
   const N = 7; sh.widths([16,30,46,14,30,15,58]);
-  rbxTitle(sh, 'Ratio Analysis — liquidity, solvency, profitability and efficiency', 'Life-to-date figures, same basis as the Ratio Analysis screen', N);
+  rbxTitle(sh, 'Ratio Analysis — liquidity, solvency, profitability and efficiency', `${rbSpanSay()}, same basis as the Ratio Analysis screen`, N);
   const hdr = sh.add(['Category','Ratio','How it is worked out','Value','Common guide','Status','What it tells you'], 'hdr', {ht:30});
   sh.freeze(hdr+1, 0); sh.repeat(hdr);
   const P = x => x==null ? null : x/100;
@@ -24520,7 +24524,7 @@ function rbxCoverDetails(fy){
 }
 function rbxBasis(){
   return ['The Balance Sheet and the Statement of Profit and Loss follow the format of Schedule III, Division I to the Companies Act, 2013, for the financial year shown, with the previous year alongside where vouchers exist. Line items refer to numbered Notes.',
-   'The Trial Balance and the Cash Flow Statement follow the year that is chosen, as on their screens. The Ratio Analysis is life-to-date. The Monthly P&L, General Ledger and Day Book cover the period above.',
+   'The Trial Balance, the Cash Flow Statement and the Ratio Analysis follow the year that is chosen, as on their screens. The Monthly P&L, General Ledger and Day Book cover the period above.',
    'Figures are taken from the books as they stood when this pack was generated. Totals and checks in the Excel file are live formulas, so every number can be traced.',
    'Income tax, deferred tax and earnings per share are not tracked separately in this system and are shown as nil or "not computed".'];
 }
@@ -25082,7 +25086,7 @@ function rbxDeckData(){
   rbStockDays((d, x)=>{ if(d>=fy.curBounds.start && d<=fy.asOf && mon[d.slice(0,7)]) mon[d.slice(0,7)].exp -= x; });
   const curF = rbxNets(v=>v.date>=fy.curBounds.start && v.date<=fy.asOf);
   const expL = state.ledgers.filter(l=>expCat.has(l.group)).map(l=>({n:l.name, v:curF.get(l.id)||0})).filter(x=>x.v>0.004).sort((a,b)=>b.v-a.v);
-  const is = incomeStatementData(), ibs = balanceSheetIFRSData(is.profitForPeriod), ratios = ratioAnalysisData(is, ibs);
+  const { is, bs:ibs, ratios } = rbSpanFin();
   let series = []; try{ series = ratioFYSeries(6); }catch(e){}
   const cf = cashFlowData(fy.curBounds.start, fy.asOf), rec = rbxAgeing(fy.asOf, 'rec'), pay = rbxAgeing(fy.asOf, 'pay');
   let cc = []; try{ cc = costCenterPLData(); }catch(e){}
@@ -25333,7 +25337,7 @@ async function rbxBuildDeck(){
   ageSlide(D.rec, 'rec'); ageSlide(D.pay, 'pay');
 
   // 15. Ratio scorecard
-  { const s = mk(); sections.push('Ratio scorecard'); title(s, 'Ratio scorecard', 'Liquidity, solvency, profitability and efficiency · life-to-date basis');
+  { const s = mk(); sections.push('Ratio scorecard'); title(s, 'Ratio scorecard', `Liquidity, solvency, profitability and efficiency · ${rbSpanSay()}`);
     const r = D.ratios, P = x => x==null?null:x/100;
     const list = [['Liquidity','Current ratio', r.currentRatio,'x','≥ 1.5× comfortable', v=>v>=1],['Liquidity','Quick ratio', r.quickRatio,'x','≥ 1.0×', v=>v>=1],['Liquidity','Cash ratio', r.cashRatio,'x','0.2× – 0.5×+', v=>v>=0.2],
       ['Solvency','Debt-to-equity', r.debtToEquity,'x','≤ 1.0×', v=>v<=1],['Solvency','Interest coverage', r.interestCoverage,'x','≥ 1.5×', v=>v>=1.5],
@@ -26818,7 +26822,7 @@ function voucherHSNSplits(v, g, taxable){
   if(!items.length){
     return [{ hsn:'(HSN not recorded)', unit:'', qty:null, taxable, cgst:g.cgst, sgst:g.sgst, igst:g.igst, tax:g.totalTax }];
   }
-  const lineValues = items.map(it=>(Number(it.qty)||0)*(Number(it.rate)||0));
+  const lineValues = items.map(it=>(Number(it.qty)||0)*rbLineRate(it)); // after the discount on the line (h146)
   const sumLines = lineValues.reduce((s,x)=>s+x,0);
   if(sumLines<=0){
     return [{ hsn:'(HSN not recorded)', unit:'', qty:null, taxable, cgst:g.cgst, sgst:g.sgst, igst:g.igst, tax:g.totalTax }];
@@ -58543,9 +58547,7 @@ function reportIncomeStatement(){
 function reportBalanceSheet(){
   // Totals for ratios/interpretation come from the same ledgers regrouped the simple way —
   // the numbers tie out to the Schedule III figures below, just without the sub-classification.
-  const is = incomeStatementData();
-  const ifrsBs = balanceSheetIFRSData(is.profitForPeriod);
-  const ratios = ratioAnalysisData(is, ifrsBs);
+  const { is, bs:ifrsBs, ratios } = rbSpanFin();
   const notes = balanceSheetInterpretation(ifrsBs, ratios);
 
   const fy = currentAndPriorFYData(activeFY);
@@ -58709,7 +58711,7 @@ function ratioLiquidityGaugeCard(ratios){
   const cashMax = Math.max(1.5, Math.ceil((ratios.cashRatio||0)*1.15*10)/10);
   return `
     <div class="panel viz-panel">
-      <div class="panel-head"><h2>Liquidity Gauges</h2><span class="viz-sub">Gauge · vs safe zone · as of today</span></div>
+      <div class="panel-head"><h2>Liquidity Gauges</h2><span class="viz-sub">Gauge · vs safe zone · ${rbSpanAsOf()}</span></div>
       <div class="panel-body" style="display:flex;gap:8px;flex-wrap:wrap;">
         <div style="flex:1;min-width:190px;text-align:center;">
           ${svgGaugeChart(ratios.currentRatio, {})}
@@ -58735,9 +58737,7 @@ const RATIO_DEFS = {
 };
 function ratioRow(label, val){ return reportRow(`${label}<div class="ratio-def">${RATIO_DEFS[label]||''}</div>`, val); }
 function reportRatioAnalysis(){
-  const is = incomeStatementData();
-  const bs = balanceSheetIFRSData(is.profitForPeriod);
-  const ratios = ratioAnalysisData(is, bs);
+  const { is, bs, ratios } = rbSpanFin();
   const fySeries = ratioFYSeries(6);
   const num = x => typeof x==='number' && isFinite(x);
   const rPill = (cond, yes, no) => cond==null ? '' : `<span class="pill ${cond?'pos':'neg'}">${cond?yes:no}</span>`;
@@ -58749,6 +58749,7 @@ function reportRatioAnalysis(){
   ];
   return `
     ${reportHeader('Ratio Analysis (Detailed)', 'exportRatiosBtn', null, 'printRatiosBtn')}
+    <p class="muted" style="font-size:12px;margin-top:-8px;">${rbSpanSay()}</p>
     <div class="grid ratio-glance">
       ${glance.map(g=>`<div class="stat stat-link" data-ratio-jump="${g.jump}" role="button" tabindex="0" title="Jump to the detail"><div class="label">${g.label}</div><div class="val">${g.val}</div>${g.pill?`<div style="margin-top:6px;">${g.pill}</div>`:''}</div>`).join('')}
     </div>

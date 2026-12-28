@@ -1,4 +1,4 @@
-// h146: statements, archived years, GST signs and the sentences beside them (Step 8: RB-69, 71, 108, 110, 111, 127, 128, 129). Run: node test/verify_h146_statements.js [html]
+// h146: statements, archived years, GST signs and the sentences beside them (Step 8: RB-69, 71, 108, 110, 111, 127, 128, 129, 137, 138). Run: node test/verify_h146_statements.js [html]
 const { kit } = require('./h145-kit');
 (async () => {
   const { page, eq, done } = await kit(process.argv[2]);
@@ -41,5 +41,10 @@ const { kit } = require('./h145-kit');
   await eq('a share is never above 100%', true, () => shop([IT('i1', { openingQty: 0, openingRate: 50 })], [BUY('2026-05-10', 'i1', 100, 50), PAY('2026-06-01', 'l_rent', 'l_bank', 100)]).then(() => { const a = abAnswer('top 5 expenses this year', null), n = (a.text + ' ' + (a.facts || []).map(f => f.v).join(' ')).match(/[\d.]+(?=%)/g) || []; return n.length > 0 && n.every(x => +x <= 100) || a.text; }));
   // ---- sample company (RB-111)
   await eq('every sample invoice adds up', [0, true], () => { const V = skDemoVouchers(), bad = V.filter(v => v.items && (() => { const goods = r2(v.items.reduce((s, i) => s + i.qty * i.rate, 0)), g = v.entries.filter(e => ['sk_sales', 'sk_purch'].includes(e.ledgerId)).reduce((s, e) => s + e.dr + e.cr, 0), t = v.entries.filter(e => /^l_[io][csi]gst$/.test(e.ledgerId)).reduce((s, e) => s + e.dr + e.cr, 0); return Math.abs(goods - g) > 0.001 || Math.abs(t - goods * 0.18) > 0.006; })()); return [bad.length, V.every(v => Math.abs(v.entries.reduce((s, e) => s + e.dr - e.cr, 0)) < 0.001)]; });
+  // ---- ratios follow the chosen year; the tax summary by goods code follows the discount (RB-137, 138)
+  const two = `await shop([IT('i1', { hsn: '1001' }), IT('i2', { hsn: '2002' })], [JV('2025-06-01', 'l_cust', 'l_sale', 1000, { type: 'Sales' }), PAY('2025-07-01', 'l_rent', 'l_bank', 200), JV('2026-06-01', 'l_cust', 'l_sale', 500, { type: 'Sales' }), PAY('2026-07-01', 'l_rent', 'l_bank', 400)], { co: { booksFrom: '2025-04-01' } });`;
+  await eq('the net margin is the one of the chosen year', ['20.0', '80.0', '60.0'], new Function(`return (async () => { ${two} return ['2026-27', '2025-26', null].map(fy => { activeFY = fy; rbDataVersion++; const t = show('reports', 'ratios'); return (t.match(/Net Profit Margin\\s+([−-]?[\\d]+\\.\\d+)%/i) || [])[1]; }); })()`));
+  await eq('... and the page says which period', [true, true], new Function(`return (async () => { ${two} return ['2025-26', null].map(fy => { activeFY = fy; rbDataVersion++; const t = show('reports', 'ratios'); return fy ? /For the period 1 April 2025 to 31 March 2026/.test(t) : /All years/.test(t); }); })()`));
+  await eq('a discount on one line lowers the value of its own goods code only', [['1001', 50, 9], ['2002', 100, 18]], new Function(`return (async () => { ${two} return voucherHSNSplits({ items: [{ itemId: 'i1', name: 'Item i1', qty: 1, rate: 100, disc: 50 }, { itemId: 'i2', name: 'Item i2', qty: 1, rate: 100 }] }, { cgst: 13.5, sgst: 13.5, igst: 0, totalTax: 27 }, 150).map(x => [x.hsn, x.taxable, x.tax]); })()`));
   await done();
 })();
