@@ -27025,10 +27025,22 @@ function einvRegister(){ return state.einvoiceRegister || (state.einvoiceRegiste
 async function saveEinvoiceRegister(){
   return rbSaveList(['einvoiceRegister'], 'Could not save the e-invoice register', false, () => ({ einvoiceRegister:einvRegister() }));
 }
+function rbInvoiceIndex(vouchers, number){
+  const index = new Map();
+  for(const v of vouchers){
+    const key = String(number(v) || '').trim().toUpperCase();
+    if(key) index.set(key, index.has(key) ? null : v);
+  }
+  return index;
+}
+function rbIrnConflict(v, irn){
+  const prior = einvRegister()[v.id];
+  return !!(prior && prior.irn && String(prior.irn).toLowerCase() !== String(irn).toLowerCase());
+}
 // Accepts one response object, an array of them, or {data:...}/{results:[...]} wrappers.
 function einvImportResponses(json){
   let list = Array.isArray(json) ? json : (json && Array.isArray(json.results) ? json.results : json && Array.isArray(json.data) ? json.data : json && json.data && typeof json.data==='object' ? [json.data] : [json]);
-  const byNo = new Map(state.vouchers.filter(v=>v.type==='Sales').map(v=>[salesVoucherInvoiceNumber(v).toUpperCase(), v]));
+  const byNo = rbInvoiceIndex(state.vouchers.filter(v=>v.type==='Sales'),salesVoucherInvoiceNumber);
   const out = { matched:[], unmatched:[] };
   for(const r0 of list){
     const r = r0 && (r0.Data || r0.data || r0);
@@ -27036,9 +27048,9 @@ function einvImportResponses(json){
     const irn = r.Irn || r.IRN || r.irn, qr = r.SignedQRCode || r.signedQRCode || r.SignedQrCode;
     if(!irn) continue;
     const payload = einvDecodeJwtPayload(qr); const inner = payload && payload.data ? (typeof payload.data==='string' ? (()=>{ try{ return JSON.parse(payload.data); }catch(e){ return {}; } })() : payload.data) : (payload||{});
-    const docNo = String(r.DocNo || inner.DocNo || '').toUpperCase();
+    const docNo = String(r.DocNo || inner.DocNo || '').trim().toUpperCase();
     const v = byNo.get(docNo);
-    if(!v){ out.unmatched.push(docNo || irn.slice(0,12)+'…'); continue; }
+    if(!v || rbIrnConflict(v,irn) || (inner.DocNo && String(inner.DocNo).trim().toUpperCase()!==docNo) || (inner.Irn && String(inner.Irn).toLowerCase()!==String(irn).toLowerCase())){ out.unmatched.push(docNo || String(irn).slice(0,12)+'…'); continue; }
     einvRegister()[v.id] = { irn, ackNo: String(r.AckNo||r.ackNo||''), ackDt: String(r.AckDt||r.ackDt||''), qr: qr||'', docNo, at:new Date().toISOString() };
     out.matched.push(docNo);
   }
@@ -27066,10 +27078,10 @@ function eInvoiceModal(){
           <p class="muted" style="font-size:12px;">This app can't reach the government's IRP/e-Way Bill systems directly (that needs registered GSP credentials), so it builds the JSON payload those systems expect from each Sales voucher — download it, fill in anything marked <code>FILL_…</code>, then upload it through your GSP's tool or the e-Way Bill portal's bulk-JSON option.</p>
           <div class="einv-upload"><div><strong>Already registered on the IRP?</strong> Upload the IRP response JSON (IRN, Ack No and signed QR) and the IRN and QR code print on the tax invoice.</div><button class="btn small" id="einvUploadBtn" type="button">⬆ Upload IRP response</button><input type="file" id="einvFile" accept=".json,application/json" hidden></div>
           ${rows.length ? `<table>
-            <tr><th>Date</th><th>Invoice No.</th><th class="num">Amount</th><th>IRN</th><th></th></tr>
+            <tr><th>Date</th><th>Invoice No.</th><th>IRN</th><th class="num">Amount</th><th></th></tr>
             ${rows.map(({v})=>`<tr>
               <td class="muted">${escapeHtml(rbDate(v.date))}</td>
-              <td>${salesVoucherInvoiceNumber(v)}</td>
+              <td>${escapeHtml(salesVoucherInvoiceNumber(v))}</td>
               <td>${einvRegister()[v.id] ? `<span class="pill pos" title="${escapeAttr(einvRegister()[v.id].irn)}">IRN ✓ ${escapeHtml((einvRegister()[v.id].ackNo||'').slice(-6))}</span>` : '<span class="muted" style="font-size:12px;">Not uploaded</span>'}</td>
               <td class="num">₹${fmt(voucherAmount(v))}</td>
               <td>
@@ -63946,7 +63958,7 @@ function wireGstAuto(){
     const r = new FileReader();
     r.onload = async ()=>{ let json; try{ json = JSON.parse(String(r.result||'')); }catch(err){ toast('That is not an IRP response file (JSON)'); return; }
       const res = einvImportResponses(json); gstccCache.key = ''; render(); await saveEinvoiceRegister();
-      toast(res.matched.length ? `IRN recorded on ${res.matched.length} invoice${res.matched.length===1?'':'s'}${res.unmatched.length?` · ${res.unmatched.length} not found in your books`:''}` : 'No invoice in that file matches your books'); };
+      toast(res.matched.length ? `IRN recorded on ${res.matched.length} invoice${res.matched.length===1?'':'s'}${res.unmatched.length?` · ${res.unmatched.length} unmatched or conflicting`:''}` : 'No invoice in that file matches your books'); };
     r.readAsText(f);
   });
 }
@@ -74385,7 +74397,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h146 · 28 Dec 2026';
+const RB_BUILD = 'h147 · 28 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -84474,22 +84486,22 @@ async function einvImport(text, name){
   if(/\.json$/i.test(name) && c === 'India'){
     let json; try{ json = JSON.parse(text); }catch(e){ toast('That file is not valid JSON', { type:'error' }); return; }
     const res = einvImportResponses(json); if(res.matched.length) await saveEinvoiceRegister();
-    toast(res.matched.length ? `IRN recorded on ${res.matched.length} invoice${res.matched.length === 1 ? '' : 's'}${res.unmatched.length ? ` · ${res.unmatched.length} not found` : ''}` : 'No matching invoice in that file', { type: res.matched.length ? 'success' : 'error' });
+    toast(res.matched.length ? `IRN recorded on ${res.matched.length} invoice${res.matched.length === 1 ? '' : 's'}${res.unmatched.length ? ` · ${res.unmatched.length} unmatched or conflicting` : ''}` : 'No matching invoice in that file', { type: res.matched.length ? 'success' : 'error' });
     return;
   }
   const rows = String(text).split(/\r?\n/).map(l => l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(x => x.replace(/^"|"$/g, '').replace(/""/g, '"').trim())).filter(r => r.length >= 2 && r[0] && r[1]);
-  const byNo = new Map(einvList().map(x => [String(einvNo(x.v)).toUpperCase(), x.v]));
+  const byNo = c === 'India' ? rbInvoiceIndex(einvList().map(x=>x.v),einvNo) : new Map(einvList().map(x => [String(einvNo(x.v)).toUpperCase(), x.v]));
   let ok = 0, miss = 0, bad = 0;
   for(const r of rows){
     if(/invoice/i.test(r[0]) && /ref|irn|number/i.test(r[1])) continue;
-    const v = byNo.get(r[0].toUpperCase()); if(!v){ miss++; continue; }
+    const v = byNo.get(r[0].toUpperCase()); if(!v || (c === 'India' && rbIrnConflict(v,r[1]))){ miss++; continue; }
     if(c === 'India' && !/^[0-9a-f]{64}$/i.test(r[1])){ bad++; continue; }
     if(c === 'Kenya' || c === 'Ghana') v.vat = { ...(v.vat || {}), cu: r[1] };
     if(c === 'India') einvRegister()[v.id] = { irn: r[1].toLowerCase(), ackNo: r[2] || '', ackDt: r[3] || '', qr: r[4] || '', docNo: einvNo(v), at: new Date().toISOString() };
     einvSetRec(v.id, { st:'approved', ref: r[1], ack: r[2] || '', ackDt: r[3] || '', qr: r[4] || '', why:'' }, 'Imported'); ok++;
   }
   if(ok){ if(c === 'Kenya' || c === 'Ghana') await saveVouchers(); if(c === 'India') await saveEinvoiceRegister(); await einvSave(); }
-  toast(ok ? `Recorded ${ok} reference${ok === 1 ? '' : 's'}${miss ? ` · ${miss} invoice no. not found` : ''}${bad ? ` · ${bad} not a valid IRN` : ''}` : `No rows matched${miss ? ` (${miss} invoice no. not found)` : ''}`, { type: ok ? 'success' : 'error' });
+  toast(ok ? `Recorded ${ok} reference${ok === 1 ? '' : 's'}${miss ? ` · ${miss} unmatched or conflicting` : ''}${bad ? ` · ${bad} not a valid IRN` : ''}` : `No rows matched${miss ? ` (${miss} unmatched or conflicting)` : ''}`, { type: ok ? 'success' : 'error' });
 }
 
 /* ---------- readiness ---------- */
@@ -106829,6 +106841,38 @@ function viewCos(){
   catch(e){ console.error(e); body = `<div class="empty">Could not build this screen: ${cosE(e.message)}</div>`; }
   return `${masthead(`Compliance OS — ${COS_FLAG[cc] || ''} ${COS_CNAME[cc]}`, 'Every deadline, rule, check and control for this company in one place')}${tabs}<div class="uae-wrap cos-wrap">${body}</div>`;
 }
+// India review is derived from the same filtered obligations as the command centre.
+// A locally recorded reference is never evidence of portal acceptance on its own.
+function rbIndiaReviewRows(list){
+  return list.map(o=>{
+    const ref = String(o.ev && o.ev.ref || '').trim(), owner = String(o.owner || '').trim(), flags = [];
+    if(o.status==='overdue') flags.push('Overdue');
+    if(o.status==='soon') flags.push('Due within 30 days');
+    if(o.status==='done' && !ref) flags.push('Check evidence');
+    if(o.status!=='done' && ref) flags.push('Confirm status');
+    if(o.due && o.status!=='done' && !owner) flags.push('Assign owner');
+    return [o.cat || '', o.title, o.due || '', o.status, owner, ref, flags.join(' · ')];
+  }).sort((a,b)=>(a[2] || '9999').localeCompare(b[2] || '9999'));
+}
+function rbIndiaReview(list){
+  const rows = rbIndiaReviewRows(list), issues = rows.filter(r=>r[6]);
+  const checks = [
+    ['ROC / MCA','Confirm company type, AGM date and applicable annual forms. Compare signed accounts and annual return with MCA receipts.'],
+    ['Corporate income tax','Reconcile book profit, tax depreciation, adjustments, advance tax and credits with the computation for this year.'],
+    ['GST','Compare sales with GSTR-1 and GSTR-3B. Review purchase differences against GSTR-2B and IMS, blocked credits, reversals and refunds.'],
+    ['E-invoices and e-way bills','Check applicability, portal windows, exports and SEZ documents. Compare seller, date, IRN and transport details with the portal.'],
+    ['TDS / TCS','Check effective dates, party classification, rates and thresholds. Reconcile challans and run the applicable return validator.'],
+    ['Payroll','Tie payslips and bank payments to payroll journals. Check PF, ESI and state obligations with the payroll reviewer.'],
+    ['Financial statements','Confirm the applicable Schedule III division and accounting standards. Tie notes and comparative figures to the trial balance.'],
+    ['Audit and overseas transactions','Review edit history and CARO applicability. Refer foreign investment or cross-border reporting questions to a FEMA specialist.']
+  ];
+  return inxPanel('India filing review', `<details class="cos-det"><summary>${issues.length} of ${rows.length} tracked items need review</summary>
+    <p>Current company and selected period, across all status filters. Done is a local status. Verify receipts with the relevant portal. This review does not file returns.</p>
+    ${inxTable(['Obligation','Due','Owner','Review'],issues.map(r=>[cosE(r[1]),cosE(r[2] || '—'),cosE(r[4] || '—'),cosE(r[6])]),{cards:true,empty:rows.length?'No flags on these items. Check coverage with your adviser.':'No tracked items in this period.'})}
+    ${rows.length ? cosBtn('Export all review rows (CSV)','indiareview') : ''}
+    <h4>Checks for your accountant</h4>${checks.map(([title,body])=>`<details class="cos-det"><summary>${title}</summary><p>${body}</p></details>`).join('')}
+    </details>`);
+}
 function cosCcView(){
   const L = cosObligations(), S = cosScore(L), ro = isReadOnlyMode() ? 'disabled' : '', f = cosUi.f;
   setTimeout(cosSnapSave, 0);
@@ -106844,7 +106888,7 @@ function cosCcView(){
   const grp = cosUi.g ? cosGroupView() : '';
   const overN = L.filter(o => o.status==='overdue').length, bulk = `<details class="cos-det cos-start"><summary>Where the list starts, and filings already made</summary><div class="cos-row cos-bulk"><label>Track filings from <input type="date" data-cos-from value="${cosA(cosTrackFrom())}" ${ro}></label><label>Filed up to <input type="date" id="cosUpTo" value="${cosA(afAddDays(cosToday(), -1))}" ${ro}></label>${cosBtn(`Mark all filed up to this date${overN ? ` (${overN} overdue)` : ''}`, 'bulkdone')}${(cosS().bulk || []).length ? cosBtn('Undo last', 'bulkundo') : ''}</div>${cosEarlier ? `<p class="muted ai-small">${cosEarlier} older filing${cosEarlier===1 ? '' : 's'} fell due before your books begin and ${cosEarlier===1 ? 'is' : 'are'} not counted.</p>` : ''}</details>`;
   const custom = `<details class="cos-det"><summary>Add your own deadline</summary><div class="uae-form uae-form-2"><label>What <input type="text" id="cosCuT" placeholder="e.g. Renew trade licence" ${ro}></label><label>Due <input type="date" id="cosCuD" ${ro}></label><label>Area <input type="text" id="cosCuC" placeholder="Licence" ${ro}></label><label>Penalty if missed <input type="text" id="cosCuP" ${ro}></label></div>${cosBtn('Add', 'cuadd', {}, '')}</details>`;
-  return `${grp}${inxPanel('Compliance health', top + rbYearStrip(L))}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, `<p class="rem-strip"><span>🔔 Get these dates as reminders on your phone, even when the app is closed.</span><button type="button" class="btn small" data-rem-open>Set reminders</button></p>` + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + bulk + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}`;
+  return `${grp}${inxPanel('Compliance health', top + rbYearStrip(L))}${rbIsIndia() ? rbIndiaReview(P) : ''}${inxPanel(`Obligations — ${COS_FLAG[COS_CC()]} ${COS_CNAME[COS_CC()]}`, `<p class="rem-strip"><span>🔔 Get these dates as reminders on your phone, even when the app is closed.</span><button type="button" class="btn small" data-rem-open>Set reminders</button></p>` + chips + inxTable(['Obligation', 'Due', 'Status', 'Penalty if missed', 'Owner', 'Evidence', ''], rows, { empty:'Nothing here.' }) + bulk + custom + inxNote('Collected from this country’s tax, payroll, e-invoicing and company-law calendars in the app. Marking an item done here records it for the Command Centre and the certificate; filings are still made on the government portals.'))}`;
 }
 function cosGroupView(){
   const snap = cosSnapAll(), mine = (typeof visibleCompanies==='function' ? visibleCompanies() : companies).filter(c => !c.sharedDemo || snap[c.id]);
@@ -107255,6 +107299,10 @@ document.addEventListener('click', async ev => {
     const pw = (document.getElementById('cosSpPw') || {}).value || String(e.pan || e.idNo || '').replace(/\s/g, '').toUpperCase(); if(!pw || pw.length < 4){ toast('Add the employee’s ID number, or type a password of 4 or more characters'); return; }
     uaeDownload(`Payslip_${s.month}_${(e.name || '').replace(/[^\w]+/g, '_')}_protected.html`, await cosSecurePayslip(s, e, pw), 'text/html'); toast('Protected payslip downloaded — send the password separately', { type:'success' }); return; }
   const b = t.closest('[data-cos]'); if(!b) return; const a = b.dataset.cos, S = cosS(), d = b.dataset, $ = id => document.getElementById(id) || {};
+  if(a==='indiareview'){
+    if(rbIsIndia() && cosUi.tab==='cc') downloadCSV(['Area','Obligation','Due','Local status','Owner','Reference','Review'],rbIndiaReviewRows(cosMonthPick(cosObligations())),'India-review-'+cosToday()+'.csv');
+    return;
+  }
   if(a==='tab'){ cosUi.tab = d.t || 'cc'; cosUi.g = d.g || ''; cosR(); return; }
   if(a==='rescan'){ cosUi.from = $('cosFrom').value || ''; cosUi.to = $('cosTo').value || ''; cosR(); return; }
   if(a==='cert'){ const code = await cosCertificate(); toast('Certificate ready — verification code ' + code, { type:'success' }); cosR(); return; }
