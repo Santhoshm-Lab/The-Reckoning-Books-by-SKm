@@ -5459,6 +5459,40 @@ html[data-theme="dark"] .roc-av{color:#c7d2cb;}
 .gstcc-filenow a.btn{text-decoration:none;}
 </style>
 <style id="dx3-css">
+#dxExchangeOpen{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;background:var(--dx-ac-soft);color:var(--dx-ink);border:0;border-bottom:1px solid var(--dx-line);font-size:13px;font-weight:600;cursor:pointer}
+#rbTrade{width:min(820px,96vw);max-height:89dvh;border:1px solid var(--border);padding:0;border-radius:18px;color:var(--ink);background:var(--surface);font:14px/1.5 system-ui;overflow-wrap:anywhere;box-shadow:0 20px 90px #0004}
+#rbTrade[open]{display:flex;flex-direction:column}
+#rbTrade::backdrop{background:#071f25aa;backdrop-filter:blur(4px)}
+#rbTrade *{box-sizing:border-box}
+#rbTrade header,#rbTrade footer{position:static;display:flex;justify-content:space-between;align-items:center;padding:15px 20px;background:var(--bg);color:var(--ink);flex-shrink:0;height:auto}
+#rbTrade footer{font-size:12px}
+#rbTrade h2{font-size:clamp(17px,4vw,23px);margin:2px 0}
+#rbTrade main{display:block;overflow:auto;padding:18px;min-height:0;margin:0;width:100%}
+#rbTrade :is(button,input:not([hidden]),textarea,select){font:inherit;padding:9px 12px;min-height:42px;border-radius:10px;background:var(--surface);color:inherit;border:1px solid var(--border);max-width:100%;min-width:0}
+#rbTrade button{cursor:pointer;font-weight:600}
+#rbTrade button:disabled{opacity:.55}
+#rbTrade button:hover,#rbTrade button.trGo{background:var(--accent1);color:var(--surface)}
+#rbTrade .trBar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+#rbTrade .trBar>*{flex:1 1 150px}
+#rbTrade .trRow{display:flex;width:100%;align-items:center;gap:12px;text-align:left;justify-content:space-between;border-width:0 0 1px;border-radius:0;font-weight:400;padding:14px 8px}
+#rbTrade .trRow span+span{text-align:right;font-variant-numeric:tabular-nums}
+#rbTrade strong,#rbTrade small{display:block}
+#rbTrade small,#rbTrade dt{font-size:12px;opacity:.82;letter-spacing:.04em}
+#rbTrade .trEmpty{text-align:center;padding:32px 8%;background:var(--bg);border-radius:14px}
+#rbTrade .trEmpty b{font-size:18px}
+#rbTrade form,#rbTrade dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(265px,100%),1fr));gap:14px}
+#rbTrade label:not([hidden]){display:grid;gap:5px}
+#rbTrade [hidden]{display:none}
+#rbTrade .trWide{grid-column:1/-1}
+#rbTrade dl{padding:16px;background:var(--bg);border-radius:12px}
+#rbTrade dd{margin:0;white-space:pre-wrap;font-weight:600}
+
+#rbTrade .trStats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:14px}
+#rbTrade .trStats button{background:var(--bg);border:0;padding:7px;font-size:12px}
+#rbTrade .trStats b{display:block;font-size:20px}
+#rbTrade .trStats button:is(:hover,[aria-pressed=true]){background:var(--credit-bg);color:var(--accent1)}
+#rbTrade #trItems .trBar{border-bottom:1px solid var(--border);padding-bottom:10px}
+@media(max-width:500px){#rbTrade .trBar>*{flex-basis:120px}#rbTrade main{padding:12px}#rbTrade .trStats button{padding:4px}}
 /* ===================== Data Interchange 3 (Nov 2026) ===================== */
 /* header: fewer, clearer actions; the title keeps its room */
 .dx-top{position:relative;}
@@ -28115,6 +28149,255 @@ function dxActiveParts(){
   if(currentUser.role==='support' && diTab!=='admin'){ const id = diGroupThreadId(); return id ? { threadId:id, threadType:'group', groupOwnerId: currentUser.id } : null; }
   return diOpenThreadParts();
 }
+// Data Interchange Centre. Adapters extract headers only, never execute or post imports.
+const rbTradeTypes = {order:'Purchase order',invoice:'Invoice',dispatch:'Delivery note',credit:'Credit note',debit:'Debit note',payment:'Payment advice',ack:'Acknowledgement'};
+function rbTradeCheck(ok,message){ if(!ok) throw Error(message); }
+function rbTradeDate(s){
+  if(/^\d{8}$/.test(s)) s=s.slice(0,4)+'-'+s.slice(4,6)+'-'+s.slice(6);
+  rbTradeCheck(/^\d{4}-\d\d-\d\d$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s,'Check the issue date.');
+  return s;
+}
+function rbTradeRead(raw,name){
+  rbTradeCheck(raw && raw.length<=DI_ATTACHMENT_MAX_BYTES && !raw.includes('\0'),'Use a non-empty UTF-8 file up to 700 KB.');
+  const text=raw.trim(), adapter=rbTradeAdapters.find(a=>a.test(text));
+  rbTradeCheck(adapter,'Expected TRB JSON, UBL XML, X12 or EDIFACT.');
+  const data=adapter.read(text), d={format:adapter.format};
+  rbTradeCheck(data && typeof data.kind==='string' && Object.hasOwn(rbTradeTypes,data.kind),'Unsupported document type.');
+  for(const k of ['kind','number','date','from','to','amount','currency','reference','note','response']){
+    const value=data[k]??'';
+    rbTradeCheck(typeof value==='string' && value.length<=(k==='note'?2000:160) && !/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(value),'Check field '+k+'.');
+    d[k]=value.trim();
+  }
+  rbTradeCheck(d.number,'Missing document number or control reference.');
+  if(d.date) d.date=rbTradeDate(d.date);
+  if(d.currency) rbTradeCheck(/^[A-Z]{3}$/.test(d.currency),'Use a three-letter currency code.');
+  if(d.amount) rbTradeCheck(/^-?\d{1,15}(\.\d{1,6})?$/.test(d.amount),'Enter a decimal amount without grouping separators.');
+  if(adapter.format==='TRB'){
+    rbTradeCheck(d.from && d.to && d.date,'Enter both trading partners and a date.');
+    rbTradeCheck(d.amount ? d.currency : !d.currency,'Enter amount and currency together.');
+    if(['invoice','credit','debit','payment'].includes(d.kind)) rbTradeCheck(d.amount,'Amount required.');
+    if(d.kind==='ack') rbTradeCheck(d.reference && ['Received','Accepted','Rejected','Clarification requested'].includes(d.response),'Choose a response and reference.');
+    else rbTradeCheck(!d.response,'Unexpected response.');
+    if('items' in data){
+      rbTradeCheck(d.currency && Array.isArray(data.items)&&data.items.length>0&&data.items.length<=100,'Enter a total and currency for line items.');
+      for(const item of data.items){
+        rbTradeCheck(item && Object.keys(item).length===3 && typeof item.description==='string' && item.description.trim() && item.description.length<=160 &&
+          typeof item.quantity==='string' && /^\d{1,15}(\.\d{1,6})?$/.test(item.quantity) && Number(item.quantity)>0 &&
+          typeof item.total==='string' && /^-?\d{1,15}(\.\d{1,6})?$/.test(item.total),'Check item description, positive quantity and line total.');
+      }
+      d.items=data.items;
+    }
+    rbTradeCheck(Object.keys(data).every(k=>k==='schema'||Object.hasOwn(d,k)&&k!=='format'),'Unknown TRB field. Check the schema.');
+  }
+  return d;
+}
+const rbTradeAdapters=[
+  {format:'TRB',test:s=>s.startsWith('{'),read(s){
+    const d=JSON.parse(s);
+    rbTradeCheck(d.schema==='trb.exchange/1','Expected trb.exchange/1 JSON.');
+    return d;
+  }},
+  {format:'UBL',test:s=>s.startsWith('<'),read(s){
+    rbTradeCheck(!/<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(s),'XML declarations for entities, DTDs and stylesheets are unsupported.');
+    const x=new DOMParser().parseFromString(s,'application/xml').documentElement;
+    const kind=new Map(Object.entries({Invoice:'invoice',CreditNote:'credit',DebitNote:'debit',Order:'order',DespatchAdvice:'dispatch',RemittanceAdvice:'payment',ApplicationResponse:'ack'})).get(x.localName);
+    rbTradeCheck(kind && x.namespaceURI==='urn:oasis:names:specification:ubl:schema:xsd:'+x.localName+'-2','Expected a supported UBL 2 document.');
+    const get=(path,node=x)=>path.split('/').reduce((n,p)=>n&&Array.from(n.children).find(c=>c.localName===p),node);
+    const val=p=>get(p)?.textContent.trim();
+    const party=p=>val(p+'/Party/PartyLegalEntity/RegistrationName')||val(p+'/Party/PartyName/Name')||val(p+'/Party/EndpointID');
+    const a=get('LegalMonetaryTotal/PayableAmount')||get('AnticipatedMonetaryTotal/PayableAmount')||get('RequestedMonetaryTotal/PayableAmount');
+    return {kind,number:val('ID'),date:val('IssueDate'),amount:a?.textContent.trim(),currency:a?.getAttribute('currencyID')||val('DocumentCurrencyCode'),from:party('AccountingSupplierParty')||party('BuyerCustomerParty')||party('DespatchSupplierParty')||party('PayerParty')||val('SenderParty/EndpointID'),to:party('AccountingCustomerParty')||party('SellerSupplierParty')||party('DeliveryCustomerParty')||party('PayeeParty')||val('ReceiverParty/EndpointID'),reference:val('OrderReference/ID')||val('BillingReference/InvoiceDocumentReference/ID')||val('DocumentResponse/DocumentReference/ID')};
+  }},
+  {format:'X12',test:s=>/^(ISA|ST|GS)\*/.test(s),read(s){
+    rbTradeCheck(s.endsWith('~'),'Expected * and ~ separators.');
+    const rows=rbTradeSegments(s,'~','*','ST','SE'),head=rows[0], get=k=>rows.find(r=>r[0]===k)||[];
+    rbTradeCheck(head[2] && head[2]===rows.at(-1)[2],'ST and SE control numbers differ.');
+    const def=new Map([['850',['order','BEG',3,5]],['810',['invoice','BIG',2,1]],['856',['dispatch','BSN',2,3]],['855',['ack','BAK',3,4]],['820',['payment','TRN',2]],['997',['ack','ST',2]],['812',[get('BCD')[3]==='C'?'credit':'debit','BCD',2,1]]]).get(head[1]);
+    rbTradeCheck(def && (head[1]!=='812'||['C','D'].includes(get('BCD')[3])),'Unsupported X12 transaction.');
+    const [kind,key,n,t]=def, h=get(key), cents=get('TDS')[1], party=k=>rows.find(r=>r[0]==='N1'&&r[1]===k)?.[2];
+    if(cents) rbTradeCheck(/^\d+$/.test(cents),'Invalid TDS amount.');
+    return {kind,number:h[n]||(!t?head[2]:''),date:h[t],reference:get('BIG')[4]||get('BAK')[3],from:party('FR')||party('SF')||party(kind==='order'?'BY':'SE'),to:party('TO')||party('ST')||party(kind==='order'?'SE':'BY'),currency:get('CUR')[2],amount:cents?cents.padStart(3,'0').slice(0,-2)+'.'+cents.slice(-2):get('BPR')[2]};
+  }},
+  {format:'EDIFACT',test:s=>/^(UNB|UNH)\+/.test(s),read(s){
+    rbTradeCheck(s.endsWith("'") && !s.includes('?'),"Use standard separators without release characters.");
+    const rows=rbTradeSegments(s,"'",'+','UNH','UNT'),head=rows[0],get=(k,p='')=>rows.find(r=>r[0]===k&&r[1]?.startsWith(p))?.[1]?.split(':')||[];
+    rbTradeCheck(head[1] && head[1]===rows.at(-1)[2],'UNH and UNT references differ.');
+    const type=head[2]?.split(':')[0], code=get('BGM')[0],kind=new Map(Object.entries({ORDERS:'order',INVOIC:code==='381'?'credit':code==='383'?'debit':'invoice',DESADV:'dispatch',REMADV:'payment',ORDRSP:'ack',CONTRL:'ack'})).get(type);
+    const party=k=>rows.find(r=>r[0]==='NAD'&&r[1]===k)?.[2]?.split(':')[0];
+    const date=get('DTM','137:');
+    rbTradeCheck(!date.length||date[2]==='102','Expected YYYYMMDD issue date.');
+    return {kind,number:rows.find(r=>r[0]==='BGM')?.[2]?.split(':')[0]||(type==='CONTRL'?head[1]:''),date:date[1],currency:get('CUX','2:')[1],amount:get('MOA','77:')[1],reference:get('RFF','ON:')[1],from:party(kind==='order'?'BY':'SU'),to:party(kind==='order'?'SU':'BY')};
+  }}
+];
+function rbTradeSegments(s,end,sep,start,finish){
+  const rows=s.slice(0,-1).split(end).map(x=>x.trim().split(sep));
+  const i=rows.findIndex(r=>r[0]===start),j=rows.findIndex(r=>r[0]===finish);
+  rbTradeCheck(i>=0 && j>i && rows.filter(r=>r[0]===start||r[0]===finish).length===2 && Number(rows[j][1])===j-i+1,'Expected one transaction with matching trailer and segment count.');
+  return rows.slice(i,j+1);
+}
+
+function rbTradeOpen(){
+  if(!currentUser||!diOpen||document.querySelector('#rbTrade')) return;
+  const parts=dxActiveParts(),tid=parts?.threadId,group=parts?.threadType==='group',topic=dxTopic;
+  const scope=()=>JSON.stringify([diOpen,currentUser?.id,currentCompany?.id,dxActiveParts()?.threadId,dxTopic]),initial=scope();
+  const audience=tid?(group?'Entire group · #'+dxTopicName(tid,topic):'Support / admin conversation'):'Local workspace';
+  const box=document.createElement('dialog'), esc=v=>escapeHtml(String(v??'')), attr=v=>escapeAttr(String(v??''));
+  box.id='rbTrade';box.setAttribute('aria-labelledby','rbTradeTitle');
+  box.innerHTML='<header><div><small>MESSAGES / '+esc(audience)+'</small><h2 id="rbTradeTitle">Data Interchange Centre</h2></div><button id="trClose" aria-label="Close centre">✕</button></header><main></main><footer role="status"></footer>';
+  document.body.append(box);
+  const $=s=>box.querySelector(s), main=$('main'), status=s=>{$('footer').textContent=s;};
+  const valid=()=>{if(!box.open||scope()!==initial){box.close();return false;}return true;};
+  const obs=new MutationObserver(()=>{if(!box.isConnected) obs.disconnect();else valid();});
+  box.onclose=()=>{obs.disconnect();box.remove();document.getElementById('dxExchangeOpen')?.focus();};
+  box.onkeydown=e=>e.stopPropagation();
+  box.onpointerdown=box.onmousedown=e=>e.stopPropagation();
+  box.onclick=e=>e.stopPropagation();
+  $('#trClose').onclick=()=>box.close();
+  box.showModal();obs.observe(document.body,{childList:true,subtree:true});
+  const entries=[], decoder=new TextDecoder('utf-8',{fatal:true});
+  let filter='',query='',partner='',shown=[],busy=false;
+  function parse(file,bytes,side,by='',stamp=''){
+    const r={file,side,by,stamp};
+    try{
+      const raw=bytes();
+      rbTradeCheck(raw.length<=DI_ATTACHMENT_MAX_BYTES,'Over 700 KB.');
+      Object.assign(r,rbTradeRead(decoder.decode(raw),file.name));
+    }catch(e){r.error=e.message.slice(0,180);}
+    return r;
+  }
+  function decode(f){
+    const url=f.dataUrl;
+    rbTradeCheck(typeof url==='string'&&url.length<1000000&&/^data:[^,]{0,150};base64,/i.test(url),'Invalid attachment.');
+    return Uint8Array.from(atob(url.slice(url.indexOf(',')+1)),c=>c.charCodeAt(0));
+  }
+  if(tid) for(const m of dxView(tid).msgs){
+    if(m.deleted||m._status||(group&&m.topic!==topic)) continue;
+    for(const f of (Array.isArray(m.attachments)&&m.attachments.length?m.attachments:[m.attachment])){
+      if(f && typeof f.name==='string' && /\.(json|xml|x12|edi|edifact|dat)$/i.test(f.name))
+        entries.push(parse(f,()=>decode(f),m.senderId===currentUser.id?'Sent':'Inbox',m.senderName,m.createdAt));
+    }
+  }
+  entries.reverse();
+  const key=r=>JSON.stringify([r.kind,r.from,r.to,r.number]).toLowerCase();
+  const counts=new Map();
+  function recount(){
+    counts.clear();
+    for(const x of entries) if(!x.error) counts.set(key(x),(counts.get(key(x))||0)+1);
+  }
+  const duplicate=r=>!r.error&&counts.get(key(r))>1;
+  const partners=()=>[...new Set(entries.flatMap(r=>[r.from,r.to]).filter(Boolean))].sort();
+  const label=r=>r.error?'Check file':duplicate(r)?'Duplicate reference':r.response||r.format;
+  const opts=arr=>arr.map(x=>'<option value="'+attr(x)+'">'+esc(x)+'</option>').join('');
+  function home(){
+    recount();
+    main.innerHTML='<div class="trBar"><button id="trNew" class="trGo">＋ New document</button><button id="trImport">Import files</button><input type="file" multiple hidden id="trPick" accept=".json,.xml,.x12,.edi,.edifact,.dat"><button id="trCSV">Export register</button></div>'+
+      '<div class="trStats">'+['Inbox','Sent','Local','Review'].map(s=>'<button data-stat="'+s+'">'+s+' <b>'+entries.filter(r=>s==='Review'?r.error||duplicate(r):s===r.side).length+'</b></button>').join('')+'</div>'+
+      '<div class="trBar"><input id="trFind" type="search" placeholder="Search documents" aria-label="Search documents"><select id="trSide" aria-label="Direction"><option value="">All documents</option>'+opts(['Inbox','Sent','Local','Review'])+'</select><select id="trParty" aria-label="Trading partner"><option value="">All partners ('+partners().length+')</option>'+opts(partners())+'</select></div><div id="trList"></div>';
+    $('#trFind').value=query;$('#trParty').value=partner;$('#trSide').value=filter;
+    main.querySelectorAll('[data-stat]').forEach(b=>b.onclick=()=>{$('#trSide').value=filter===b.dataset.stat?'':b.dataset.stat;list();});
+    $('#trNew').onclick=()=>edit();
+    $('#trImport').onclick=()=>$('#trPick').click();
+    $('#trPick').onchange=async e=>{
+      const files=Array.from(e.target.files);
+      if(files.length>12||files.some(f=>f.size>DI_ATTACHMENT_MAX_BYTES)) return status('Choose up to 12 files, each up to 700 KB.');
+      try{
+        const items=await Promise.all(files.map(async f=>{const b=new Uint8Array(await f.arrayBuffer());return parse(f,()=>b,'Local');}));
+        if(!valid()||!e.target.isConnected) return;
+        entries.unshift(...items);query=partner='';filter='Local';home();
+        if(items.length===1) detail(items[0]);
+      }catch(e){status('Could not read this selection. Try again.');}
+    };
+    $('#trCSV').onclick=()=>downloadCSV(['Direction','Sender','Message time','File','Format','Type','Number','Date','From','To','Currency','Amount','Related','Review'],shown.map(r=>[r.side,r.by,r.stamp,r.file.name,r.format,rbTradeTypes[r.kind],r.number,r.date,r.from,r.to,r.currency,r.amount,r.reference,r.error||label(r)].map(v=>String(v??''))),'interchange-register.csv');
+    for(const id of ['#trFind','#trSide','#trParty']) $(id).oninput=list;
+    list();
+  }
+  function list(){
+    query=$('#trFind').value;partner=$('#trParty').value;filter=$('#trSide').value;
+    main.querySelectorAll('[data-stat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stat===filter)));
+    shown=entries.filter(r=>(!filter||(filter==='Review'?(r.error||duplicate(r)):filter===r.side))&&(!partner||[r.from,r.to].includes(partner))&&[r.file.name,r.number,r.reference,r.from,r.to,r.by,r.format,rbTradeTypes[r.kind],r.response].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    $('#trCSV').disabled=!shown.length;
+    $('#trList').innerHTML=shown.map((r,i)=>'<button class="trRow" data-row="'+i+'"><span><small>'+esc(r.side)+' · '+esc(r.date||String(r.stamp||'').slice(0,10)||'')+'</small><strong>'+esc(r.kind?rbTradeTypes[r.kind]+' · '+r.number:r.file.name)+'</strong>'+esc([r.from,r.to].filter(Boolean).join(' → ')||r.by||r.file.name)+'</span><span>'+esc([r.currency,r.amount].filter(Boolean).join(' '))+'<small>'+esc(label(r))+' ›</small></span></button>').join('')||
+      '<div class="trEmpty"><b>'+(entries.length?'No matching documents':'Exchange business documents')+'</b><p>'+(entries.length?'Change the search or filters.':'Create orders, invoices, delivery notes, adjustments and payment advice. Import TRB JSON or preview UBL XML, X12 and EDIFACT headers.')+'</p></div>';
+    $('#trList').onclick=e=>{const row=e.target.closest('[data-row]');if(row)detail(shown[+row.dataset.row]);};
+    status(shown.length+' shown · Loaded conversation only. Download local files before closing the centre. Nothing posts to your books.');
+  }
+  function screen(title,body){
+    main.innerHTML='<button id="trBack">‹ Register</button><h3>'+esc(title)+'</h3>'+body;
+    $('#trBack').onclick=home;main.scrollTop=0;$('#trBack').focus();
+  }
+  function edit(source){
+    const field=(k,l,v='',extra='')=>'<label>'+l+'<input maxlength="160" name="'+k+'" value="'+attr(v)+'" '+extra+'></label>';
+    screen(source?'Respond to '+source.number:'New TRB document','<form id="trForm"><datalist id="trPartners">'+opts(partners())+'</datalist><label>Document type<select name="kind">'+Object.entries(rbTradeTypes).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('')+'</select></label>'+
+      field('number','Document number','','required')+field('from','From',source?.to||currentCompany?.name,'required list="trPartners"')+field('to','To',source?.from,'required list="trPartners"')+field('date','Issue date',new Date().toLocaleDateString('sv-SE'),'type="date" required')+field('reference','Related document',source?.number)+field('currency','Currency code','','placeholder="INR"')+field('amount','Total amount','','inputmode="decimal"')+
+      '<div class="trWide"><div id="trItems"></div><button type="button" id="trAdd">＋ Line item</button></div><label id="trReply">Response<select name="response">'+opts(['Received','Accepted','Rejected','Clarification requested'])+'</select></label><label class="trWide">Details / terms<textarea name="note" maxlength="2000" rows="3"></textarea></label><button class="trGo trWide">Preview document</button></form>');
+    const form=$('#trForm'),kind=form.elements.kind;
+    $('#trAdd').onclick=()=>{
+      const rows=$('#trItems');
+      if(rows.childElementCount>=100)return status('Up to 100 lines per summary.');
+      const row=document.createElement('div');row.className='trBar';
+      row.innerHTML='<input aria-label="Description" placeholder="Description" required maxlength="160"><input aria-label="Quantity" placeholder="Quantity" inputmode="decimal" required><input aria-label="Line total" placeholder="Line total" inputmode="decimal" required><button type="button">Remove</button>';
+      row.querySelector('button').onclick=()=>row.remove(); rows.append(row); row.firstChild.focus();
+    };
+    if(source)kind.value='ack';
+    kind.onchange=()=>{const ack=kind.value==='ack';$('#trReply').hidden=!ack;form.elements.response.disabled=!ack;};
+    kind.onchange();
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const data={schema:'trb.exchange/1',...Object.fromEntries(new FormData(form))};
+      const items=Array.from(main.querySelectorAll('#trItems .trBar'),row=>{
+        const [description,quantity,total]=Array.from(row.querySelectorAll('input'),i=>i.value.trim());
+        return {description,quantity,total};
+      });
+      if(items.length)data.items=items;
+      data.currency=data.currency.trim().toUpperCase();
+      const bytes=new TextEncoder().encode(JSON.stringify(data,null,2));
+      const file=new File([bytes],'TRB-'+data.kind+'-'+data.number.replace(/[^a-z0-9_-]/gi,'_')+'.json',{type:'application/json'});
+      const r=parse(file,()=>bytes,'Local');
+      if(r.error)return status(r.error);
+      entries.unshift(r);query=partner=filter='';detail(r);
+    };
+    status('Create a local summary. Preview before attaching. Partner names do not control access.');
+  }
+  function detail(r){
+    recount();
+    if(r.error){screen('File needs review','<p>'+esc(r.file.name)+'</p><p>'+esc(r.error)+'</p>');status('No document created. Check the original file.');return;}
+    const related=entries.filter(x=>x!==r&&!x.error&&((r.reference&&x.number===r.reference)||(x.reference&&x.reference===r.number))&&r.from&&r.to&&[x.from,x.to].sort().join('\0')===[r.from,r.to].sort().join('\0'));
+    const dup=duplicate(r);
+    screen(rbTradeTypes[r.kind]+' · '+r.number,'<small>'+esc(r.side+' / '+r.format+' / '+r.file.name)+'</small><dl>'+Object.entries({'From':r.from,'To':r.to,'Issue date':r.date,'Amount':[r.currency,r.amount].filter(Boolean).join(' '),'Reference':r.reference,'Response':r.response,'Message sender':r.by,'Message time':r.stamp,'Details':r.note}).filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
+      (r.items?.length?'<h4>Line items · '+esc(r.currency)+'</h4>'+r.items.map(i=>'<p>'+esc(i.quantity)+' × '+esc(i.description)+' · '+esc(i.total)+'</p>').join('')+'<p>Check totals, taxes and discounts against the source.</p>':'')+
+      (dup?'<p>Duplicate reference for these partners. Check the register before sharing.</p>':'')+
+      '<div class="trBar"><button id="trDownload">Download original</button>'+(r.kind!=='ack'?'<button id="trAck">Acknowledge</button>':'')+(r.side==='Local'?'<button id="trDrop">Remove local</button>'+(tid&&!diBroadcastDraft&&!dup?'<button id="trStage" class="trGo">Attach to draft</button>':''):'')+'</div>'+
+      (related.length?'<h4>Matching references</h4>'+related.map((x,i)=>'<button class="trRow" data-link="'+i+'">'+esc([x.side,rbTradeTypes[x.kind],x.number,x.response].filter(Boolean).join(' · '))+'</button>').join(''):''));
+    main.querySelectorAll('[data-link]').forEach(b=>b.onclick=()=>detail(related[+b.dataset.link]));
+    if($('#trAck'))$('#trAck').onclick=()=>edit(r);
+    if($('#trDrop'))$('#trDrop').onclick=()=>{entries.splice(entries.indexOf(r),1);partner='';home();};
+    $('#trDownload').onclick=()=>{
+      if(!valid())return;
+      const blob=r.side==='Local'?r.file:new Blob([decode(r.file)],{type:'application/octet-stream'});
+      const a=document.createElement('a');a.download=r.file.name;a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    };
+    if($('#trStage'))$('#trStage').onclick=async e=>{
+      if(busy||!valid())return;
+      busy=true;
+      try{
+        const f=r.file;
+        rbTradeCheck(/\.(json|xml|x12|edi|edifact|dat)$/i.test(f.name),'Rename with a supported document extension.');
+        const dataUrl=await fileToDataUrl(new Blob([f],{type:'application/octet-stream'}));
+        if(!valid()||!e.target.isConnected||diBroadcastDraft)return;
+        rbTradeCheck(diPendingAttachments.length<DI_ATTACHMENT_MAX_FILES&&diPendingAttachments.reduce((n,a)=>n+a.size,f.size)<=DI_MESSAGE_ATTACHMENTS_MAX_BYTES,'Message attachment limit reached.');
+        rbTradeCheck(!diPendingAttachments.some(a=>a.name===f.name||a.dataUrl===dataUrl),'Already in the draft. Check your attachments.');
+        diPendingAttachments=[...diPendingAttachments,{name:f.name,mimeType:'application/octet-stream',size:f.size,dataUrl}];
+        dxPane='chat';diRerender();
+        if(entries.filter(x=>x.side==='Local').length===1)box.close();
+        else{home();status('Attached '+f.name+' to your draft. Close the centre to review and send. Download other local files before closing.');}
+      }catch(e){ status(e.message); }finally{busy=false;}
+    };
+    status((r.format==='TRB'?'Summary only. ':'Header preview only. Check the full file. ')+(tid?'Audience: '+audience+'. ':'')+'Partner names are unverified. Nothing sent or posted.');
+  }
+  home();
+}
+document.addEventListener('click',e=>{if(e.target.closest?.('#dxExchangeOpen'))rbTradeOpen();});
+
 function diPanel(){
   const role = currentUser.role;
   const parts = diOpen ? dxActiveParts() : null;
@@ -28151,6 +28434,7 @@ function diPanel(){
     <div class="dx-grid">
       ${dxExpanded ? `<aside class="dx-channels" aria-label="Channels">${dxChannelsHtml(parts)}</aside>` : ''}
       <section class="dx-center">
+        <button type="button" id="dxExchangeOpen" aria-haspopup="dialog">Data Interchange Centre <span aria-hidden="true">⇄</span></button>
         ${showingInbox && !dxExpanded ? `<div id="diMessagesEl" class="dx-list">${dxChannelsHtml(parts)}</div>` :
           showingInbox ? `<div class="dx-empty"><div class="dx-empty-ic" aria-hidden="true">🛡️</div><b>Pick a Support conversation</b><span>Every Support account's private line appears on the left.</span></div>` :
           noGroup ? `<div class="dx-empty dx-nogroup"><div class="dx-empty-ic" aria-hidden="true">👥</div><b>Data Interchange works inside a team</b><span>Once your Support administrator adds you to a group, you can chat by company, share vouchers and ledgers, assign tasks and swap files here — all next to your books.</span><span class="dx-muted">Your messages stay inside your group. Nothing is shared outside it.</span></div>` :
@@ -74432,7 +74716,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h148 · 28 Dec 2026';
+const RB_BUILD = 'h149 · 28 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
