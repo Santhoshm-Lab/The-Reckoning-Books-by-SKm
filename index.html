@@ -20509,13 +20509,15 @@ function rbFaBooks(){
     if(took > x.value + 0.05 || (shared && !a.disposalOwn && !near(took - x.value))) old.push({ ...x, took });
     if(!rbFaSale(a) && !rbFaArchived(fyLabelForDate(a.disposedAt))) gone.push(x);
   });
+  const used = new Set(); for(const l of state.ledgers) if(l.opening) used.add(l.id); for(const v of state.vouchers) for(const e of v.entries || []) used.add(e.ledgerId);
   const by = new Map(); live.forEach(x => { if(x.ledger) by.set(x.ledger.id, [...(by.get(x.ledger.id) || []), x]); });
   by.forEach((X, id) => {
     const bal = r2(ledgerBalance(id)), net = sum(X, x => x.cost - x.here - x.opening), full = sum(X, x => x.cost - x.here), open = sum(X, x => x.opening), wrong = old.filter(o => o.a.ledgerId===id), g = { id, ledger:X[0].ledger, X, bal, state:'ok', gap:0 };
     if(near(bal - net)){ /* the ledger holds the assets at cost less all their depreciation */ }
     else if(open > 0 && near(bal - full) && accLed.length) X.forEach(x => { x.gross = true; }); // earlier depreciation stands in its own ledger
+    else if(!used.has(id)){ g.gap = r2(-net); g.state = 'none'; X.forEach(x => { x.sure = false; x.why = `The ledger ${g.ledger.name} does not hold it yet. Enter its purchase first.`; }); } // h146: registered before its purchase was entered: its value is its cost, nothing is guessed
     else if(X.length===1 && !wrong.length && !open && bal < net && bal >= 0){ const x = X[0]; x.opening = r2(x.cost - x.here - bal); x.value = r2(bal - x.away); x.guess = true; g.state = 'one'; } // the only asset: what the ledger is lower is its earlier depreciation
-    else { g.gap = r2(bal - net); g.state = g.gap > 0 ? 'more' : 'less'; if(g.gap < 0) X.forEach(x => { x.sure = false; x.why = wrong.length ? `${wrong.map(o => o.a.name).join(', ')} was sold for more than its own book value, so the ledger ${g.ledger.name} is too low. Correct that entry first.` : `The ledger ${g.ledger.name} is ₹${fmt(-g.gap)} lower than its assets together. Fill in the earlier depreciation of each asset first.`; }); }
+    else { g.gap = r2(bal - net); g.state = g.gap > 0 ? 'more' : 'less'; if(g.gap < 0) X.forEach(x => { x.sure = false; x.why = wrong.length ? `${wrong.map(o => o.a.name).join(', ')} was sold for more than its own book value, so the ledger ${g.ledger.name} is too low. Correct that entry first.` : `The ledger ${g.ledger.name} is ₹${fmt(-g.gap)} lower than its assets together. Fill in the earlier depreciation of each asset first, or enter the purchase that is missing.`; }); }
     groups.push(g);
   });
   // accumulated depreciation in ledgers of its own has to belong to the assets as well
@@ -20527,7 +20529,9 @@ function rbFaBooks(){
     else live.forEach(x => { if(x.sure){ x.sure = false; x.why = accGap > 0 ? `₹${fmt(accGap)} of accumulated depreciation is not divided among the assets. Fill in the earlier depreciation of each asset first.` : `The accumulated depreciation of the assets is ₹${fmt(-accGap)} more than its ledger holds.`; } });
   }
   live.forEach(x => { x.off = r2(x.cost - x.here - (x.gross ? 0 : x.opening)); x.acc = []; let left = r2(x.away + (x.gross ? x.opening : 0)); Object.entries(x.P.led).forEach(([id, amt]) => { if(id!==x.a.ledgerId && amt){ x.acc.push([id, amt]); left = r2(left - amt); } }); if(left && accLed.length) x.acc.push([accLed[0].id, left]); });
-  return { rows, groups, accGap, old, gone, posts:S, ledger:r2(sum(groups, g => g.bal) + sum(accLed, l => ledgerBalance(l.id))) };
+  // h146: ledgers that keep an amount although every asset in them was sold
+  const left = [...new Set(A.filter(a => a.disposedAt).map(a => a.ledgerId))].filter(id => !by.has(id) && !old.some(o => o.a.ledgerId===id) && !gone.some(o => o.a.ledgerId===id) && ledgerOf(id) && !near(ledgerBalance(id))).map(id => ({ ledger:ledgerOf(id), bal:r2(ledgerBalance(id)) }));
+  return { rows, groups, accGap, old, gone, left, posts:S, ledger:r2(sum(groups, g => g.bal) + sum(accLed, l => ledgerBalance(l.id))) };
 }
 // The value of one asset on a date (0 before it was bought and after it was sold), for the notes and the year-end sheets.
 function rbFaAt(a, date, F){
@@ -20536,14 +20540,26 @@ function rbFaAt(a, date, F){
   const inArch = Object.keys(a.archivedFY || {}).filter(fy => fyBoundsForLabel(fy).end <= date).reduce((t, fy) => t + (+a.archivedFY[fy] || 0), 0);
   const o = rbFaPosts(date).get(a.id); return r2((+a.cost || 0) - (x ? x.opening : +a.openingDep || 0) - inArch - (o ? o.sum : 0));
 }
+// h146: earlier years of these books in which an asset was used and no depreciation was posted. A year is covered when at least as much was
+// written off up to its end as the method gives.
+function rbFaYears(F){
+  const out = [], books = currentCompany.booksFrom || currentCompany.fyStart || '', first = state.vouchers.reduce((m, v) => v.date && (!m || v.date < m) ? v.date : m, ''), now = fyLabelForDate(new Date().toISOString().slice(0, 10)), from = fyLabelForDate([books, first].filter(Boolean).sort()[0] || new Date().toISOString().slice(0, 10));
+  F.rows.forEach(x => { if(!x.ledger || x.a.disposedAt) return; let fy = fyLabelForDate(x.a.purchaseDate), n = 0, due = 0; const done = r2(x.opening + x.posted);
+    while(fy < now && n++ < 60){ const d = assetDepreciationForFY(x.a, fy); due = r2(due + d); if(fy >= from && !rbBeforeBooks(fyBoundsForLabel(fy).end) && d > 0 && due > done + 1 && !rbFaPosted(x.a, fy, F.posts) && !rbFaArchived(fy)) out.push({ a:x.a, fy, amt:d }); fy = nextFYLabel(fy); } });
+  return out;
+}
+const rbFaShut = fy => { const d = fyBoundsForLabel(fy).end; return isPeriodLocked(d.slice(0, 7)) || !!(currentCompany.lockDate && d <= currentCompany.lockDate); };
 // What the register says when assets and ledgers do not agree.
 function rbFaCheck(F){
   const L = [], m = x => '₹' + fmt(x);
-  F.groups.forEach(g => { if(g.state==='less' && !F.old.some(o => o.a.ledgerId===g.id)) L.push(['neg', `${g.ledger.name}: the ledger is ${m(-g.gap)} lower than its ${g.X.length} assets together. This is depreciation from before that was never divided among them. Fill it in with “Change” on each asset. Until then none of them can be sold here.`]); else if(g.state==='more') L.push(['', `${g.ledger.name}: the ledger holds ${m(g.gap)} more than the assets in this register. Something in it is not registered as an asset yet. Each asset keeps its own value.`]); });
+  F.groups.forEach(g => { if(g.state==='none') L.push(['', `${g.ledger.name}: the ledger does not hold ${g.X.length===1 ? g.X[0].a.name : 'these assets'} yet. Enter the purchase in Voucher Entry. If you already had ${g.X.length===1 ? 'it' : 'them'}, enter the opening balance of the ledger.`]); else if(g.state==='less' && !F.old.some(o => o.a.ledgerId===g.id)) L.push(['neg', `${g.ledger.name}: the ledger is ${m(-g.gap)} lower than its ${g.X.length} assets together. This is depreciation from before that was never divided among them, or a purchase that is not entered yet. Fill in the earlier depreciation with “Change” on each asset. Until then none of them can be sold here.`]); else if(g.state==='more') L.push(['', `${g.ledger.name}: the ledger holds ${m(g.gap)} more than the assets in this register. Something in it is not registered as an asset yet. Each asset keeps its own value.`]); });
   if(F.accGap) L.push(['neg', F.accGap > 0 ? `${m(F.accGap)} of accumulated depreciation is not divided among the assets yet. Fill it in with “Change” on each asset. Until then none of them can be sold here.` : `The assets have ${m(-F.accGap)} more accumulated depreciation than its ledger holds. Please check the earlier depreciation.`]);
   F.old.forEach(o => L.push(['neg', `${o.a.name}, sold on ${rbDate(o.a.disposedAt)}: ${m(o.took)} was taken out of the ledger, but its own book value was ${m(o.value)}. The entry was not changed. Please check it with your accountant and correct it in the Day Book.`]));
   F.gone.forEach(o => L.push(['neg', `${o.a.name}: its sale entry was deleted, so it still stands in the ledger.`, o.a.id]));
-  return L.length ? `<div class="panel" id="faCheck"><div class="panel-head"><h2>Assets and ledgers do not agree</h2></div><div class="panel-body"><ul style="margin:0;padding-inline-start:18px;">${L.map(([c, t, back]) => `<li>${escapeHtml(t)}${back ? ` <button class="btn small secondary" type="button" data-asset-back="${escapeAttr(back)}">Put it back in the register</button>` : ''}</li>`).join('')}</ul><p class="muted">Nothing in your books was changed.</p></div></div>` : '';
+  F.left.forEach(o => L.push(['neg', `${o.ledger.name}: every asset in it is sold, but the ledger still holds ${rbMoney(o.bal)}. An entry of a sold asset was changed or deleted, or something in it is not registered as an asset.`]));
+  const Y = rbFaYears(F);
+  const years = Y.length ? `<div class="panel" id="faYears"><div class="panel-head"><h2>Depreciation of earlier years is missing</h2></div><div class="panel-body"><ul style="margin:0;padding-inline-start:18px;">${Y.map(y => `<li>${escapeHtml(`${y.a.name}, FY ${y.fy}: ${m(y.amt)}`)} ${rbFaShut(y.fy) ? '<span class="muted">The books of this year are locked.</span>' : `<button class="btn small secondary" type="button" data-asset-year="${escapeAttr(y.a.id + '|' + y.fy)}">Post it</button>`}</li>`).join('')}</ul><p class="muted">Each entry gets the last day of its year. If the accounts of that year are already filed, ask your accountant first.</p></div></div>` : '';
+  return years + (L.length ? `<div class="panel" id="faCheck"><div class="panel-head"><h2>Assets and ledgers do not agree</h2></div><div class="panel-body"><ul style="margin:0;padding-inline-start:18px;">${L.map(([c, t, back]) => `<li>${escapeHtml(t)}${back ? ` <button class="btn small secondary" type="button" data-asset-back="${escapeAttr(back)}">Put it back in the register</button>` : ''}</li>`).join('')}</ul><p class="muted">Nothing in your books was changed.</p></div></div>` : '');
 }
 // Sample companies: their old depreciation is divided by the method of each asset, so the register agrees with the ledger.
 function rbFaSample(){
@@ -20552,19 +20568,25 @@ function rbFaSample(){
   F.groups.forEach(g => { if(g.state==='less') share(g.X, -g.gap); }); if(F.accGap > 0) share([...F.rows.values()], F.accGap);
 }
 
-async function postDepreciationForFY(assetId, fyLabel){
+// h146: the share of a year's depreciation up to a day in that year (or from the purchase, when it was bought in the same year)
+function rbFaPart(asset, fy, amt, until){
+  const b = fyBoundsForLabel(fy), from = asset.purchaseDate > b.start ? asset.purchaseDate : b.start, days = (x, y) => Math.round((Date.parse(y) - Date.parse(x)) / 864e5) + 1;
+  return until >= b.end ? amt : until < from ? 0 : r2(amt * days(from, until) / days(from, b.end));
+}
+async function postDepreciationForFY(assetId, fyLabel, until){
   const asset = state.fixedAssets.find(a=>a.id===assetId), K = rbKeep('fixedAssets');
   if(!asset) return;
   if(asset.disposedAt){ toast('This asset has already been disposed'); return; }
   const books = rbFaBooks(), own = books.rows.get(assetId);
   if(rbFaPosted(asset, fyLabel, books.posts)){ toast(`Depreciation for FY ${fyLabel} is already posted for this asset`); return; }
   // never below the value it is kept at in the end, also when more was written off before than the method gives
-  const amt = r2(Math.min(assetDepreciationForFY(asset, fyLabel), Math.max(0, (own ? own.value : 0) - Math.max(Number(asset.salvageValue)||0, 0))));
+  const amt = r2(Math.min(until ? rbFaPart(asset, fyLabel, assetDepreciationForFY(asset, fyLabel), until) : assetDepreciationForFY(asset, fyLabel), Math.max(0, (own ? own.value : 0) - Math.max(Number(asset.salvageValue)||0, 0))));
   if(amt<=0){ toast('Nothing to depreciate — before purchase, or already fully depreciated'); return; }
+  if(rbFaShut(fyLabel) && fyLabel < fyLabelForDate(new Date().toISOString().slice(0,10))){ toast(`Not posted. The books of FY ${fyLabel} are locked.`, {type:'error'}); return; }
   const depLedgerId = ensureDepreciationLedger();
   const { end: fyEnd } = fyBoundsForLabel(fyLabel);
   const today = new Date().toISOString().slice(0,10);
-  const date = fyEnd > today ? today : fyEnd; // never post a voucher dated in the future
+  const date = until && until <= today && until <= fyEnd ? until : fyEnd > today ? today : fyEnd; // never post a voucher dated in the future
   state.vouchers.push({
     id: uid('v'), date, type:'Journal',
     narration: `Depreciation (${asset.method}) — ${asset.name} — FY ${fyLabel}`,
@@ -20589,14 +20611,26 @@ async function postDepreciationForFY(assetId, fyLabel){
    ensureForexGainLossLedger()/postForexRevaluation(). The asset is marked disposed (kept in the
    register, filtered into its own "Disposed Assets" history table in viewAssets()) rather than
    deleted, so past depreciation vouchers and this disposal entry both stay fully auditable. */
-async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToLedgerId){
+// h146: the output tax on the sale of an asset: ledgers like any other sale of this country
+function rbFaTax(net, rate, supply){
+  const r = Number(rate) || 0; if(!(net > 0 && r > 0)) return { tax:0, lines:[] };
+  if(rbIntlOn()){ const tax = rbRd(net * r / 100); return { tax, lines:[[rbIsAf() ? afLid('output') : rbIsGi() ? giLid('vatout') : rbIsUs() ? usLid('salestax') : 'l_vat_out', tax]] }; }
+  const g = rbGstOf(net, r, supply!=='inter'); return { tax:g.tax, lines:supply!=='inter' ? [['l_ocgst', g.c], ['l_osgst', g.s]] : [['l_oigst', g.i]] };
+}
+function rbFaTaxMeta(net, tax, r){
+  if(!rbIntlOn()) return {};
+  if(rbIsUs()) return { vat:{ us:1, st:usHomeState(), rate:r, base:tax > 0 ? net : 0, ex:tax > 0 ? 0 : net, tax, exr:'', mode:'collect', jur:'', cat:'general' } };
+  if(rbIsGi()) return { vat:{ gi:1, t:(Object.entries(giVatTypes()).find(([, x]) => x.side==='b' && !x.off && x.r===r) || ['std'])[0], rate:r, net, vat:tax } };
+  return { vat:rbIsUae() ? { t:'std', em:currentCompany.state || '' } : { t:'std' } };
+}
+async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToLedgerId, sale){
   const asset = state.fixedAssets.find(a=>a.id===assetId);
   if(!asset) return;
   if(asset.disposedAt){ toast('This asset has already been disposed'); return; }
   const ledger = ledgerOf(asset.ledgerId);
   if(!ledger){ toast('This asset\'s ledger no longer exists — cannot compute its book value'); return; }
   const proceeds = r2(Math.max(0, Number(saleProceeds)||0));
-  if(proceeds > 0 && !depositToLedgerId){ toast('Select which Bank/Cash ledger received the sale proceeds'); return; }
+  if(proceeds > 0 && !depositToLedgerId){ toast('Choose where the money goes: a bank or cash account, or the customer who still has to pay'); return; }
   const own = rbFaBooks().rows.get(assetId);
   if(!own || !own.sure){ toast('Not posted. ' + (own ? own.why : ''), {type:'error', duration:9000}); return false; }
   const wdv = own.value;
@@ -20608,7 +20642,10 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
   if(own.off > 0.005) entries.push({ledgerId: ledger.id, dr:0, cr:own.off});
   else if(own.off < -0.005) entries.push({ledgerId: ledger.id, dr:-own.off, cr:0});
   own.acc.forEach(([id, x]) => entries.push({ledgerId: id, dr:Math.max(x, 0), cr:Math.max(-x, 0)}));
-  if(proceeds > 0.005) entries.push({ledgerId: depositToLedgerId, dr:proceeds, cr:0});
+  const rate = Number(sale && sale.rate) || 0, X = rbFaTax(proceeds, rate, sale && sale.supply);
+  if(X.tax && rbIntlOn() && ensureCoreLedgers()) await saveLedgers();
+  if(proceeds > 0.005) entries.push({ledgerId: depositToLedgerId, dr:r2(proceeds + X.tax), cr:0});
+  X.lines.forEach(([id, x]) => { if(x) entries.push({ledgerId: id, dr:0, cr:x}); });
   let plLedger = null, plCreated = false;
   if(Math.abs(profitLoss) >= 0.005){ // also a few paise: without its line the two sides would differ
     const ensured = ensureLedgerByName('Profit/Loss on Sale of Assets', 'dinc');
@@ -20620,6 +20657,7 @@ async function postAssetDisposal(assetId, disposalDate, saleProceeds, depositToL
     id: uid('v'), date, type:'Journal',
     narration: `Disposal of asset — ${asset.name} (book value ₹${fmt(wdv)}, proceeds ₹${fmt(proceeds)})`,
     entries, createdAt: new Date().toISOString(), fromFixedAsset: asset.id, isAssetDisposal: true,
+    ...(X.tax ? { assetSale:{ net:proceeds, tax:X.tax, rate, no:String(sale.no || '').trim() }, ...rbFaTaxMeta(proceeds, X.tax, rate) } : {}),
   });
   const K = rbKeep('fixedAssets');
   asset.disposedAt = date;
@@ -21265,7 +21303,7 @@ function companyLowStockCount(company){
   const adjustments = company.stockAdjustments || [];
   let count = 0;
   for(const item of items){
-    if(item.reorderLevel==null) continue;
+    if(item.reorderLevel==null || rbNoStock(item)) continue;
     let qty = item.openingQty || 0;
     for(const v of vouchers){
       if(!v.items) continue;
@@ -21876,7 +21914,7 @@ function stockWarningFor(type, items, editingVoucherId){
   for(const line of items){
     if(!line.itemId) continue; // custom/non-inventory line items aren't stock-tracked
     const item = state.items.find(x=>x.id===line.itemId);
-    if(!item) continue;
+    if(!item || rbNoStock(item)) continue;
     let closing = stockSummaryForItem(item).closing;
     if(existing && existing.items){
       const prevDir = itemVoucherDirection(existing.type);
@@ -22343,7 +22381,7 @@ function rbStockLine(){
     const own = !rbMemo; if(own) rbMemo = new Map(); // one pass over the vouchers for all items
     try{
       const D = new Map(), at = d => { let x = D.get(d); if(!x) D.set(d, x = [0,0]); return x; }; let v0 = 0, l0 = 0, moves = 0, used = false;
-      for(const it of items){ let last = r2((it.openingQty||0)*(it.openingRate!=null ? it.openingRate : (it.rate!=null ? it.rate : 0))); if(last<0) last = 0; v0 += last; stockValuation(it, null, (d, v)=>{ moves++; if(v!==last){ at(d)[0] += v-last; last = v; } }); }
+      for(const it of items){ if(rbNoStock(it)) continue; let last = it.openingQty ? r2(it.openingQty*(rbOpenCost(it)||0)) : 0; if(last<0) last = 0; v0 += last; stockValuation(it, null, (d, v)=>{ moves++; if(v!==last){ at(d)[0] += v-last; last = v; } }); }
       const L = rbStockLedgers().filter(l=>!rbStockApart(l)), ids = new Set(L.map(l=>l.id));
       for(const l of L){ l0 += l.opening||0; if(l.opening) used = true; }
       if(ids.size) for(const v of vs) for(const e of (v.entries||[])) if(ids.has(e.ledgerId)){ used = true; at(v.date)[1] += (e.dr||0)-(e.cr||0); }
@@ -22356,7 +22394,7 @@ function rbStockLine(){
     } finally { if(own) rbMemo = null; }
   };
   if(rbMemo) return rbMemoGet('__stockLine', make);
-  let h = 0; for(const v of vs){ h += (v.entries||[]).length; if(v.items) for(const i of v.items) h += (+i.qty||0)*7+(+i.rate||0)-(+i.disc||0)*0.3; } for(const i of items) h += (i.openingQty||0)*3+(i.openingRate||0)+(i.costingMethod==='fifo' ? 0.5 : 0);
+  let h = 0; for(const v of vs){ h += (v.entries||[]).length; if(v.items) for(const i of v.items) h += (+i.qty||0)*7+(+i.rate||0)-(+i.disc||0)*0.3; } for(const i of items) h += (i.openingQty||0)*3+(i.openingRate||0)+(i.costingMethod==='fifo' ? 0.5 : 0)+(i.noStock ? 0.25 : 0)+(i.openingRate==null ? 0.125 : 0);
   const k = [currentCompany&&currentCompany.id, vs.length, vs.length ? vs[vs.length-1].id : '', items.length, state.ledgers.length, (state.stockAdjustments||[]).length, (state.landedCostAllocations||[]).length, rbDataVersion, h, JSON.stringify(B)].join('|');
   if(!rbStockLine.c || rbStockLine.c.k!==k) rbStockLine.c = { k, v:make() };
   return rbStockLine.c.v;
@@ -25992,8 +26030,20 @@ function itemVoucherDirection(type){
 }
 // the price of one piece after the discount on its line
 function rbLineRate(it){ return (Number(it.rate)||0)*(1-(Number(it.disc)||0)/100); }
+// h146: a service, or anything else that is bought but never kept in stock: its price is a cost at once
+const rbNoStock = it => !!(it && it.noStock);
+// What one piece of the opening stock cost: the rate that was entered, else the first price the item was bought at. null: nobody told the
+// program yet. The selling price is never taken instead.
+function rbOpenCost(item, moves){
+  if(item.openingRate!=null) return item.openingRate;
+  if(!moves && !(item.openingQty>0)) return null;
+  const m = (moves || stockMovementForItem(item.id)).find(x=>x.dir>0 && x.type!=='Credit Note' && x.rate>0); return m ? m.rate : null;
+}
+// items that are in stock and have no cost at all
+function rbNoCostItems(){ return (state.items||[]).filter(it=>{ if(rbNoStock(it) || it.openingRate>0) return false; const s = stockValuation(it); return s.closing>0 && !(s.value>0) && rbOpenCost(it)==null; }); }
 function stockMovementForItem(itemId){
   const moves = [];
+  if(rbMemo ? rbMemoGet('__noStock', ()=>new Set((state.items||[]).filter(rbNoStock).map(i=>i.id))).has(itemId) : rbNoStock((state.items||[]).find(i=>i.id===itemId))) return moves;
   const sorted = rbMemo
     ? (rbMemoGet('__itemVouchers', ()=>{ const m = new Map(); for(const v of state.vouchers.slice().sort((a,b)=> a.date.localeCompare(b.date))){ if(!v.items) continue; const seen = new Set(); for(const it of v.items){ if(!it || seen.has(it.itemId)) continue; seen.add(it.itemId); if(!m.has(it.itemId)) m.set(it.itemId, []); m.get(it.itemId).push(v); } } return m; }).get(itemId) || [])
     : state.vouchers.slice().sort((a,b)=> a.date.localeCompare(b.date));
@@ -26119,12 +26169,11 @@ async function saveLandedCostAllocation({ purchaseVoucherId, charges, basis, pai
 // older financial year's vouchers (and the stock movements embedded in them) are archived away.
 function stockValuation(item, asOfDate, each, take){ // each(date, value) after every movement: see rbStockLine(); take: what this quantity would cost if it left now
   const method = item.costingMethod==='fifo' ? 'fifo' : 'wavg', fifo = method==='fifo';
-  const fallbackRate = item.rate!=null ? item.rate : (item.openingRate||0);
-  const openingQty = item.openingQty||0;
-  const openingRate = item.openingRate!=null ? item.openingRate : fallbackRate;
+  const moves = stockMovementForItem(item.id), openingQty = rbNoStock(item) ? 0 : item.openingQty||0;
+  const openingRate = rbOpenCost(item, moves) || 0, fallbackRate = openingRate; // h146: never the selling price
   let qty = openingQty;
   let value = openingQty*openingRate;
-  let inward = 0, outward = 0, known = openingQty>0 || item.openingRate>0 ? openingRate : null; // known: the last cost these goods came in at
+  let inward = 0, outward = 0, known = openingRate>0 || (openingQty>0 && item.openingRate!=null) ? openingRate : null; // known: the last cost these goods came in at
   const layers = openingQty>0 ? [{ qty: openingQty, rate: openingRate }] : []; // FIFO queue, oldest first
   const sold = []; // what left with sales and at what cost, latest last: a customer's return comes back at that cost
   // take n pieces out at cost and say what they cost
@@ -26141,7 +26190,7 @@ function stockValuation(item, asOfDate, each, take){ // each(date, value) after 
     } else { const avg = qty>0 ? value/qty : fallbackRate; c = q*avg; if(log && q>0) log(q, avg); }
     value -= c; return c;
   };
-  for(const m of stockMovementForItem(item.id)){
+  for(const m of moves){
     if(asOfDate && m.date > asOfDate) continue;
     if(m.dir>0 && m.type==='Credit Note'){ // h145: at what the goods cost when they were sold, never at the selling price
       inward += m.qty;
@@ -26153,7 +26202,7 @@ function stockValuation(item, asOfDate, each, take){ // each(date, value) after 
       if(kept>0.000001) back.push({ qty:kept, rate:now }); // sold before these books began
       for(const b of back){ value += b.qty*b.rate; if(fifo) layers.unshift(b); }
     } else if(m.dir>0){
-      const rate = m.rate!=null ? m.rate : fallbackRate;
+      const rate = m.rate!=null ? m.rate : qty>0 && value>0 ? value/qty : known!=null ? known : fallbackRate; // found at a count: at the average cost
       const kept = qty<0 ? Math.max(0, m.qty+qty) : m.qty; // goods already sold before they were entered leave at once, at this cost
       inward += m.qty;
       qty += m.qty;
@@ -26176,7 +26225,7 @@ function stockValuation(item, asOfDate, each, take){ // each(date, value) after 
     }
     if(each) each(m.date, r2(Math.max(0, value)));
   }
-  let cost = 0; if(take>0){ const short = Math.max(0, take - Math.max(0, qty)); cost = r2(Math.max(0, issue(take)) + short*(item.openingRate || item.rate || 0)); qty -= take; }
+  let cost = 0; if(take>0){ const short = Math.max(0, take - Math.max(0, qty)); cost = r2(Math.max(0, issue(take)) + short*(item.openingRate || known || fallbackRate)); qty -= take; }
   if(value<0) value = 0;
   const avgCost = qty>0 ? value/qty : 0;
   return { opening:openingQty, inward, outward, closing:r2(qty), value:r2(value), avgCost:r2(avgCost), method, cost };
@@ -26185,7 +26234,7 @@ function stockSummaryForItem(item){
   return stockValuation(item);
 }
 function stockSummaryAll(){
-  return state.items.map(it=>({ item: it, summary: stockSummaryForItem(it) }));
+  return state.items.filter(it=>!rbNoStock(it)).map(it=>({ item: it, summary: stockSummaryForItem(it) }));
 }
 /* ---------------- Multi-Warehouse Management ----------------
    Every voucher item line and stock adjustment can optionally carry a warehouseId (the "Location"
@@ -26656,8 +26705,7 @@ function inventoryAnalytics(carryingCostPct){
   const summaries = stockSummaryAll();
   const currentValue = summaries.reduce((s,r)=>s+r.summary.value,0);
   const openingValue = summaries.reduce((s,r)=>{
-    const rate = r.item.rate!=null ? r.item.rate : (r.item.openingRate||0);
-    return s + (r.item.openingQty||0)*rate;
+    return s + (r.item.openingQty||0)*(rbOpenCost(r.item)||0);
   },0);
   const avgValue = r2((openingValue+currentValue)/2) || currentValue;
   const turnover = avgValue>0 ? r2(is.costOfSales/avgValue) : null;
@@ -37434,11 +37482,15 @@ function renderPaint(){
     document.getElementById('disposeDate')?.addEventListener('change', e=>{ disposeAssetDraft.disposalDate = e.target.value; render(); });
     document.getElementById('disposeProceeds')?.addEventListener('input', e=>{ disposeAssetDraft.saleProceeds = e.target.value; render(); });
     document.getElementById('disposeDepositTo')?.addEventListener('change', e=>{ disposeAssetDraft.depositToLedgerId = e.target.value; });
+    document.getElementById('disposeTax')?.addEventListener('change', e=>{ disposeAssetDraft.taxRate = e.target.value; render(); });
+    document.getElementById('disposeSupply')?.addEventListener('change', e=>{ disposeAssetDraft.supply = e.target.value; render(); });
+    document.getElementById('disposeNo')?.addEventListener('input', e=>{ disposeAssetDraft.no = e.target.value; });
+    document.getElementById('disposeDepPart')?.addEventListener('click', async e=>{ if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; } e.target.disabled = true; const d = disposeAssetDraft; await postDepreciationForFY(d.assetId, fyLabelForDate(d.disposalDate), d.disposalDate); render(); });
     document.getElementById('confirmDisposeAssetBtn')?.addEventListener('click', async ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const d = disposeAssetDraft;
       const n = state.vouchers.length;
-      await postAssetDisposal(d.assetId, d.disposalDate, d.saleProceeds, d.depositToLedgerId);
+      await postAssetDisposal(d.assetId, d.disposalDate, d.saleProceeds, d.depositToLedgerId, rbNoTax(d.disposalDate) ? null : { rate:d.taxRate, supply:d.supply, no:d.no });
       if(state.vouchers.length===n && !(state.fixedAssets.find(a=>a.id===d.assetId)||{}).disposedAt) return; // nothing was posted: the window stays, with the reason in the message
       disposeAssetDraft = null;
       modal = null;
@@ -39459,11 +39511,11 @@ function stockAdjustModal(){
         <div class="panel-body">
           <p class="muted" style="font-size:13px;">${item.name} — current stock: <strong style="color:var(--ink);">${rbQty(summary.closing, item.unit)}</strong></p>
           <div class="field"><label>Adjustment Quantity (+ to add, − to remove)</label><input type="number" id="stockAdjQty" step="0.01" placeholder="e.g. -5 or 10"></div>
-          <div class="field"><label>Rate per unit (only used when adding stock)</label><input type="number" id="stockAdjRate" step="0.01" min="0" placeholder="Cost per unit, leave blank to use item's standard rate"></div>
+          <div class="field"><label>Rate per unit (only used when adding stock)</label><input type="number" id="stockAdjRate" step="0.01" min="0" placeholder="${summary.avgCost>0 || rbOpenCost(item)>0 ? 'What one piece cost, empty: the average cost' : 'What one piece cost'}"></div>
           ${state.warehouses.filter(w=>w.active!==false).length>1 ? `<div class="field"><label>Location</label><select id="stockAdjWarehouse">${state.warehouses.filter(w=>w.active!==false).map(w=>`<option value="${w.id}" ${w.id===defaultWarehouseId()?'selected':''}>${escapeHtml(w.name)}</option>`).join('')}</select></div>` : ''}
           <div class="field"><label>Reason</label><input type="text" id="stockAdjReason" placeholder="e.g. Physical count correction, damage"></div>
           <button class="btn" id="saveStockAdjBtn" type="button" style="width:100%;">Save Adjustment</button>
-          <p class="muted" style="font-size:12px;margin-top:8px;">The rate only affects FIFO/Weighted-Average cost tracking in Inventory — it never posts to your accounting ledgers.</p>
+          <p class="muted" style="font-size:12px;margin-top:8px;">This changes the stock value, and so the profit and the Balance Sheet. No ledger entry is made.</p>
         </div>
       </div>
     </div>
@@ -50631,7 +50683,7 @@ function importPreviewHtml(){
   const chk = of('check'), rep = of('repeat'), mat = of('match'), sum = d=>T.reduce((a, t, i)=>{ const s = acts[i]==='new:in' ? 'in' : acts[i]==='new:out' ? 'out' : t.side; return a + (s===d ? t.amount : 0); }, 0);
   return `<div class="imp-sum"><span class="pill">✚ ${acts.filter(a=>a.startsWith('new')).length} new</span>${mat.length?`<span class="pill pos">🔗 ${mat.length} already entered — will be ticked Cleared</span>`:''}${rep.length?`<span class="pill">⏭ ${rep.length} imported before — left out</span>`:''}${chk.length?`<span class="pill ${todo?'neg':'pos'}">${todo?`⚠ ${todo} to check`:'✓ all checked'}</span>`:''}<span class="muted">Money in ₹${fmt(sum('in'))} · Money out ₹${fmt(sum('out'))}</span></div>
     ${(n.ex||[]).length ? `<div class="imp-num ${n.mixed || T.some(t=>(t.ask||[]).includes('amt')) ? 'is-ask' : ''}"><div>${n.mixed ? '⚠ This file writes amounts in two styles. ' : 'How the amounts were read: '}${n.ex.map(x=>`<b>${escapeHtml(x.raw)}</b> = ₹${fmt(x.amount)}`).join(' · ')}</div><label>Number style in this file <select id="importNumStyle">${[['', 'Found by itself'], ['.', '1,234.56 — dot before the decimals'], [',', '1.234,56 — comma before the decimals']].map(([v, t])=>opt(v, t, importState.numStyle||'')).join('')}</select></label></div>` : ''}
-    ${chk.length ? `<div class="imp-sec"><h3>⚠ Please check these ${chk.length===1?'line':chk.length + ' lines'}</h3>${todo>1 ? `<div><button type="button" class="btn small secondary" data-imp-all="new">Add all as new</button> <button type="button" class="btn small secondary" data-imp-all="skip">Leave all out</button></div>` : ''}</div>${table(chk)}` : ''}
+    ${chk.length ? `<div class="imp-sec"><h3>${todo ? `⚠ Please check ${todo===1 ? 'this line' : `these ${todo} lines`}` : '✓ These lines were checked'}</h3>${todo>1 ? `<div><button type="button" class="btn small secondary" data-imp-all="new">Add all as new</button> <button type="button" class="btn small secondary" data-imp-all="skip">Leave all out</button></div>` : ''}</div>${table(chk)}` : ''}
     ${mat.length ? `<details class="imp-det"><summary>🔗 Already in your books (${mat.length}) — these entries will be ticked Cleared</summary>${table(mat)}</details>` : ''}
     ${rep.length ? `<details class="imp-det"><summary>⏭ Imported before (${rep.length}) — left out, so nothing is entered twice</summary>${table(rep)}</details>` : ''}`;
 }
@@ -52934,6 +52986,7 @@ function quickAddItemModal(){
             <div class="field"><label>Opening Quantity</label><input type="number" id="quickItemOpeningQty" step="0.01" placeholder="0"></div>
             <div class="field"><label>Opening Rate</label><input type="number" id="quickItemOpeningRate" step="0.01" placeholder="0.00"></div>
           </div>
+          <div class="field"><label style="display:flex;align-items:center;gap:6px;font-weight:600;"><input type="checkbox" id="quickItemNoStock" style="width:auto;">Service, not kept in stock</label></div>
           <button class="btn" id="quickAddItemSubmit" type="button" style="margin-top:6px;">Create Item</button>
         </div>
       </div>
@@ -53802,7 +53855,7 @@ async function archiveFY(fy){
   const ledgerOpeningSnapshot = {};
   state.ledgers.forEach(l=> ledgerOpeningSnapshot[l.id] = l.opening||0);
   const itemOpeningSnapshot = {};
-  state.items.forEach(it=> itemOpeningSnapshot[it.id] = { qty: it.openingQty||0, rate: it.openingRate!=null ? it.openingRate : (it.rate||0) });
+  state.items.forEach(it=> itemOpeningSnapshot[it.id] = { qty: it.openingQty||0, rate: rbOpenCost(it)||0 });
 
   // Fold this FY's net effect into each ledger's opening, computed from the vouchers about to be
   // archived -- so ledgerBalance() (opening + every voucher still in state) keeps returning the
@@ -53830,9 +53883,10 @@ async function archiveFY(fy){
   // its true opening, just applied one FY boundary later. Totals stay exact; only FIFO's layer-level
   // cost breakdown for stock bought before this cutoff is no longer distinguishable after it.)
   state.items.forEach(it=>{
-    const v = stockValuation(it, bounds.end);
+    if(rbNoStock(it)) return;
+    const v = stockValuation(it, bounds.end), c = rbOpenCost(it);
     it.openingQty = v.closing;
-    it.openingRate = v.closing>0 ? v.avgCost : (it.openingRate!=null ? it.openingRate : (it.rate||0));
+    if(v.closing>0 && (v.value>0 || c!=null)) it.openingRate = v.avgCost; else if(c!=null) it.openingRate = c; else delete it.openingRate;
   });
 
   const archiveDoc = {
@@ -57135,6 +57189,9 @@ function stockItemForm(){
           </div>
         </div>
 
+        <div class="field"><label style="display:flex;align-items:center;gap:6px;font-weight:600;"><input type="checkbox" id="newItemNoStock" style="width:auto;" ${rbNoStock(d)?'checked':''}>Service, not kept in stock</label>
+          <p class="muted" style="font-size:12px;margin:4px 0 0;">For repairs, subscriptions and other things you buy or sell but don't store. What you pay is a cost at once.</p></div>
+
         <div class="section-title" style="margin-top:18px;">Costing &amp; Alternate Unit</div>
         <div class="row">
           <div class="field" style="max-width:220px;"><label>Costing Method</label>
@@ -57191,6 +57248,11 @@ function stockItemForm(){
     </div>
   `;
 }
+// opening stock needs its cost: true when the question was asked
+function rbAskOpenRate(noStock, qty, rate, id){
+  if(noStock || !(Number(qty)>0) || rate!=='') return false;
+  toast('Enter the opening rate: what one piece cost you. The stock value is worked out from it.', {type:'error'}); document.getElementById(id)?.focus(); return true;
+}
 function attachStockItemFormHandlers(){
   document.getElementById('autoGenBarcodeBtn')?.addEventListener('click', ()=>{
     const input = document.getElementById('newItemBarcode');
@@ -57214,7 +57276,9 @@ function attachStockItemFormHandlers(){
     const altUnit = document.getElementById('newItemAltUnit')?.value.trim();
     const altUnitFactorRaw = document.getElementById('newItemAltUnitFactor')?.value;
     const priceTiersRaw = document.getElementById('newItemPriceTiers')?.value || '';
+    const noStock = !!document.getElementById('newItemNoStock')?.checked;
     if(!name){ toast('Enter an item name'); return; }
+    if(rbAskOpenRate(noStock, openQtyRaw, openRateRaw, 'newItemOpeningRate')) return;
     const editingExisting = itemEditId ? state.items.find(i=>i.id===itemEditId) : null;
     const item = editingExisting || { id: uid('it') };
     item.name = name; item.group = group; item.unit = unit;
@@ -57224,6 +57288,7 @@ function attachStockItemFormHandlers(){
     if(openQtyRaw !== '') item.openingQty = Number(openQtyRaw); else delete item.openingQty;
     if(openRateRaw !== '') item.openingRate = Number(openRateRaw); else delete item.openingRate;
     if(reorderRaw !== '') item.reorderLevel = Number(reorderRaw); else delete item.reorderLevel;
+    if(noStock){ item.noStock = true; delete item.openingQty; delete item.openingRate; delete item.reorderLevel; } else delete item.noStock;
     if(barcode) item.barcode = barcode; else delete item.barcode;
     if(trackBatches) item.trackBatches = true; else delete item.trackBatches;
     if(trackSerials) item.trackSerials = true; else delete item.trackSerials;
@@ -57577,7 +57642,7 @@ function viewCOA(){
                 const openVal = (Number(it.openingQty)||0)*(Number(it.openingRate)||0);
                 return `<tr>
                   <td data-label="Select"><input type="checkbox" class="bulk-check" data-bulk-item="${it.id}" data-bulk-cat="item-${escapeAttr(grp)}" ${bulkItemSelection.has(it.id)?'checked':''} aria-label="Select ${escapeAttr(it.name)}"></td>
-                  <td class="ccard-title" data-label="Item">${it.name}</td>
+                  <td class="ccard-title" data-label="Item">${it.name}${rbNoStock(it)?' <span class="pill">Service</span>':''}</td>
                   <td class="muted" data-label="Unit">${it.unit||'—'}</td>
                   <td class="muted" data-label="HSN">${it.hsn||'—'}</td>
                   <td class="num" data-label="Rate">${it.rate!=null?'₹'+fmt(it.rate):'—'}</td>
@@ -57733,6 +57798,7 @@ function viewInventory(){
       })() : ''}
     </div>
 
+    ${(L=>L.length ? `<div class="panel" id="noCostPanel"><div class="panel-head"><h2>${L.length===1 ? '1 item in stock has no cost' : L.length+' items in stock have no cost'}</h2></div><div class="panel-body"><p class="muted">They count as 0 in the stock value, the profit and the Balance Sheet. Fill in the opening rate: what one piece cost you.</p><div style="display:flex;gap:8px;flex-wrap:wrap;">${L.slice(0,12).map(it=>`<button class="btn small secondary" type="button" data-edit-item="${escapeAttr(it.id)}">${escapeHtml(it.name)}</button>`).join('')}</div></div></div>` : '')(rbNoCostItems())}
     ${reorderSuggestionsPanel()}
 
     <div id="inventoryListTop"></div>
@@ -62262,7 +62328,7 @@ function gstSplit(total, weights){
 function gstBuildOutwardDoc(v, kind, t, ctx){
   const sign = kind==='CN' ? -1 : 1;
   const c = r2(sign*t.out.c), s = r2(sign*t.out.s), i = r2(sign*t.out.i);
-  const tax = r2(c+s+i), val = r2(voucherAmount(v)), taxable = r2(val-tax);
+  const tax = r2(c+s+i), val = v.assetSale ? r2(v.assetSale.net+tax) : r2(voucherAmount(v)), taxable = r2(val-tax);
   const party = gstVoucherParty(v, kind==='CN'?'cr':'dr', ctx.ledgerMap);
   const cat = (party && ['overseas','sez','deemed'].includes(party.gstCategory)) ? party.gstCategory : '';
   const gstinRaw = cat==='overseas' ? '' : ((party&&party.gstin)||'').trim().toUpperCase();
@@ -62278,7 +62344,7 @@ function gstBuildOutwardDoc(v, kind, t, ctx){
   const pos = cat==='overseas' ? '96' : ctin ? ctin.slice(0,2) : ((party && party.state && GST_STATE_CODES[party.state]) || (!inter ? ctx.home.code : ''));
   if(!pos) issues.push('pos');
   else if(!cat && ctx.home.code && !issues.includes('mixedHeads')){ if((pos===ctx.home.code && inter) || (pos!==ctx.home.code && !inter)) issues.push('posTax'); }
-  const num = (kind==='INV' ? ctx.nums.inv : kind==='CN' ? ctx.nums.cn : ctx.nums.dn).get(v.id) || '';
+  const num = v.assetSale ? v.assetSale.no || '' : (kind==='INV' ? ctx.nums.inv : kind==='CN' ? ctx.nums.cn : ctx.nums.dn).get(v.id) || '';
   if(!num || num.length>16 || !/^[A-Za-z0-9\/-]+$/.test(num)) issues.push('docnum');
 
   // --- items: taxable shared by line value; tax shared by line value x that item's own rate when the item
@@ -62350,7 +62416,8 @@ function gstReturnData(period){
     const t = gstVoucherTax(v);
     books.c += t.out.c; books.s += t.out.s; books.i += t.out.i;
     const amt = () => r2(voucherAmount(v));
-    if(v.type==='Sales'){
+    if(v.assetSale && t.outTot>0.004) docs.push(gstBuildOutwardDoc(v,'INV',t,ctx)); // h146: a sold asset
+    else if(v.type==='Sales'){
       salesInPeriod.push(v);
       if(t.outTot>0.004 || (!t.touchesOut && gstZeroRatedParty(v,'dr',ctx))) docs.push(gstBuildOutwardDoc(v,'INV',t,ctx));
       else if(!t.touchesOut) untaxed.push({v, sign:1});
@@ -66035,7 +66102,7 @@ function assetDraftForm(){
       <div class="field"><label>Salvage Value (₹)</label><input type="number" id="faSalvage" step="0.01" value="${escapeAttr(String(d.salvageValue))}" placeholder="0"></div>
       <div class="field"><label for="faOpenDep">Depreciation before these books (₹)</label><input type="number" id="faOpenDep" step="0.01" min="0" value="${escapeAttr(String(d.openingDep||''))}" placeholder="0" aria-describedby="faOpenDepHint"></div>
     </div>
-    <p class="muted" id="faOpenDepHint" style="font-size:12px;margin-top:-6px;">Only for an asset you already had: what was written off before the vouchers in this company begin. Leave it empty for a new asset.</p>
+    <p class="muted" id="faOpenDepHint" style="font-size:12px;margin-top:-6px;">Only for an asset you already had: what was written off before the vouchers in this company begin. Leave it empty for a new asset.${d.shown ? ` The ledger shows ₹${fmt(d.shown)} for it, which the register uses while this field is empty.` : ''}</p>
     <div class="row">
       <div class="field"><label>Purchase Date</label><input type="date" id="faPurchaseDate" value="${d.purchaseDate}"></div>
       <div class="field"><label>Useful Life (years)</label><input type="number" id="faLife" min="1" step="1" value="${escapeAttr(String(d.usefulLifeYears))}"></div>
@@ -66063,7 +66130,8 @@ function disposeAssetModal(){
   const fyNow = fyLabelForDate(d.disposalDate || new Date().toISOString().slice(0,10)), dueNow = own && !stop && !rbFaPosted(asset, fyNow) ? Math.min(assetDepreciationForFY(asset, fyNow), Math.max(0, wdv - (Number(asset.salvageValue)||0))) : 0;
   const proceeds = r2(Number(d.saleProceeds)||0);
   const profitLoss = r2(proceeds - wdv);
-  const depositOptions = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l)));
+  const depositOptions = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l))), buyers = state.ledgers.filter(l=>aiIsCustomer(l));
+  const canTax = !rbNoTax(d.disposalDate), taxNow = canTax ? rbFaTax(proceeds, d.taxRate, d.supply).tax : 0, part = dueNow > 0 ? r2(Math.min(rbFaPart(asset, fyNow, assetDepreciationForFY(asset, fyNow), d.disposalDate), dueNow)) : 0;
   return `
     <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
       <div class="modal-card" style="width:480px;">
@@ -66076,18 +66144,25 @@ function disposeAssetModal(){
           </div>
           <div class="row">
             <div class="field"><label>Disposal Date</label><input type="date" id="disposeDate" value="${d.disposalDate}"></div>
-            <div class="field"><label>Sale Proceeds (₹)</label><input type="number" id="disposeProceeds" step="0.01" min="0" value="${escapeAttr(String(d.saleProceeds))}" placeholder="0 if scrapped"></div>
+            <div class="field"><label for="disposeProceeds">Sale price without tax (₹)</label><input type="number" id="disposeProceeds" step="0.01" min="0" value="${escapeAttr(String(d.saleProceeds))}" placeholder="0 if scrapped"></div>
           </div>
+          ${canTax ? `<div class="row">
+            <div class="field"><label for="disposeTax">Tax on the sale</label><select id="disposeTax" ${proceeds<=0.005?'disabled':''}><option value="">No tax</option>${rbTaxRates().filter(r=>r>0).map(r=>`<option value="${r}" ${Number(d.taxRate)===r?'selected':''}>${gstRateLabel(r)}</option>`).join('')}</select></div>
+            ${rbIntlOn() ? '' : `<div class="field"><label for="disposeSupply">Buyer is in</label><select id="disposeSupply" ${taxNow?'':'disabled'}><option value="intra" ${d.supply!=='inter'?'selected':''}>The same state</option><option value="inter" ${d.supply==='inter'?'selected':''}>Another state</option></select></div>`}
+            <div class="field"><label for="disposeNo">Invoice No. (optional)</label><input type="text" id="disposeNo" value="${escapeAttr(d.no||'')}" ${taxNow?'':'disabled'}></div>
+          </div>` : ''}
           <div class="field">
-            <label>Deposit Proceeds Into</label>
+            <label for="disposeDepositTo">Paid into, or owed by</label>
             <select id="disposeDepositTo" ${proceeds<=0.005?'disabled':''}>
               <option value="">Select ledger…</option>
-              ${depositOptions.map(l=>`<option value="${l.id}" ${d.depositToLedgerId===l.id?'selected':''}>${escapeHtml(l.name)}</option>`).join('')}
+              <optgroup label="Paid now">${depositOptions.map(l=>`<option value="${l.id}" ${d.depositToLedgerId===l.id?'selected':''}>${escapeHtml(l.name)}</option>`).join('')}</optgroup>
+              ${buyers.length ? `<optgroup label="Sold on credit to">${buyers.map(l=>`<option value="${l.id}" ${d.depositToLedgerId===l.id?'selected':''}>${escapeHtml(l.name)}</option>`).join('')}</optgroup>` : ''}
             </select>
           </div>
-          <p class="muted" style="font-size:12px;">Posts a Journal: removes the asset's book value of ₹${fmt(wdv)}, ${proceeds>0?`records ₹${fmt(proceeds)} received`:'records no proceeds (scrap/write-off)'}, and books the ${profitLoss>=0?'profit':'loss'} of ₹${fmt(Math.abs(profitLoss))} to a standing "Profit/Loss on Sale of Assets" ledger. The asset moves to Disposed Assets below — past depreciation vouchers are untouched.</p>
+          ${taxNow ? `<p style="margin:0 0 8px;">₹${fmt(proceeds)} + tax ₹${fmt(taxNow)} = <strong>₹${fmt(proceeds + taxNow)}</strong></p>` : ''}
+          <p class="muted" style="font-size:12px;">Posts a Journal: removes the asset's book value of ₹${fmt(wdv)}, ${proceeds>0?`records ₹${fmt(proceeds + taxNow)} to be received${taxNow ? ', of which tax ₹' + fmt(taxNow) : ''}`:'records no proceeds (scrap/write-off)'}, and books the ${profitLoss>=0?'profit':'loss'} of ₹${fmt(Math.abs(profitLoss))} to a standing "Profit/Loss on Sale of Assets" ledger. The asset moves to Disposed Assets below — past depreciation vouchers are untouched.</p>
           ${own ? `<p class="muted" style="font-size:12px;">Cost ₹${fmt(own.cost)} − depreciation ₹${fmt(own.cost - own.value)} = book value ₹${fmt(wdv)}. Other assets in the same ledger keep their value.</p>` : ''}
-          ${dueNow > 0 ? `<p class="field-msg warn">Depreciation of ₹${fmt(dueNow)} for FY ${escapeHtml(fyNow)} is not posted yet. Post it first if this asset was used this year.</p>` : ''}
+          ${dueNow > 0 ? `<p class="field-msg warn">Depreciation of ₹${fmt(dueNow)} for FY ${escapeHtml(fyNow)} is not posted yet. That is the whole year. Up to the day of the sale it is ₹${fmt(part)}. ${part > 0 && !isReadOnlyMode() ? `<button class="btn small secondary" id="disposeDepPart" type="button">Post up to the sale</button>` : ''}</p>` : ''}
           <div style="display:flex;gap:8px;margin-top:6px;">
             <button class="btn" id="confirmDisposeAssetBtn" type="button" ${isReadOnlyMode()||stop?'disabled':''}>Post Disposal</button>
             <button class="btn secondary" id="cancelDisposeAssetBtn" type="button">Cancel</button>
@@ -66108,8 +66183,8 @@ async function rbFaExport(){
   const today = new Date().toISOString().slice(0,10), fy = fyLabelForDate(today), F = rbFaBooks();
   try{
     await aiYeLoadXlsx(); const wb = XLSX.utils.book_new();
-    const rows = rbFaSheet(fy, today), tot = i => r2(rows.reduce((t, r)=>t + (+r[i]||0), 0));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[currentCompany.name], ['Fixed Asset Register', today], [], ['Asset','Ledger','Purchase date','Method','Cost','Depreciation so far','Book value','Depreciation this year','Posted?','Sold on','Sold for','Profit or loss'], ...rows, ['Total','','','',tot(4),tot(5),tot(6),tot(7)], [], ['Balance of the asset ledgers','','','','','',F.ledger], ['Difference','','','','','',r2(F.ledger - tot(6))]]), 'Fixed Assets');
+    const rows = rbFaSheet(fy, today), tot = i => r2(rows.reduce((t, r)=>t + (r[9] ? 0 : +r[i]||0), 0)); // h146: sold assets are listed but not added
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[currentCompany.name], ['Fixed Asset Register', today], [], ['Asset','Ledger','Purchase date','Method','Cost','Depreciation so far','Book value','Depreciation this year','Posted?','Sold on','Sold for','Profit or loss'], ...rows, [rows.some(r=>r[9]) ? 'Total without sold assets' : 'Total','','','',tot(4),tot(5),tot(6),tot(7)], [], ['Balance of the asset ledgers','','','','','',F.ledger], ['Difference','','','','','',r2(F.ledger - tot(6))]]), 'Fixed Assets');
     XLSX.writeFile(wb, `${String(currentCompany.name).replace(/[^\w -]+/g,'').trim() || 'Company'} - Fixed Assets - ${today}.xlsx`);
   }catch(e){ console.warn(e); toast('Could not make the Excel file. Please check your connection and try again.', {type:'error'}); }
 }
@@ -66204,7 +66279,7 @@ function viewAssets(){
       </div>
     </div>
     ${fixedAssetDraft || !assetRows.length ? `<div class="panel"><div class="panel-body">
-      ${fixedAssetDraft ? assetDraftForm() : `<button class="btn secondary small" id="newAssetBtn" type="button">+ Add Fixed Asset</button>`}
+      ${fixedAssetDraft ? assetDraftForm() : `<button class="btn secondary small" id="newAssetBtn" type="button">+ Add Fixed Asset</button>${disposedAssets.length ? ` <button class="btn small secondary" id="assetExportBtn" type="button">Export</button>` : ''}`}
     </div></div>` : ''}
     <p class="muted" style="font-size:12px;">Book Value is the asset's own cost less its own depreciation, also when several assets share a ledger. "Post Dep." posts a Journal voucher (Dr Depreciation / Cr the asset's ledger) for the current financial year and can only be posted once per asset per year. "Dispose" retires an asset at its current book value and posts the resulting profit/loss on sale.</p>
     ${disposedAssets.length ? `
@@ -66394,6 +66469,57 @@ function applyFullLoanRecovery(employeeId, amount){
     remaining = r2(remaining - take);
   });
 }
+// h146: the days of a month a person can be paid for: from the day of joining, less the unpaid leave that was entered. later: joins after the month
+function rbPayDays(e, mk, lop){
+  const total = daysInPayrollMonth(mk), j = String(e.joinDate || ''), later = !!j && j.slice(0, 7) > mk, before = later ? total : j.slice(0, 7)===mk ? Math.min(total, (+j.slice(8, 10) || 1) - 1) : 0;
+  lop = Math.min(Math.max(0, lop!==undefined ? +lop || 0 : Number(payrollLopDays[e.id]) || 0), total - before);
+  return { total, before, lop, later, days:total - before - lop };
+}
+const SALARY_PAYABLE_LEDGER_NAME = 'Salary Payable';
+// h146: what an entry is in Payroll: the entry of a payslip, the payment of one, a loan that was given, or a final settlement
+function rbPayEntry(id){
+  if(!id) return null; let r = (state.salaryVouchers || []).find(s=>s.voucherId===id); if(r) return { k:'slip', r };
+  if((r = (state.salaryVouchers || []).find(s=>s.payVoucherId===id))) return { k:'paid', r };
+  if((r = (state.employeeLoans || []).find(l=>l.disburseVoucherId===id))) return { k:'loan', r };
+  return (r = (state.fnfSettlements || []).find(f=>f.voucherId===id)) ? { k:'fnf', r } : null;
+}
+// Deleting such an entry on another screen has to change Payroll as well. true: handled here
+async function rbPayEntryDelete(id){
+  const p = rbPayEntry(id); if(!p || p.k==='slip') return false;
+  const v = state.vouchers.find(x=>x.id===id), who = (state.employees.find(x=>x.id===p.r.employeeId) || {}).name || 'a former employee';
+  if(p.k==='fnf'){ await voidFnfSettlement(p.r.id); return true; }
+  if(p.k==='loan'){
+    const back = r2((+p.r.principal || 0) - (+p.r.outstanding || 0));
+    if(back > 0.004){ toast(`Not deleted. ${rbMoney(back)} of this loan was already taken from the salary of ${who}. Void those payslips first, or enter what is left as a repayment.`, { type:'error', duration:9000 }); return true; }
+    if(!(await rbAsk(`This entry is the loan of ${rbMoney(p.r.principal)} to ${who}. If you delete it, the loan is closed too, and nothing more is taken from the salary.`, { ok:'Delete the loan', no:'Keep it', danger:true }))) return true;
+    const K = rbKeep('employeeLoans'); state.vouchers = state.vouchers.filter(x=>x.id!==id); state.employeeLoans = state.employeeLoans.filter(l=>l.id!==p.r.id); await saveVouchers(K);
+  } else {
+    if(!(await rbAsk(`This entry paid the salary of ${who} for ${rbMon(p.r.month)}. If you delete it, the salary counts as not paid yet.`, { ok:'Delete the payment', no:'Keep it', danger:true }))) return true;
+    const K = rbKeep('salaryVouchers'); state.vouchers = state.vouchers.filter(x=>x.id!==id); const due = state.ledgers.find(l=>l.name===SALARY_PAYABLE_LEDGER_NAME); delete p.r.payVoucherId; delete p.r.paidOn; p.r.unpaid = true; if(due) p.r.payFromLedgerId = due.id; await saveVouchers(K);
+  }
+  if(v) logVoucherAudit('delete', id, voucherAuditSnapshot(v), null);
+  toast(p.k==='loan' ? 'Loan deleted' : 'Payment deleted. The salary is not paid yet', { type:'success' }); render(); return true;
+}
+// salaries that were booked and are still to be paid, for one month or all
+const rbSalDue = mk => (state.salaryVouchers || []).filter(s=>s.unpaid && s.netPay > 0 && (!mk || s.month===mk));
+function rbSalDuePanel(){
+  const D = rbSalDue(); if(!D.length) return ''; const M = [...new Set(D.map(s=>s.month))].sort(), L = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l))), ro = isReadOnlyMode() || !L.length ? 'disabled' : '', from = rbPayFrom();
+  return `<div class="panel" id="salDuePanel"><div class="panel-head"><h2>Salaries not paid yet: ₹${fmt(r2(D.reduce((a, s)=>a + s.netPay, 0)))}</h2></div><div class="panel-body">
+    <div class="row"><div class="field" style="max-width:170px;"><label for="salPaidDate">Paid on</label><input type="date" id="salPaidDate" value="${aiToday()}" ${ro}></div><div class="field" style="max-width:240px;"><label for="salPaidFrom">Paid from</label><select id="salPaidFrom" ${ro}>${L.map(l=>`<option value="${escapeAttr(l.id)}" ${l.id===from ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}</select></div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">${M.map(m=>{ const S = rbSalDue(m); return `<button class="btn small" type="button" data-sal-paid="${m}" ${ro}>Mark ${escapeHtml(rbMon(m))} as paid (${S.length}, ₹${fmt(r2(S.reduce((a, s)=>a + s.netPay, 0)))})</button>`; }).join('')}</div>
+    <p class="muted" style="font-size:12px;">One payment entry is made for each person, from ${SALARY_PAYABLE_LEDGER_NAME} to the account you choose.</p></div></div>`;
+}
+async function rbSalPaid(mk){
+  if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
+  const date = document.getElementById('salPaidDate').value, from = document.getElementById('salPaidFrom').value, S = rbSalDue(mk), due = state.ledgers.find(l=>l.name===SALARY_PAYABLE_LEDGER_NAME);
+  if(!date || !from || !S.length || !due) return;
+  if(date > aiToday()){ toast('This day is in the future. Mark the salaries as paid when the money has left the account.', { type:'error' }); return; }
+  if((currentCompany.lockDate && date <= currentCompany.lockDate) || isPeriodLocked(date.slice(0, 7))){ toast(`The books are locked for ${rbDate(date)}. Choose a later date.`, { type:'error' }); return; }
+  if(rbBeforeBooks(date)){ toast(rbBeforeSay(date), { type:'error', duration:9000 }); return; }
+  const K = rbKeep('salaryVouchers'), now = new Date().toISOString();
+  S.forEach(s=>{ const e = state.employees.find(x=>x.id===s.employeeId), v = { id:uid('v'), date, type:'Payment', narration:`Salary paid - ${e ? e.name : 'Former employee'} - ${rbMon(s.month)}`, entries:[{ ledgerId:due.id, dr:s.netPay, cr:0 }, { ledgerId:from, dr:0, cr:s.netPay }], createdAt:now }; state.vouchers.push(v); s.payVoucherId = v.id; s.paidOn = date; s.payFromLedgerId = from; delete s.unpaid; });
+  await saveVouchers(K); toast(`${S.length===1 ? '1 salary' : S.length + ' salaries'} of ${rbMon(mk)} marked as paid`, { type:'success' }); render();
+}
 function daysInPayrollMonth(yyyyMM){
   const [y,m] = yyyyMM.split('-').map(Number);
   return new Date(y, m, 0).getDate();
@@ -66566,7 +66692,8 @@ function viewPayroll(){
   const totalMonthlyPayroll = activeEmployees.reduce((s,e)=>s+employeeNetPay(e),0);
   const totalMonthlyCTC = activeEmployees.reduce((s,e)=>s+employeeCTC(e),0);
   const payFromOptions = state.ledgers.filter(l=>['bank','cash'].includes(bucketOf(l)));
-  if(payrollPayFromCo!==currentCompany.id || !payFromOptions.find(l=>l.id===payrollPayFromLedgerId)){ payrollPayFromLedgerId = rbPayFrom(); payrollPayFromCo = currentCompany.id; }
+  const runEmployees = activeEmployees.filter(e=>!rbPayDays(e, payrollMonth).later), laterEmployees = activeEmployees.filter(e=>!runEmployees.includes(e)); // h146: nobody is paid for a month before they joined
+  if(payrollPayFromCo!==currentCompany.id || (payrollPayFromLedgerId!=='__due' && !payFromOptions.find(l=>l.id===payrollPayFromLedgerId))){ payrollPayFromLedgerId = rbPayFrom(); payrollPayFromCo = currentCompany.id; }
   const years = Array.from(new Set(state.salaryVouchers.map(sv=>sv.month.slice(0,4)))).sort((a,b)=>b.localeCompare(a));
   const filteredPayslips = state.salaryVouchers.filter(sv=> payslipYearFilter==='all' || sv.month.startsWith(payslipYearFilter));
   const recentPayslips = filteredPayslips.slice().sort((a,b)=> b.month.localeCompare(a.month) || b.generatedAt.localeCompare(a.generatedAt));
@@ -66716,17 +66843,17 @@ function viewPayroll(){
         <div class="row">
           <div class="field" style="max-width:170px;"><label>Month</label><input type="month" id="payrollMonthInput" value="${payrollMonth}"></div>
           <div class="field" style="max-width:240px;"><label>Pay From</label>
-            <select id="payrollPayFromInput" ${payFromOptions.length?'':'disabled'}>
-              ${payFromOptions.length ? payFromOptions.map(l=>`<option value="${l.id}" ${l.id===payrollPayFromLedgerId?'selected':''}>${escapeHtml(l.name)}</option>`).join('') : `<option>No Bank/Cash ledger found</option>`}
+            <select id="payrollPayFromInput">
+              ${payFromOptions.map(l=>`<option value="${l.id}" ${l.id===payrollPayFromLedgerId?'selected':''}>${escapeHtml(l.name)}</option>`).join('')}
+              <option value="__due" ${payrollPayFromLedgerId==='__due' || !payFromOptions.length?'selected':''}>Not paid yet (${SALARY_PAYABLE_LEDGER_NAME})</option>
             </select>
           </div>
           <div class="field" style="max-width:150px;"><label>Days in Month</label><input type="text" value="${totalDaysThisMonth}" disabled></div>
         </div>
-        ${!payFromOptions.length ? `<p class="muted" style="font-size:12px;">Add a Bank or Cash ledger (Accounts tab) before running payroll.</p>` : ''}
-        ${activeEmployees.length ? (()=>{
-          const runRows = activeEmployees.map(e=>{
-            const lop = Math.max(0, Number(payrollLopDays[e.id])||0);
-            const pr = proratedSalaryFigures(e, Math.max(0,totalDaysThisMonth-lop), totalDaysThisMonth);
+        ${payrollPayFromLedgerId==='__due' ? `<p class="muted" style="font-size:12px;">The salaries are booked as a liability on the last day of the month. Your bank balance changes when you mark them as paid under Payslips.</p>` : ''}
+        ${runEmployees.length ? (()=>{
+          const runRows = runEmployees.map(e=>{
+            const pr = proratedSalaryFigures(e, rbPayDays(e, payrollMonth).days, totalDaysThisMonth);
             const emi = Math.min(employeeLoanEmiDue(e.id), pr.netPay);
             return { e, net: pr.netPay, emi, take: r2(pr.netPay-emi), paid: paidThisMonth.has(e.id) };
           });
@@ -66738,17 +66865,17 @@ function viewPayroll(){
             <div class="stat"><div class="label">Already paid</div><div class="val ${runRows.length-pend.length?'pos':''}">${runRows.length-pend.length}</div></div>
           </div>`;
         })() : ''}
+        ${laterEmployees.length ? `<p class="muted" id="payLater">Not in this run: ${laterEmployees.map(e=>`${escapeHtml(e.name)} joins on ${escapeHtml(rbDate(e.joinDate))}`).join(', ')}.</p>` : ''}
         ${activeEmployees.length ? `<div class="table-scroll"><table class="rb-card-table" style="margin-top:8px;">
           <tr><th>Employee</th><th class="num" style="width:90px;">LOP Days</th><th class="num">Payable Days</th><th class="num">Prorated Net</th><th class="num">Loan EMI</th><th class="num">Take-Home</th><th>Status</th></tr>
-          ${activeEmployees.map(e=>{
-            const lop = Math.max(0, Number(payrollLopDays[e.id])||0);
-            const payableDays = Math.max(0, totalDaysThisMonth-lop);
+          ${runEmployees.map(e=>{
+            const PD = rbPayDays(e, payrollMonth), lop = PD.lop, payableDays = PD.days;
             const prorated = proratedSalaryFigures(e, payableDays, totalDaysThisMonth);
             const emi = Math.min(employeeLoanEmiDue(e.id), prorated.netPay);
             const takeHome = r2(prorated.netPay-emi);
             const already = paidThisMonth.has(e.id);
             return `<tr>
-            <td class="ccard-title" data-label="Employee">${escapeHtml(e.name)}</td>
+            <td class="ccard-title" data-label="Employee">${escapeHtml(e.name)}${PD.before ? `<div class="muted" style="font-size:12px;">Joined ${escapeHtml(rbDate(e.joinDate))}</div>` : ''}</td>
             <td class="num" data-label="LOP Days"><input type="number" min="0" max="${totalDaysThisMonth}" step="1" data-lop-employee="${e.id}" value="${lop}" style="width:70px;text-align:right;padding:5px 8px;" ${already?'disabled':''}></td>
             <td class="num muted" data-label="Payable Days">${payableDays} / ${totalDaysThisMonth}</td>
             <td class="num" data-label="Prorated Net">₹${fmt(prorated.netPay)}</td>
@@ -66756,12 +66883,12 @@ function viewPayroll(){
             <td class="num" style="font-weight:700;" data-label="Take-Home">₹${fmt(takeHome)}</td>
             <td data-label="Status">${already ? `<span class="pill pos" title="Already paid for ${rbMon(payrollMonth)}">Paid ${rbMon(payrollMonth)}</span>` : `<span class="pill">Pending</span>`}</td>
           </tr>`;}).join('')}
-          ${(()=>{ let n=0,e2=0,t=0; activeEmployees.forEach(e=>{ const lop=Math.max(0,Number(payrollLopDays[e.id])||0); const pr=proratedSalaryFigures(e,Math.max(0,totalDaysThisMonth-lop),totalDaysThisMonth); const emi=Math.min(employeeLoanEmiDue(e.id),pr.netPay); n+=pr.netPay; e2+=emi; t+=r2(pr.netPay-emi); });
-            return `<tr class="totals-row"><td class="ccard-title" data-label="Employee">Total · ${activeEmployees.length} employee${activeEmployees.length===1?'':'s'}</td><td></td><td></td><td class="num" data-label="Prorated Net">₹${fmt(r2(n))}</td><td class="num" data-label="Loan EMI">${e2>0?'− ₹'+fmt(r2(e2)):'—'}</td><td class="num" data-label="Take-Home">₹${fmt(r2(t))}</td><td></td></tr>`; })()}
+          ${(()=>{ let n=0,e2=0,t=0; runEmployees.forEach(e=>{ const pr=proratedSalaryFigures(e,rbPayDays(e,payrollMonth).days,totalDaysThisMonth); const emi=Math.min(employeeLoanEmiDue(e.id),pr.netPay); n+=pr.netPay; e2+=emi; t+=r2(pr.netPay-emi); });
+            return `<tr class="totals-row"><td class="ccard-title" data-label="Employee">Total · ${runEmployees.length} employee${runEmployees.length===1?'':'s'}</td><td></td><td></td><td class="num" data-label="Prorated Net">₹${fmt(r2(n))}</td><td class="num" data-label="Loan EMI">${e2>0?'− ₹'+fmt(r2(e2)):'—'}</td><td class="num" data-label="Take-Home">₹${fmt(r2(t))}</td><td></td></tr>`; })()}
         </table></div>
         ${rbPayAuthPanel(payrollMonth)}
-        <button class="btn" id="generatePayrollBtn" type="button" style="margin-top:10px;" ${payFromOptions.length?'':'disabled'}>Generate Payroll for ${rbMon(payrollMonth)}</button>
-        <p class="muted" style="font-size:12px;margin-top:8px;">LOP Days = days of unpaid leave this month. Earnings and statutory deductions are prorated straight-line by payable days; Bonus and loan EMI are not prorated.</p>
+        <button class="btn" id="generatePayrollBtn" type="button" style="margin-top:10px;">Generate Payroll for ${rbMon(payrollMonth)}</button>
+        <p class="muted" style="font-size:12px;margin-top:8px;">LOP Days = days of unpaid leave this month. Days before a person joined are left out by themselves. Earnings and statutory deductions are prorated straight-line by payable days; Bonus and loan EMI are not prorated.</p>
         ` : `<p class="muted" style="font-size:12px;margin-top:8px;">Add an active employee above first.</p>`}
       </div>
     </div>
@@ -66769,6 +66896,7 @@ function viewPayroll(){
 
     ${payrollSubTab==='payslips' ? `
     <div class="section-title">Payslips</div>
+    ${rbSalDuePanel()}
     <div class="panel">
       <div class="panel-head">
         <h2>Payroll History</h2>
@@ -66799,7 +66927,7 @@ function viewPayroll(){
               <td data-label="Employee">${e?escapeHtml(e.name):'<span class="muted">Former employee</span>'}</td>
               <td class="num" data-label="Net Pay">₹${fmt(sv.netPay)}</td>
               <td class="muted" data-label="Paid Via">${payFromLedger?escapeHtml(payFromLedger.name):'—'}</td>
-              <td data-label="Status"><span class="pill pos">Paid</span></td>
+              <td data-label="Status">${sv.unpaid ? '<span class="pill neg">Not paid yet</span>' : '<span class="pill pos">Paid</span>'}</td>
               <td class="ccard-actions" data-label="Actions"><button class="btn small secondary" data-print-payslip="${sv.id}" type="button">🖨 Payslip</button> <button class="btn small secondary" data-ledger-detail="${salariesLedgerId||''}" type="button">View in Salary Ledger</button> <button class="btn small secondary" data-void-payslip="${sv.id}" type="button" style="color:var(--debit);">Void</button></td>
             </tr>`;
           }).join('')}
@@ -67088,13 +67216,16 @@ function pfEcrRowsForMonth(month){
     const epsWages = epfWages;
     const edliWages = epfWages;
     const epfContriRemitted = Math.round(sv.pf||0);
-    const epsContriRemitted = Math.round(epsWages * 0.0833);
-    const epfEpsDiffRemitted = Math.max(0, Math.round((sv.employerPF||0)) - epsContriRemitted) || Math.round(epfWages * 0.0367);
+    // h146: the employer's share is what the payslip and the books say. The pension part comes first, the rest goes to EPF.
+    const own = sv.employerPF!=null && sv.employerPF!=='', er = own ? Math.round(+sv.employerPF||0) : Math.round(epsWages * 0.0833) + Math.round(epfWages * 0.0367);
+    const epsContriRemitted = Math.min(er, Math.round(epsWages * 0.0833));
+    const epfEpsDiffRemitted = er - epsContriRemitted;
+    const differs = Math.abs(epfContriRemitted - Math.round(epfWages * 0.12)) > 1 || Math.abs(er - Math.round(epfWages * 0.12)) > 1;
     return {
       employeeId: e.id, name: e.name||sv.employeeId, uan: (e.uan||'').trim() || 'FILL_UAN',
       grossWages: Math.round(gross), epfWages, epsWages, edliWages,
       epfContriRemitted, epsContriRemitted, epfEpsDiffRemitted,
-      ncpDays: sv.lopDays||0, refundOfAdvances: 0,
+      ncpDays: sv.lopDays||0, refundOfAdvances: 0, differs,
     };
   });
 }
@@ -67105,6 +67236,8 @@ function downloadPfEcrFile(month){
   const safeName = (currentCompany.name||'Company').replace(/[^a-z0-9]+/gi,'_');
   downloadTextFile(lines.join('\r\n'), `${safeName}_PF_ECR_${month}.txt`.replace(/\s+/g,'_'), 'text/plain;charset=utf-8;');
   const missingUan = rows.filter(r=>r.uan==='FILL_UAN').length;
+  const odd = rows.filter(r=>r.differs).map(r=>r.name);
+  if(odd.length) toast(`Please check before you upload: the PF of ${odd.slice(0,3).join(', ')}${odd.length>3 ? ` and ${odd.length-3} more` : ''} is not 12% of the PF wages. The file has the amounts of the payslips.`, {type:'warning', duration:12000});
   toast(`PF ECR file downloaded for ${rbMon(month)} — ${rows.length} employee${rows.length===1?'':'s'}${missingUan?`, ${missingUan} missing UAN (search "FILL_UAN" before uploading)`:''}`, {type: missingUan?'warning':'success'});
 }
 function esiContributionRowsForMonth(month){
@@ -67114,7 +67247,7 @@ function esiContributionRowsForMonth(month){
     const gross = r2((sv.basic||0)+(sv.hra||0)+(sv.allowances||0)+(sv.bonus||0));
     return {
       employeeId: e.id, name: e.name||sv.employeeId, esiNumber: (e.esiNumber||'').trim() || 'FILL_ESI_NUMBER',
-      noOfDays: sv.payableDays||sv.totalDaysInMonth||0, totalWages: Math.round(gross),
+      noOfDays: sv.payableDays!=null ? sv.payableDays : sv.totalDaysInMonth||0, totalWages: Math.round(gross),
       employeeContrib: Math.round(sv.esi||0), reasonCode: (sv.esi||0)>0 ? '0' : '1',
     };
   });
@@ -67143,7 +67276,8 @@ async function voidPayslip(salaryVoucherId){
   const e = state.employees.find(x=>x.id===sv.employeeId);
   const ok = await rbAsk(`Void the ${sv.month} payslip for ${e?e.name:'this former employee'}? This deletes the linked voucher and restores any loan EMI it recovered.\n\nThis cannot be undone.`, { ok:'Void it', no:'Keep it', danger:true });
   if(!ok) return;
-  state.vouchers = state.vouchers.filter(v=>v.id!==sv.voucherId);
+  if(sv.payVoucherId && rbLockStop(sv.payVoucherId)) return;
+  state.vouchers = state.vouchers.filter(v=>v.id!==sv.voucherId && (!sv.payVoucherId || v.id!==sv.payVoucherId));
   await saveVouchers();
   if(sv.loanDeduction>0){
     reverseLoanRecovery(sv.employeeId, sv.loanDeduction);
@@ -68214,6 +68348,7 @@ function attachHandlers(){
     document.getElementById('faOpenDep')?.addEventListener('input', e=> fixedAssetDraft.openingDep = e.target.value);
     document.getElementById('assetExportBtn')?.addEventListener('click', rbFaExport);
     document.querySelectorAll('[data-asset-history]').forEach(el=>el.addEventListener('click', ()=>{ rbFaHist = el.dataset.assetHistory; modal = 'assetHistory'; render(); }));
+    document.querySelectorAll('[data-asset-year]').forEach(el=>el.addEventListener('click', async ()=>{ if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; } el.disabled = true; const [id, fy] = el.dataset.assetYear.split('|'); await postDepreciationForFY(id, fy); render(); }));
     document.querySelectorAll('[data-asset-back]').forEach(el=>el.addEventListener('click', async ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const a = state.fixedAssets.find(x=>x.id===el.dataset.assetBack); if(!a) return;
@@ -68223,7 +68358,7 @@ function attachHandlers(){
     document.querySelectorAll('[data-edit-asset]').forEach(el=>el.addEventListener('click', ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
       const a = state.fixedAssets.find(x=>x.id===el.dataset.editAsset), x = rbFaBooks().rows.get(a.id); if(!a) return;
-      fixedAssetDraft = { id:a.id, name:a.name, ledgerId:a.ledgerId, cost:a.cost, purchaseDate:a.purchaseDate, usefulLifeYears:a.usefulLifeYears, method:a.method, salvageValue:a.salvageValue||0, openingDep:x && x.opening || '' };
+      fixedAssetDraft = { id:a.id, name:a.name, ledgerId:a.ledgerId, cost:a.cost, purchaseDate:a.purchaseDate, usefulLifeYears:a.usefulLifeYears, method:a.method, salvageValue:a.salvageValue||0, openingDep:a.openingDep || '', shown:x && x.guess ? x.opening : 0 }; // h146: a worked-out amount is shown, never stored
       render(); const f=document.getElementById('faName'); if(f){ try{ f.scrollIntoView({block:'center'}); f.focus(); }catch(e){} }
     }));
     document.getElementById('faPurchaseDate')?.addEventListener('change', e=> fixedAssetDraft.purchaseDate = e.target.value);
@@ -68766,6 +68901,7 @@ function attachHandlers(){
     document.getElementById('payrollMonthInput')?.addEventListener('change', e=>{ payrollMonth = e.target.value; payrollLopDays = {}; render(); });
     document.getElementById('payrollPayFromInput')?.addEventListener('change', e=>{ payrollPayFromLedgerId = e.target.value; });
     document.querySelectorAll('[data-pay-auth]').forEach(el => el.addEventListener('change', async () => { if(!el.value) return; if(await uaeSaveCompanyFields({ payrollLedgers:{ ...(currentCompany.payrollLedgers || {}), [el.dataset.payAuth]:el.value } })){ toast('Saved'); render(); const d = document.querySelector('.pay-auth'); if(d) d.open = true; } }));
+    document.querySelectorAll('[data-sal-paid]').forEach(el=>el.addEventListener('click', ()=>{ el.disabled = true; rbSalPaid(el.dataset.salPaid).finally(()=>{ el.disabled = false; }); }));
     document.getElementById('payslipYearFilter')?.addEventListener('change', e=>{ payslipYearFilter = e.target.value; render(); });
     document.getElementById('downloadPayrollBtn')?.addEventListener('click', ()=>{
       const month = document.getElementById('payrollDownloadMonth').value;
@@ -68796,7 +68932,8 @@ function attachHandlers(){
     });
     document.getElementById('generatePayrollBtn')?.addEventListener('click', async ()=>{
       if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
-      if(!payrollPayFromLedgerId){ toast('Add a Bank or Cash ledger first (Accounts tab).'); return; }
+      if(!payrollPayFromLedgerId) payrollPayFromLedgerId = '__due';
+      const later = payrollPayFromLedgerId==='__due';
       const [y,m] = payrollMonth.split('-').map(Number);
       const voucherDate = rbLocalYMD(new Date(y, m, 0)); // last day of the month
       if(currentCompany.lockDate && voucherDate <= currentCompany.lockDate){
@@ -68806,7 +68943,7 @@ function attachHandlers(){
       if(rbBeforeBooks(voucherDate)){ toast(rbBeforeSay(voucherDate), { type:'error', duration:9000 }); return; }
       if(rbFarAhead(voucherDate) && !(await rbFarOk([voucherDate]))) return;
       const alreadyPaid = new Set(state.salaryVouchers.filter(sv=>sv.month===payrollMonth).map(sv=>sv.employeeId));
-      const eligible = state.employees.filter(e=>e.active!==false && !alreadyPaid.has(e.id) && !(typeof giPaidByRuns==='function' && giPaidByRuns(e)));
+      const eligible = state.employees.filter(e=>e.active!==false && !rbPayDays(e, payrollMonth).later && !alreadyPaid.has(e.id) && !(typeof giPaidByRuns==='function' && giPaidByRuns(e)));
       if(!eligible.length){ toast('Everyone active has already been paid for this month'); return; }
       const totalDaysThisMonth = daysInPayrollMonth(payrollMonth);
       // The shared Employee Salary ledger is created once, the very first time payroll is ever run --
@@ -68815,10 +68952,10 @@ function attachHandlers(){
       let anyLedgerCreated = salaryLedgerJustCreated;
       let anyLoanTouched = false;
       const now = new Date().toISOString(), K = rbKeep('salaryVouchers', 'employeeLoans');
+      const payTo = later ? ensureLedgerByName(SALARY_PAYABLE_LEDGER_NAME, 'curl').ledger.id : payrollPayFromLedgerId;
       const gb = document.getElementById('generatePayrollBtn'); if(gb) gb.disabled = true;
       eligible.forEach(e=>{
-        const lopDays = Math.max(0, Number(payrollLopDays[e.id])||0);
-        const payableDays = Math.max(0, totalDaysThisMonth-lopDays);
+        const PD = rbPayDays(e, payrollMonth), lopDays = PD.lop, payableDays = PD.days;
         const p = proratedSalaryFigures(e, payableDays, totalDaysThisMonth);
         const loanEmi = Math.min(employeeLoanEmiDue(e.id), p.netPay);
         const takeHome = r2(p.netPay - loanEmi);
@@ -68828,7 +68965,7 @@ function attachHandlers(){
         rbPayDetail(sal, e.id, payrollMonth);
         const entries = [
           {ledgerId: salariesLedger.id, dr: r2(p.gross), cr:0},
-          {ledgerId: payrollPayFromLedgerId, dr:0, cr: takeHome},
+          {ledgerId: payTo, dr:0, cr: takeHome},
         ];
         rbPayPosts(sal).forEach(([id, amt])=> entries.push({ledgerId: id, dr:0, cr: amt}));
         if(loanEmi>0){
@@ -68843,7 +68980,7 @@ function attachHandlers(){
           if(contribExp.created) anyLedgerCreated = true;
           entries.push({ledgerId: contribExp.ledger.id, dr: employerContribTotal, cr:0});
         }
-        const lopNote = lopDays>0 ? ` — LOP ${lopDays}d, payable ${payableDays}/${totalDaysThisMonth}` : '';
+        const lopNote = lopDays>0 ? ` — LOP ${lopDays}d, payable ${payableDays}/${totalDaysThisMonth}` : PD.before ? ` — joined ${rbDate(e.joinDate)}, payable ${payableDays}/${totalDaysThisMonth}` : '';
         const v = { id: uid('v'), date: voucherDate, type:'Journal', narration:`Salary - ${e.name}${e.code?' ('+e.code+')':''} - ${rbMon(payrollMonth)}${lopNote}`, entries, createdAt: now };
         state.vouchers.push(v);
         state.salaryVouchers.push({
@@ -68852,7 +68989,7 @@ function attachHandlers(){
           ...sal, loanDeduction: loanEmi,
           lopDays, payableDays, totalDaysInMonth: totalDaysThisMonth,
           netPay: takeHome, voucherId: v.id, generatedAt: now,
-          payFromLedgerId: payrollPayFromLedgerId,
+          payFromLedgerId: payTo, ...(later && takeHome > 0 ? { unpaid:true } : {}),
         });
       });
       await saveVouchers(K); // the payslips, the loan recoveries and any new ledger are in the same write
@@ -69195,13 +69332,15 @@ function attachHandlers(){
         toast(`Vouchers dated on or before ${rbDate(currentCompany.lockDate)} are locked. Change the lock from Edit Company before deleting this.`);
         return;
       }
+      if(await rbPayEntryDelete(id)) return; // h146: a loan, a settlement or the payment of a salary
       const linkedPayslip = state.salaryVouchers.find(sv=>sv.voucherId===id);
       if(linkedPayslip){
+        if(linkedPayslip.payVoucherId && rbLockStop(linkedPayslip.payVoucherId)) return;
         // Payroll deletes cascade into payslip + loan-EMI reversal — safer to keep the explicit
         // confirm here rather than promise a one-click undo across all three records.
         const ok = await rbAsk(`This is a payroll voucher dated ${rbDate(v.date)} for ₹${fmt(voucherAmount(v))}. Deleting it will also remove that payslip record (and restore any loan EMI it recovered).\n\nThis cannot be undone.`, { ok:'Delete voucher', no:'Keep it', danger:true });
         if(!ok) return;
-        state.vouchers = state.vouchers.filter(x=>x.id!==id);
+        state.vouchers = state.vouchers.filter(x=>x.id!==id && (!linkedPayslip.payVoucherId || x.id!==linkedPayslip.payVoucherId));
         await saveVouchers();
         if(state.taxDeductions.some(t=>t.voucherId===id)){
           state.taxDeductions = state.taxDeductions.filter(t=>t.voucherId!==id);
@@ -70482,12 +70621,14 @@ function attachHandlers(){
       const rateRaw = document.getElementById('quickItemRate').value;
       const openQtyRaw = document.getElementById('quickItemOpeningQty').value;
       const openRateRaw = document.getElementById('quickItemOpeningRate').value;
+      const noStock = !!document.getElementById('quickItemNoStock')?.checked;
       if(!name){ toast('Enter an item name'); return; }
-      const item = { id: uid('it'), name, group, unit };
+      if(rbAskOpenRate(noStock, openQtyRaw, openRateRaw, 'quickItemOpeningRate')) return;
+      const item = { id: uid('it'), name, group, unit, ...(noStock ? { noStock:true } : {}) };
       if(gstRaw !== '') item.gstRate = Number(gstRaw);
       if(rateRaw !== '') item.rate = Number(rateRaw);
-      if(openQtyRaw !== '') item.openingQty = Number(openQtyRaw);
-      if(openRateRaw !== '') item.openingRate = Number(openRateRaw);
+      if(!noStock && openQtyRaw !== '') item.openingQty = Number(openQtyRaw);
+      if(!noStock && openRateRaw !== '') item.openingRate = Number(openRateRaw);
       state.items.push(item);
       e.target.disabled = true; e.target.textContent = 'Creating…'; // micro-interaction: same "in flight" feedback as the voucher Save button
       await saveItems();
@@ -71099,6 +71240,8 @@ function attachHandlers(){
         warehouseId: adjWarehouseId,
         createdAt: new Date().toISOString(),
       };
+      const adjItem = state.items.find(i=>i.id===stockAdjustItemId);
+      if(qty>0 && !(Number(rateRaw)>0) && adjItem && !(stockSummaryForItem(adjItem).avgCost>0) && !(rbOpenCost(adjItem)>0) && !stockMovementForItem(adjItem.id).some(m=>m.rate>0)){ toast('Enter the rate: what one piece cost you. This item has no cost yet.', {type:'error'}); document.getElementById('stockAdjRate')?.focus(); return; }
       // Rate only matters for stock increases (it's the cost basis FIFO/WAvg will use) — never saved for decreases.
       if(qty>0 && rateRaw && Number(rateRaw)>0) adjEntry.rate = Number(rateRaw);
       state.stockAdjustments.push(adjEntry);
@@ -76770,6 +76913,7 @@ function uaeVatRow(v){
     else { const b = bucketOf(l); if(b==='sales' || b==='dinc'){ sb += c - d; incL = incL || l; } else if(['purch','dexp','iexp','fa'].includes(b)){ pb += d - c; expL = expL || l; } }
   }
   if(v.uaeVatSettle || v.uaeVatPay || settle) return null;
+  if(v.assetSale) sb = +v.assetSale.net || 0;
   const m = v.vat || {}; let t = m.t, kind;
   const rcmT = ['rcm_svc','rcm_dom','imp_goods'];
   if(Math.abs(ro) > 0.004 || Math.abs(ri) > 0.004 || rcmT.includes(t)){ kind = 'purchase'; if(!rcmT.includes(t)) t = 'rcm_svc'; }
@@ -78755,6 +78899,7 @@ function afVatRow(v){
     else { const b = bucketOf(l); if(b==='sales' || b==='dinc'){ sb += c - d; incL = incL || l; } else if(['purch','dexp','iexp','fa'].includes(b)){ pb += d - c; expL = expL || l; } }
   }
   if(v.afVatSettle || v.afVatPay || settle || v.afPayroll || v.afWhtPay) return null;
+  if(v.assetSale) sb = +v.assetSale.net || 0;
   const m = v.vat || {}, T = afVatTypes(v.date); let t = m.t, kind;
   if(Math.abs(ro) > 0.004 || Math.abs(ri) > 0.004 || t==='rcm_svc'){ kind = 'purchase'; t = 'rcm_svc'; }
   else if(t==='imp_goods'){ kind = 'purchase'; }
@@ -90230,7 +90375,7 @@ function giVatReturn(p){
       if(e.ledgerId===out) outMv -= d; else if(e.ledgerId===inp) inMv += d; else if(giIsIncomeL(l)) incomeNet -= d; else if(giIsExpenseL(l) || bucketOf(l)==='fa' || l.group==='stock') costNet += d; });
     const t = m ? TY[m.t] || {} : {}, acqVat = m && t.acq ? sign * (+m.vat || 0) : 0;
     b.b1 += outMv - acqVat; b.b2 += acqVat; b.b4 += inMv;
-    if(m){ b.n++; if(t.off) return; const net = sign * (+m.net || 0), side = ['Sales','Credit Note'].includes(v.type) ? 's' : 'p';
+    if(m){ b.n++; if(t.off) return; const net = sign * (+m.net || 0), side = v.assetSale || ['Sales','Credit Note'].includes(v.type) ? 's' : 'p';
       if(side==='s'){ b.b6 += net; b.gross += net + sign * (+m.vat || 0); if(m.t==='ni_eu_s') b.b8 += net; if(m.t==='eu_goods') b.e1 += net; if(m.t==='eu_svc') b.es1 += net; const k = String(m.rate); b.rtdS[k] = (b.rtdS[k] || 0) + net; }
       else { b.b7 += net; if(m.t==='ni_eu_p') b.b9 += net; if(m.t==='eu_acq') b.e2 += net; if(m.t==='eu_svc_in') b.es2 += net; if(m.t==='pa1') b.pa1 += net; if(m.t==='rc_svc') b.b6 += net; const k = String(m.rate); b.rtdP[k] = (b.rtdP[k] || 0) + net; } }
     else if(outMv || inMv){ if(incomeNet) { b.b6 += incomeNet; b.gross += incomeNet + outMv; } if(costNet) b.b7 += costNet; }
@@ -103941,7 +104086,7 @@ document.addEventListener('click', e => {
     const v = state.vouchers.find(x => x.id===del.dataset.deleteVoucher);
     const why = v && vxFiledLock(v);
     if(why){ e.preventDefault(); e.stopImmediatePropagation(); vxLockedToast(v, why); return; }
-    if(v){ vxDelStash.set(v.id, JSON.parse(JSON.stringify(v))); if(state.salaryVouchers.some(sv => sv.voucherId===v.id)) vxDelStash.set('payroll:' + v.id, true); }
+    if(v){ vxDelStash.set(v.id, JSON.parse(JSON.stringify(v))); if(rbPayEntry(v.id)) vxDelStash.set('payroll:' + v.id, true); }
     return;
   }
   const bulk = t.closest('[data-bulk-action="delete"][data-bulk-kind="voucher"]');
@@ -105694,7 +105839,7 @@ function prjCcs(p){ const out = new Set([p.ccId]); let n; do{ n = out.size; for(
 const prjWeight = (v, ids) => voucherCostCenterWeights(v).reduce((a, w) => a + (w.costCenterId && ids.has(w.costCenterId) ? w.weight : 0), 0);
 // The average price paid for an item (opening stock and everything that came in)
 function prjUnitCost(itemId){
-  const f = () => { const i = mfgItem(itemId); if(!i) return 0; let q = i.openingQty || 0, v = q * (i.openingRate!=null ? i.openingRate : i.rate || 0); for(const m of stockMovementForItem(itemId)) if(m.dir > 0 && m.type!=='Credit Note' && m.rate!=null){ q += m.qty; v += m.qty * m.rate; } return q > 0 ? v / q : i.openingRate || i.rate || 0; };
+  const f = () => { const i = mfgItem(itemId); if(!i) return 0; let q = i.openingQty || 0, v = q * (rbOpenCost(i) || 0); for(const m of stockMovementForItem(itemId)) if(m.dir > 0 && m.type!=='Credit Note' && m.rate!=null){ q += m.qty; v += m.qty * m.rate; } return q > 0 ? v / q : i.openingRate || 0; };
   return rbMemo ? rbMemoGet('prjuc|' + itemId, f) : f();
 }
 /* Income and costs come from the vouchers tagged with the project. Items it used from stock (issued, or sold on its
@@ -110851,7 +110996,7 @@ function hpRef(cid){ return db.collection(HP.copies.has(cid) ? 'teambooks' : 'co
 function hpActive(){ return !!(currentCompany && ((HP.cur && HP.cur.cid===currentCompany.id) || HP.copies.has(currentCompany.id))); }
 const hpSum = id => typeof id==='string' && id.startsWith('hpsum_');
 // an entry that belongs to Payroll, or the monthly line that stands for such entries
-function hpLinked(id){ return hpSum(id) || (state.salaryVouchers || []).some(sv => sv.voucherId===id); }
+function hpLinked(id){ return hpSum(id) || !!rbPayEntry(id); }
 const HP_SAY = 'This line is the total of the month’s salary entries. Someone who can see Payroll has to change them.';
 
 // ---- what belongs to payroll in these books
@@ -111575,8 +111720,8 @@ const RB_VIEW = {
   payroll(M){
     const go = document.getElementById('generatePayrollBtn'), mo = document.getElementById('payrollMonthInput'), t = go && go.closest('.panel-body').querySelector('table'); if(!go || !mo || !t || M.querySelector('.pr-step')) return; const st = (n, l, s) => rbEl(`<h3 class="pr-step"><i>${n}</i><span>${l}<small>${s}</small></span></h3>`), body = go.closest('.panel-body'), sum = body.querySelector('.run-summary');
     body.querySelector('.row').before(st(1, 'Month and bank', 'Which month, and where the money comes from')); const w = t.closest('.table-scroll') || t; w.before(st(2, 'Unpaid leave', 'Type the unpaid days, if there are any'));
-    const pf = document.getElementById('payrollPayFromInput'), led = pf && pf.value && ledgerOf(pf.value), bal = led ? ledgerBalance(led.id) : 0, pend = [...t.rows].filter(r => r.querySelector('[data-lop-employee]:not([disabled])')), dim = new Date(+mo.value.slice(0, 4), +mo.value.slice(5, 7), 0).getDate();
-    const tot = r2(pend.reduce((a, r) => { const i = r.querySelector('[data-lop-employee]'), e = state.employees.find(x => x.id===i.dataset.lopEmployee); if(!e) return a; const p = proratedSalaryFigures(e, Math.max(0, dim - Math.max(0, +i.value || 0)), dim); return a + p.netPay - Math.min(employeeLoanEmiDue(e.id), p.netPay); }, 0)), ok = (g, x) => `<li class="${g ? 'is-ok' : 'is-bad'}">${rbIc(g ? 'tick' : 'warn')}<span>${x}</span></li>`;
+    const pf = document.getElementById('payrollPayFromInput'), led = pf && pf.value && pf.value!=='__due' && ledgerOf(pf.value), bal = led ? ledgerBalance(led.id) : 0, pend = [...t.rows].filter(r => r.querySelector('[data-lop-employee]:not([disabled])')), dim = new Date(+mo.value.slice(0, 4), +mo.value.slice(5, 7), 0).getDate();
+    const tot = r2(pend.reduce((a, r) => { const i = r.querySelector('[data-lop-employee]'), e = state.employees.find(x => x.id===i.dataset.lopEmployee); if(!e) return a; const p = proratedSalaryFigures(e, rbPayDays(e, mo.value, +i.value || 0).days, dim); return a + p.netPay - Math.min(employeeLoanEmiDue(e.id), p.netPay); }, 0)), ok = (g, x) => `<li class="${g ? 'is-ok' : 'is-bad'}">${rbIc(g ? 'tick' : 'warn')}<span>${x}</span></li>`;
     const chk = rbEl(`<ul class="pr-check">${ok(pend.length, pend.length ? `${pend.length} to pay, ${rbM(tot)} in all` : 'Everyone is already paid for this month')}${led && pend.length ? ok(bal - tot > -0.005, `${escapeHtml(led.name)}: ${rbM(r2(bal - tot))} after paying`) : ''}${mo.value > aiToday().slice(0, 7) ? ok(false, 'This month has not started yet') : ''}</ul>`); go.before(st(3, 'Check', 'One last look before it is posted'), ...(sum ? [sum] : []), chk, st(4, 'Pay', 'Posts one entry for each person and makes the payslips'));
   },
   reconcile(M){ // the bank on one side, the books on the other
