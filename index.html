@@ -17974,8 +17974,12 @@ function rbKeepBack(K, now){
 const rbAmt = x => x==null || x==='' ? 0 : Number(x);
 // Amounts are kept to the decimals of the currency. 0.1 + 0.2 is stored as 0.3, and when several lines are rounded the
 // cent that is left over goes to the largest line of the short side, so equal sides stay equal.
+const rbDp = () => Math.max(2, Number(currentCompany && currentCompany.decimalPlaces) || 0), rbHalf = () => 0.5 / 10 ** rbDp(); // half of the smallest coin: less than this is no difference
+// Tax of a bill: every head is rounded once, and the total is the sum of the rounded lines (h146).
+const rbRd = x => Math.round((Number(x) || 0) * 100 + 1e-7) / 100;
+function rbGstOf(net, rate, intra){ const n = rbRd(net), h = intra ? rbRd(net * rate / 200) : 0, i = intra ? 0 : rbRd(net * rate / 100), tax = rbRd(h * 2 + i); return { net:n, c:h, s:h, i, tax, total:rbRd(n + tax) }; }
 function rbTidyLines(E, most){
-  const dp = Math.max(2, Number(currentCompany && currentCompany.decimalPlaces) || 0), P = 10 ** dp, sum = k => E.reduce((s, e) => s + rbAmt(e[k]), 0), even = Math.abs(sum('dr') - sum('cr')) < 0.005; let hit = false;
+  const dp = rbDp(), P = 10 ** dp, sum = k => E.reduce((s, e) => s + rbAmt(e[k]), 0), even = Math.abs(sum('dr') - sum('cr')) < rbHalf(); let hit = false;
   for(const e of E) for(const k of ['dr', 'cr']) if(typeof e[k]==='number' && Number.isFinite(e[k])){ const t = Number(e[k].toFixed(dp)); if(t!==e[k]){ e[k] = t; hit = true; } }
   if(!(hit && even) && !most) return;
   const units = k => E.reduce((s, e) => s + Math.round(rbAmt(e[k]) * P), 0), d = units('dr') - units('cr'); if(!d || Math.abs(d) > E.length) return;
@@ -18053,9 +18057,10 @@ function rbVoucherWrong(v, wasRaw, L){
   if(lock && (v.date <= lock || (was && was.date <= lock))) return `entries dated on or before ${lock} are locked`;
   if(E.some(e => !Number.isFinite(rbAmt(e.dr)) || !Number.isFinite(rbAmt(e.cr)))) return 'an amount is not a valid number';
   if(!hpActive() && E.some(e => !L.has(e.ledgerId))) return 'one of its ledgers does not exist any more';
-  rbTidyLines(E);
+  const typed = E.some(e => rbAmt(e.dr) || rbAmt(e.cr)); rbTidyLines(E);
   const dr = E.reduce((s, e) => s + rbAmt(e.dr), 0), cr = E.reduce((s, e) => s + rbAmt(e.cr), 0);
-  return Math.abs(dr - cr) < 0.005 ? '' : `the two sides are not equal: debit ${fmtN(dr)}, credit ${fmtN(cr)}`;
+  if(typed && !E.some(e => rbAmt(e.dr) || rbAmt(e.cr))) return 'the amount is smaller than the smallest coin, so it would be stored as 0';
+  return Math.abs(dr - cr) < rbHalf() ? '' : `the two sides are not equal: debit ${fmtN(dr)}, credit ${fmtN(cr)}`;
 }
 function rbVBack(B, job){
   // a save that is still on its way and was started earlier keeps what it holds
@@ -18210,8 +18215,9 @@ function rbFormTop(){
 function rbSaveVoucherForm(form, F, x){ return rbForm.run = rbFormSave(form, F, x); }
 async function rbFormSave(form, F, x){
   const co = currentCompany, cid = co.id, B = rbVB.cur, park = x.park, now = new Date().toISOString(), old = F.id ? state.vouchers.find(v => v.id===F.id) : null, before = old ? voucherAuditSnapshot(old) : null;
-  const id = F.id || rbFormId(form, park ? 'pv' : 'v'), v = { id, date:F.date, type:x.type, narration:F.narration, entries:x.entries, createdAt:(old && old.createdAt) || now };
+  const wait = park && old && state.pendingVouchers.find(p => p.editOf===F.id && p.submittedBy===currentUser.id), id = park && old ? (wait ? wait.id : rbFormId(form, 'pv')) : F.id || rbFormId(form, park ? 'pv' : 'v'), v = { id, date:F.date, type:x.type, narration:F.narration, entries:x.entries, createdAt:(old && old.createdAt) || now };
   if(F.id) v.updatedAt = now;
+  if(park && old) Object.assign(v, { editOf:F.id, editWas:voucherAmount(old) });
   if(park) Object.assign(v, { submittedBy:currentUser.id, submittedByName:currentUser.name || currentUser.username, submittedAt:now });
   if(x.items) v.items = x.items;
   if(x.foreignTotal!=null){ v.currency = F.currency; v.fxRate = x.fx; v.foreignAmount = x.foreignTotal; }
@@ -18260,7 +18266,7 @@ async function rbFormSave(form, F, x){
   if(park){
     const text = `${x.type} voucher for ₹${fmt(amount)} submitted for approval by ${currentUser.name || currentUser.username}`;
     if(here) logAutomation('⏳', text); else rbLate(cid, 'automationLog', { id:uid('al'), at:new Date().toISOString(), icon:'⏳', text });
-    toast(here ? 'Submitted for approval — an approver needs to review this before it posts' : `Submitted for approval in ${co.name}`, { type:'success' });
+    toast(here && old ? 'The change waits for approval. Until then the voucher stays as it was' : here ? 'Submitted for approval — an approver needs to review this before it posts' : `Submitted for approval in ${co.name}`, { type:'success' });
     if(here && typeof dxAutoPostApproval==='function') dxAutoPostApproval(v);
   } else {
     if(here){ rbForm.ctx = ctx; try{ logVoucherAudit(F.id ? 'update' : 'create', id, before, voucherAuditSnapshot(v)); } finally { rbForm.ctx = null; } }
@@ -19669,6 +19675,13 @@ function voucherNeedsApproval(type, entries){
   const total = (entries||[]).reduce((sum,e)=>sum+(Number(e.dr)||0),0);
   return total >= (Number(s.threshold)||0);
 }
+// h146: a change of a stored voucher waits as well when it raises an amount, uses another ledger or becomes another type. A new text,
+// a new date or a lower amount doesn't.
+function rbEditNeedsApproval(old, type, entries){
+  if(!old || !voucherNeedsApproval(type, entries)) return false; if(old.type!==type) return true;
+  const sum = E => { const m = {}; (E||[]).forEach(e => ['dr','cr'].forEach(k => { const a = Number(e[k])||0; if(a) m[k + e.ledgerId] = (m[k + e.ledgerId]||0) + a; })); return m; }, a = sum(old.entries), b = sum(entries);
+  return Object.keys(b).some(k => b[k] > (a[k]||0) + rbHalf());
+}
 // Whether currentUser is allowed to approve/reject pending vouchers for the open company -- the same
 // admin/support "checker" boundary as voucherNeedsApproval() above.
 function canApproveVouchers(){ return !!(currentUser && (currentUser.role==='admin' || currentUser.role==='support')); }
@@ -19682,6 +19695,9 @@ async function approvePendingVoucher(pvId){
     toast(`Can't post — vouchers dated on or before ${rbDate(currentCompany.lockDate)} are locked.`);
     return;
   }
+  const at = pv.editOf ? state.vouchers.findIndex(x=>x.id===pv.editOf) : -1, was = at > -1 ? state.vouchers[at] : null;
+  if(pv.editOf && !was){ toast('The voucher this change belongs to is no longer in the books. Reject the change instead.', {type:'error', duration:9000}); return; }
+  if(was && ((currentCompany.lockDate && was.date <= currentCompany.lockDate) || vxFiledLock(was))){ toast("The voucher this change belongs to is locked, so it can't be changed.", {type:'error', duration:9000}); return; }
   const c = rbCopy(pv), K = rbKeep('pendingVouchers'); // its own copy: what happens to the waiting one no longer matters
   const v = { id: 'v_' + c.id, date: c.date, type: c.type, narration: c.narration, entries: c.entries, createdAt: new Date().toISOString(), approvedBy: currentUser.id, approvedByName: currentUser.name||currentUser.username, submittedBy: c.submittedBy, submittedByName: c.submittedByName };
   if(c.items) v.items = c.items;
@@ -19689,15 +19705,19 @@ async function approvePendingVoucher(pvId){
   if(c.costCenterId) v.costCenterId = c.costCenterId;
   if(c.channel) v.channel = c.channel;
   if(c.arp) v.arp = c.arp;
+  if(c.vat) v.vat = c.vat;
+  if(c.costAllocations) v.costAllocations = c.costAllocations;
+  const before = was ? voucherAuditSnapshot(was) : null;
+  if(was){ v.id = was.id; v.createdAt = was.createdAt; v.updatedAt = new Date().toISOString(); if(was.pos===true) v.pos = true; if(was.arp) v.arp = was.arp; }
   // posted and taken off the waiting list in one write: both happen or neither
-  if(!state.vouchers.some(x=>x.id===v.id)) state.vouchers.push(v);
+  if(was) state.vouchers[at] = v; else if(!state.vouchers.some(x=>x.id===v.id)) state.vouchers.push(v);
   state.pendingVouchers.splice(idx,1);
   try{ if(!(await saveVouchers(K))) return; }
   catch(e){ if(!e || !e.rbSave) throw e; if(!e.moved) renderCurrentScreen(); return; }
   if(typeof vxApprovingPv!=='undefined') vxApprovingPv = pvId;
-  logVoucherAudit('create', v.id, null, voucherAuditSnapshot(v));
-  logAutomation('✅', `Approved ${c.type} voucher for ₹${fmt(c.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${c.submittedByName||'a user'})`);
-  toast('✓ Voucher approved and posted', {type:'success'});
+  logVoucherAudit(was ? 'update' : 'create', v.id, before, voucherAuditSnapshot(v));
+  logAutomation('✅', `Approved ${was ? 'the change of a ' : ''}${c.type} voucher for ₹${fmt(c.entries.reduce((s,e)=>s+(Number(e.dr)||0),0))} (submitted by ${c.submittedByName||'a user'})`);
+  toast(was ? '✓ Change approved, the voucher is updated' : '✓ Voucher approved and posted', {type:'success'});
   renderCurrentScreen();
 }
 async function rejectPendingVoucher(pvId){
@@ -19887,8 +19907,9 @@ function approvalsModal(opts={}){
             <summary style="cursor:pointer;font-size:13px;font-weight:600;">⚙ Approval Rules</summary>
             <div style="padding:10px 0 4px;">
               <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:8px;">
-                <input type="checkbox" id="approvalEnabledChk" ${s.enabled?'checked':''}> Require approval for new vouchers entered by regular ('User') accounts
+                <input type="checkbox" id="approvalEnabledChk" ${s.enabled?'checked':''}> Require approval for vouchers entered by regular ('User') accounts
               </label>
+              <p class="muted" style="font-size:12px;margin:-4px 0 10px;">New vouchers wait, and changes that raise an amount or use another ledger. Deleting doesn't wait, but the edit history keeps it.</p>
               <div class="field" style="max-width:200px;"><label>Threshold amount (₹)</label><input type="number" id="approvalThresholdInput" value="${s.threshold||0}" min="0" step="100"></div>
               <div class="field"><label>Applies to voucher types (none checked = all types)</label>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -19903,6 +19924,7 @@ function approvalsModal(opts={}){
               <div class="panel-body" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
                 <div>
                   <div><strong>${vtypeBadge(pv.type)}</strong> <span style="font-size:13px;">₹${fmt(pv.entries.reduce((s2,e)=>s2+(Number(e.dr)||0),0))}</span> <span class="muted" style="font-size:12px;">dated ${rbDate(pv.date)}</span></div>
+                  ${pv.editOf ? `<div style="font-size:12px;margin-top:4px;"><b>Change of a stored voucher</b>: ₹${fmt(pv.editWas||0)} → ₹${fmt(voucherAmount(pv))}</div>` : ''}
                   <div class="muted" style="font-size:12px;margin-top:2px;">${escapeHtml(pv.narration||'')}</div>
                   <div class="muted" style="font-size:12px;margin-top:4px;">${pv.entries.map(e=>{const l=ledgerOf(e.ledgerId);return `${l?escapeHtml(l.name):'?'} ${e.dr?'Dr ₹'+fmt(e.dr):'Cr ₹'+fmt(e.cr)}`;}).join(', ')}</div>
                   <div class="muted" style="font-size:12px;margin-top:4px;">Submitted by ${escapeHtml(pv.submittedByName||'a user')} · ${fmtTimestamp(pv.submittedAt)}</div>
@@ -22154,14 +22176,11 @@ function entriesForRecurring(type, ledgerA, ledgerB, amt){
 // (taxable value), plus CGST+SGST (intrastate) or IGST (interstate) on top.
 function entriesForRecurringSales(t){
   const items = t.items||[];
-  const amt = itemsSubtotal(items);
-  const rate = Number(t.gstRate)||0;
-  const taxVal = r2(amt*rate/100);
-  const total = r2(amt+taxVal);
-  const entries = [{ledgerId:t.partyLedgerId, dr:total, cr:0}, {ledgerId:t.taxableLedger, dr:0, cr:r2(amt)}];
+  const x = rbGstOf(itemsSubtotal(items), Number(t.gstRate)||0, t.gstSupply==='intra'), taxVal = x.tax;
+  const entries = [{ledgerId:t.partyLedgerId, dr:x.total, cr:0}, {ledgerId:t.taxableLedger, dr:0, cr:x.net}];
   if(t.gstSupply==='intra' && taxVal>0){
-    entries.push({ledgerId:'l_ocgst', dr:0, cr:r2(taxVal/2)});
-    entries.push({ledgerId:'l_osgst', dr:0, cr:r2(taxVal/2)});
+    entries.push({ledgerId:'l_ocgst', dr:0, cr:x.c});
+    entries.push({ledgerId:'l_osgst', dr:0, cr:x.s});
   } else if(taxVal>0){
     entries.push({ledgerId:'l_oigst', dr:0, cr:taxVal});
   }
@@ -51163,7 +51182,7 @@ function wireGhostAmountInput(){
     e.preventDefault();
     vform.single.amount = v;
     updateSingleEntryPreview();
-    input.value = v;
+    input.value = v; input.select(); // the next key replaces it, the next Tab goes on
     holder.innerHTML=''; holder.dataset.value='';
   });
   holder.addEventListener('click', ()=>{
@@ -51775,8 +51794,8 @@ function rbCalcMake(real){
   }
   if(k==='us') return usCalcMake();
   if(k==='gi') return giCalcMake(real);
-  const g = vform.gst, rate = Number(g.rate)||0, cost = !!rbNoTax(vform.date) && !rbCalcSale(), taxVal = cost ? 0 : n.net*rate/100, amt = cost ? r2(n.net*(1 + rate/100)) : n.net, total = amt+taxVal, T = vform.type, L = [];
-  const tax = (dr, a, b, c) => { if(!(taxVal > 0)) return; (g.supply==='intra' ? [[a, taxVal/2], [b, taxVal/2]] : [[c, taxVal]]).forEach(([id, v]) => L.push({ ledgerId:id, dr:dr ? v : 0, cr:dr ? 0 : v })); };
+  const g = vform.gst, rate = Number(g.rate)||0, cost = !!rbNoTax(vform.date) && !rbCalcSale(), X = rbGstOf(n.net, cost ? 0 : rate, g.supply==='intra'), taxVal = X.tax, amt = cost ? rbRd(n.net*(1 + rate/100)) : X.net, total = rbRd(amt+taxVal), T = vform.type, L = [];
+  const tax = (dr, a, b, c) => { if(!(taxVal > 0)) return; (g.supply==='intra' ? [[a, X.c], [b, X.s]] : [[c, X.i]]).forEach(([id, v]) => L.push({ ledgerId:id, dr:dr ? v : 0, cr:dr ? 0 : v })); };
   // a sale or a purchase return: the party first; a purchase or a sales return: the goods first (row 1 = debit, row 2 = credit, then the tax)
   if(T==='Sales' || T==='Debit Note') L.push({ ledgerId:g.party, dr:total, cr:0 }, { ledgerId:g.taxableLedger, dr:0, cr:amt });
   else L.push({ ledgerId:g.taxableLedger, dr:amt, cr:0 }, { ledgerId:g.party, dr:0, cr:total });
@@ -51887,7 +51906,7 @@ function voucherFormIssues(){
 
   if(voucherEntryMode() === 'single'){
     const s = vform.single || {};
-    const amt = Number(s.amount) || 0;
+    const amt = Number((Number(s.amount) || 0).toFixed(rbDp()));
     const nameA = vform.type === 'Contra' ? 'From account' : 'Cash/Bank account';
     const nameB = vform.type === 'Payment' ? 'account you are paying' : vform.type === 'Receipt' ? 'account you received from' : 'To account';
     if(!s.ledgerA) add('todo', 'Pick the ' + nameA, '#singleA');
@@ -51903,15 +51922,15 @@ function voucherFormIssues(){
   let dr = 0, cr = 0, posted = 0;
   entries.forEach((e, i)=>{
     const a = Number(e.dr) || 0, b = Number(e.cr) || 0;
-    dr += a; cr += b;
+    dr += Number(a.toFixed(rbDp())); cr += Number(b.toFixed(rbDp()));
     if(a < 0 || b < 0) add('error', 'Line ' + (i + 1) + ': amounts can’t be negative', '.' + (a < 0 ? 'e-dr' : 'e-cr') + '[data-i="' + i + '"]', { row: i });
     if((a + b) > 0 && !e.ledgerId) add('error', 'A line has an amount but no ledger', '.e-ledger[data-i="' + i + '"]', { row: i, field:'rowLedger' });
     if(e.ledgerId && (a + b) > 0) posted++;
   });
-  const diff = Math.abs(dr - cr);
+  let diff = Math.abs(dr - cr); { const ln = entries.map(e => ({ dr:Number(e.dr) || 0, cr:Number(e.cr) || 0 })); rbTidyLines(ln); diff = Math.abs(ln.reduce((s, e) => s + e.dr - e.cr, 0)); } // as it will be stored
   if(dr === 0 && cr === 0){
     if(calc) rbCalcMiss(calc).forEach(x => add('todo', x.msg, x.focus)); else add('todo', 'Pick the ledgers and enter the amounts', null);
-  }else if(diff >= 0.005){
+  }else if(diff >= rbHalf()){
     const shortSide = dr > cr ? 'cr' : 'dr';
     add('error', (shortSide === 'cr' ? 'Credit' : 'Debit') + ' side is short by ₹' + fmt(diff), null, { field:'balance', shortSide, diff });
   }else if(posted < 2){
@@ -53530,13 +53549,7 @@ function draftInvoiceHTML(){
   if(!party){ toast('Select a customer in the GST Calculator first'); return null; }
   if(!items.length){ toast('Add at least one item in the GST Calculator first'); return null; }
 
-  const subtotal = itemsSubtotal(items);
-  const rate = Number(g.rate)||0;
-  const taxVal = r2(subtotal*rate/100);
-  const cgst = g.supply==='intra' ? r2(taxVal/2) : 0;
-  const sgst = g.supply==='intra' ? r2(taxVal/2) : 0;
-  const igst = g.supply==='intra' ? 0 : taxVal;
-  const total = subtotal+taxVal;
+  const { net:subtotal, c:cgst, s:sgst, i:igst, total } = rbGstOf(itemsSubtotal(items), Number(g.rate)||0, g.supply==='intra'); // the same figures as the stored lines
   // No saved voucher yet to number for real -- salesVoucherInvoiceNumber() falls back to
   // "one past every existing Sales voucher" for an id it doesn't recognize, which is exactly the
   // right preview number as long as nothing else is saved first (see buildInvoiceHTML's isDraft note).
@@ -53570,13 +53583,7 @@ function liveInvoicePreviewHTML(){
   const party = ledgerOf(g.party);
   if(!party) return null;
 
-  const subtotal = itemsSubtotal(items);
-  const rate = Number(g.rate)||0;
-  const taxVal = r2(subtotal*rate/100);
-  const cgst = g.supply==='intra' ? r2(taxVal/2) : 0;
-  const sgst = g.supply==='intra' ? r2(taxVal/2) : 0;
-  const igst = g.supply==='intra' ? 0 : taxVal;
-  const total = subtotal+taxVal;
+  const { net:subtotal, c:cgst, s:sgst, i:igst, total } = rbGstOf(itemsSubtotal(items), Number(g.rate)||0, g.supply==='intra'); // the same figures as the stored lines
   // Same "one past every existing Sales voucher" fallback draftInvoiceHTML() uses for an id
   // salesVoucherInvoiceNumber() doesn't recognize -- the right preview number as long as nothing
   // else is saved first.
@@ -55613,9 +55620,8 @@ function posAvatarColor(name){
 function posCartTotals(){
   const subtotal = itemsSubtotal(pos.items);
   const rate = Number(pos.gstRate)||0;
-  const taxVal = r2(subtotal*rate/100);
-  const total = r2(subtotal+taxVal);
-  return { subtotal, rate, taxVal, total };
+  const x = rbGstOf(subtotal, rate, !rbPosIntl() && pos.supply==='intra');
+  return { subtotal:x.net, rate, taxVal:x.tax, total:x.total };
 }
 // Re-renders just the cart's totals/change-due DOM after a qty or amount-tendered keystroke, so
 // typing a number doesn't lose input focus the way a full render() would -- same convention
@@ -69786,16 +69792,16 @@ function attachHandlers(){
       if(!drEntry){ toast('Pick a Purchase Accounts ledger on a Debit row first'); return; }
       if(!crEntry){ toast('Pick a Credit (Paid From) ledger first'); return; }
       const rate = Number(g.rate)||0, cost = !!rbNoTax(); // cost: GST can't be claimed, so it is part of what the goods cost
-      const taxVal = cost ? 0 : r2(amt*rate/100);
-      const total = r2(amt*(1 + rate/100));
+      const X = rbGstOf(amt, rate, g.supply==='intra'), taxVal = cost ? 0 : X.tax;
+      const total = cost ? rbRd(amt*(1 + rate/100)) : X.total;
       // Drop any GST lines a previous "Apply Items" click added, so re-applying after editing items
       // doesn't pile up duplicates -- everything else on the voucher (other Dr/Cr rows) is left as is.
       vform.entries = vform.entries.filter(e=> e===drEntry || e===crEntry || !['l_icgst','l_isgst','l_iigst'].includes(e.ledgerId));
       drEntry.dr = cost ? total : amt; drEntry.cr = 0;
       if(taxVal>0){
         if(g.supply==='intra'){
-          vform.entries.push({ledgerId:'l_icgst', dr:r2(taxVal/2), cr:0, side:'dr'});
-          vform.entries.push({ledgerId:'l_isgst', dr:r2(taxVal/2), cr:0, side:'dr'});
+          vform.entries.push({ledgerId:'l_icgst', dr:X.c, cr:0, side:'dr'});
+          vform.entries.push({ledgerId:'l_isgst', dr:X.s, cr:0, side:'dr'});
         } else {
           vform.entries.push({ledgerId:'l_iigst', dr:taxVal, cr:0, side:'dr'});
         }
@@ -69929,9 +69935,9 @@ function attachHandlers(){
       const dupWarning = duplicatePaymentWarningFor(effectiveType, entries, F.date, F.id);
       if(dupWarning && !await rbAsk(dupWarning + '\n\nSave anyway?', { ok:'Save anyway', no:'Go back' })) return;
       // Maker-checker: a new voucher that meets the company's approval threshold/type rules, entered by a plain 'user'
-      // account, waits in state.pendingVouchers instead of being posted -- see voucherNeedsApproval(). Edits to a voucher
-      // that is already posted (F.id set) are deliberately out of scope.
-      await rbSaveVoucherForm(form, F, { park: !F.id && voucherNeedsApproval(effectiveType, entries), type: effectiveType, entries, items: appliedItems, fx, foreignTotal, costs: costAllocationsToSave, tax: pendingTaxRecord });
+      // account, waits in state.pendingVouchers instead of being posted -- see voucherNeedsApproval(). A change of a stored
+      // voucher waits too when it raises an amount or uses another ledger -- see rbEditNeedsApproval().
+      await rbSaveVoucherForm(form, F, { park: F.id ? rbEditNeedsApproval(was, effectiveType, entries) : voucherNeedsApproval(effectiveType, entries), type: effectiveType, entries, items: appliedItems, fx, foreignTotal, costs: costAllocationsToSave, tax: pendingTaxRecord });
     });
     // The iframe above is freshly created by this render() with no content yet (and every full
     // render(), e.g. switching voucher type/mode, replaces it the same way) -- fill it in now rather
@@ -70457,10 +70463,13 @@ function attachHandlers(){
           }
         }
       }
-      quickLedgerFocus = null;
+      const at = quickLedgerFocus; quickLedgerFocus = null;
       modal = null;
       toast('✓ Ledger added', {type:'success'});
       render();
+      // the ledger is chosen: go on with the amount (h146)
+      const box = !at || view!=='voucher' ? null : at.type==='entry' ? document.querySelector(`.e-dr[data-i="${at.index}"]`) || document.querySelector(`.e-cr[data-i="${at.index}"]`) : at.type==='single' && vform.single.ledgerA && vform.single.ledgerB ? document.getElementById('singleAmount') : null;
+      if(box) setTimeout(()=>{ if(box.isConnected){ box.focus(); box.select(); } }, 0);
     });
   }
 
@@ -103079,12 +103088,12 @@ logVoucherAudit = (o => function(action, voucherId){
   const r = o.apply(this, arguments);
   if(vxInternalAudit) return r;
   try{
-    if(vxApprovingPv && action==='create'){
+    if(vxApprovingPv && (action==='create' || action==='update')){
       const pid = vxApprovingPv; vxApprovingPv = null;
       const s = vxStore(), pm = s.meta[pid];
       if(pm){
-        s.meta[voucherId] = Object.assign({}, pm, { fromPv: pid }); delete s.meta[pid];
-        vxAddNote(voucherId, '✓ Approved and posted', true);
+        const om = action==='update' ? s.meta[voucherId] || {} : {}; s.meta[voucherId] = Object.assign({}, om, pm, { fromPv: pid }); if(om.notes || pm.notes) s.meta[voucherId].notes = (om.notes || []).concat(pm.notes || []); delete s.meta[pid];
+        vxAddNote(voucherId, action==='update' ? '✓ Change approved' : '✓ Approved and posted', true);
         const nm = s.meta[voucherId];
         const req = nm.autoRevReq; delete nm.autoRevReq;
         Promise.resolve(req ? vxCreateReversal(voucherId, req) : null).then(() => vxSave());
@@ -103111,7 +103120,7 @@ savePendingVouchers = (o => async function(){
   const r = await o.apply(this, arguments);
   if(r===false) return r; // not stored: the note and the draft stay with the form
   try{
-    if(s && s.pvId && !s.editingId){
+    if(s && s.pvId){
       const pv = state.pendingVouchers.find(p => p.id===s.pvId);
       if(pv && !vxMeta(pv.id)){
         vxPendingSave = null;
@@ -103509,7 +103518,7 @@ function vxBulkTargets(){
   const ids = Array.from(bulkVoucherSelection || []);
   const out = { ok: [], skip: [] };
   ids.forEach(id => { const v = state.vouchers.find(x => x.id===id); if(!v) return;
-    const why = hpLinked(id) ? 'payroll' : (currentCompany.lockDate && v.date <= currentCompany.lockDate) ? 'locked period' : vxFiledLock(v) ? 'filed / IRN' : '';
+    const why = hpLinked(id) ? 'payroll' : (currentCompany.lockDate && v.date <= currentCompany.lockDate) ? 'locked period' : vxFiledLock(v) ? 'filed / IRN' : (vxOv && (vxOv.op || 'ledger')==='ledger' && voucherNeedsApproval(v.type, v.entries)) ? 'needs approval' : '';
     (why ? out.skip : out.ok).push({ v, why }); });
   return out;
 }
@@ -104526,7 +104535,7 @@ posCartTotals = (o => function(){
     const byRate = {};
     let tax = 0;
     pos.items.forEach(it => { const r = mxPosRateOf(it), amt = itemLineAmount(it) * f; byRate[r] = (byRate[r] || 0) + amt; tax += amt * r / 100; });
-    tax = r2(tax);
+    tax = !rbPosIntl() && pos.supply==='intra' ? r2(2 * rbRd(tax / 2)) : rbRd(tax); // both halves of the tax are the same amount
     const subtotal = r2(gross - bd);
     let total = r2(subtotal + tax), round = 0;
     if(mxStore().pos.roundOff && total > 0){ const rt = Math.round(total); round = r2(rt - total); total = rt; }
