@@ -39179,27 +39179,37 @@ function parseTransactionPhrase(text){
 
   // Counterparty/category phrase -- whatever follows "for"/"to"/"from"/"on", trimmed of a trailing
   // "yesterday"/"today" the date regex above already consumed.
+  // "from bank", "by cheque", "in HDFC": how the money moved. It names the cash or bank account and is never the other side of the entry.
+  const isMoney = l => ['cash','bank'].includes(bucketOf(l)), own = l => l.name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !/^(bank|cash|account|current|savings|petty|hand|the|and|ltd|limited|main|office|shop|branch|first|national|union|state|central)$/.test(w));
+  const banks = state.ledgers.filter(isMoney), how = '(?:from|by|via|through|using|with|in|into|to|on|at)\\s+(?:the |my |our )?', tail = '(?:\\s+(?:account|a\\/c|ac|transfer))?(?![a-z0-9])(?!\\s+(?:charges?|loan|interest|fees?|commission|emi|audit))';
+  const words1 = [...new Set(banks.flatMap(own))].map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean);
+  const names = banks.map(l => l.name.toLowerCase()).sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const say = (list, end) => list.length ? raw.match(new RegExp('\\b' + how + '(' + list.join('|') + ')' + end, 'i')) : null;
+  const byName = say(names, tail), byWord = byName ? null : say(words1, '(?:\\s+bank)?' + tail), byKind = byName || byWord ? null : say(['net banking','online','bank','cheque','check','upi','neft','rtgs','imps','gpay','google pay','phonepe','paytm','card','cash'], tail), said1 = byName || byWord || byKind;
+  let named = null; if(byName) named = banks.find(l => l.name.toLowerCase() === byName[1].toLowerCase()); else if(byWord) named = banks.find(l => own(l).includes(byWord[1].toLowerCase()));
+  else if(byKind) named = banks.find(l => bucketOf(l) === (/^cash$/i.test(byKind[1]) ? 'cash' : 'bank'));
+  const rest = said1 ? (raw.slice(0, said1.index) + ' ' + raw.slice(said1.index + said1[0].length)).replace(/\s+/g, ' ').trim() : raw;
   let subject = '';
-  const forMatch = raw.match(/\b(?:for|to|from|on)\s+([a-zA-Z][a-zA-Z &']*)/i);
+  const forMatch = rest.match(/\b(?:for|to|from|on)\s+([a-zA-Z][a-zA-Z &']*)/i);
   if(forMatch) subject = forMatch[1].replace(/\b(yesterday|today)\b.*$/i,'').trim();
   subject = subject.replace(/[.,!?]+$/,'').trim();
 
-  const moneyLedger = state.ledgers.find(l=>{
+  const moneyLedger = named || state.ledgers.find(l=>{
     const b = bucketOf(l);
     return (b==='cash'||b==='bank') && lower.includes(l.name.toLowerCase());
   }) || state.ledgers.find(l=>bucketOf(l)==='cash') || state.ledgers.find(l=>bucketOf(l)==='bank') || null;
 
-  let counterLedger = null;
+  let counterLedger = null; const others = state.ledgers.filter(l => !isMoney(l));
   if(subject){
     const subjLower = subject.toLowerCase();
-    counterLedger = state.ledgers.find(l=>l.name.toLowerCase()===subjLower)
-      || state.ledgers.find(l=>l.name.toLowerCase().includes(subjLower) || subjLower.includes(l.name.toLowerCase()));
+    counterLedger = others.find(l=>l.name.toLowerCase()===subjLower)
+      || others.find(l=>l.name.toLowerCase().includes(subjLower) || subjLower.includes(l.name.toLowerCase()));
   }
   if(!counterLedger){
     // No "for"/"to" phrase, or it didn't match anything -- fall back to scanning the whole phrase for
     // any ledger name mentioned (e.g. "paid electricity board 500").
-    const words = lower.replace(/[^a-z\s]/g,' ').split(/\s+/).filter(w=>w.length>3 && !PAID_RE.test(w) && !RECEIVED_RE.test(w));
-    counterLedger = state.ledgers.find(l=>{
+    const words = rest.toLowerCase().replace(/[^a-z\s]/g,' ').split(/\s+/).filter(w=>w.length>3 && !PAID_RE.test(w) && !RECEIVED_RE.test(w));
+    counterLedger = others.find(l=>{ const own1 = l.name.toLowerCase().split(/[^a-z]+/); return words.some(w=>own1.includes(w)); }) || others.find(l=>{
       const nameLower = l.name.toLowerCase();
       return words.some(w=>nameLower.includes(w));
     }) || null;
