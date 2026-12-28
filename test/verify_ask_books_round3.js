@@ -153,7 +153,7 @@ const lastCard = page => page.evaluate(() => { const c = [...document.querySelec
   ok(await page.evaluate(() => /Pinned/.test(document.querySelector('#qaPanel .ab-card [data-ab-pin]').textContent)), 'Pin button shows “Pinned”');
   await page.evaluate(() => { qaOpen = false; goToTab('dashboard'); render(); }); await page.waitForTimeout(500);
   const dash = await page.evaluate(() => { const s = document.querySelector('.ab-pins-sec'); return s ? s.textContent : ''; });
-  ok(/Pinned from Ask Your Books/.test(dash) && /Who owes me the most\?/.test(dash) && /Customers owe you/.test(dash), 'Dashboard shows the pinned answer, worked out live');
+  ok(/Pinned from Reko/.test(dash) && /Who owes me the most\?/.test(dash) && /Customers owe you/.test(dash), 'Dashboard shows the pinned answer, worked out live');
   // a voucher edit shows up in the pinned card (live, not a snapshot)
   const live = await page.evaluate(() => { const val = () => (abPinsHtml().match(/ab-pin-v[^>]*>([^<]+)</) || [])[1]; const before = val(); const c = state.ledgers.find(l => l.partyType === 'customer'); state.vouchers.push({ id: 'v_pin_test', date: '2026-12-10', type: 'Sales', entries: [{ ledgerId: c.id, dr: 1000000, cr: 0 }, { ledgerId: state.ledgers.find(l => bucketOf(l) === 'sales').id, dr: 0, cr: 1000000 }] }); const after = val(); state.vouchers = state.vouchers.filter(v => v.id !== 'v_pin_test'); return { before, after }; });
   ok(live.before !== live.after, `Pinned card is live (${live.before} → ${live.after})`);
