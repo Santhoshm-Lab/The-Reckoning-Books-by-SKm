@@ -24,6 +24,19 @@ const file = process.argv[2] || 'dist/index.html', IN = 'ai_in', AE = 'ai_ae';
   await eq('the name of a screen still comes first', true, () => /^Go to/.test(cmdkResults('ledgers')[0].title) && cmdkResults('ledgers').some(x => /Ask Reko/.test(x.title)));
   await eq('an entry still comes first', true, () => /^Draft/.test(cmdkResults('paid 500 for rent yesterday')[0].title));
 
+  // ---------- everyday words: spans of months, one sale, one employee, a kind of cost ----------
+  await co(IN);
+  for (const [q, want, not] of [
+    ['Total sales from April to June this year', /5,52,000/], ['sales September to November', /7,62,000/], ['GST payable for July to September', /32,040/], ['How much business did we do in July 2026?', /Revenue[\s\S]*1,86,000/],
+    ['sales in November last year', /1,71,000/], ['Did we lose money in the first quarter?', /loss of \*\*?₹?70,250|loss of[^.]*70,250/], ['What was my biggest sale this year?', /largest sale[\s\S]*1,48,680[\s\S]*Lotus Retail/],
+    ['running costs in November without purchases', /81,250/], ['total overheads this year', /6,84,000/], ['how much capital did I put in', /9,80,000/], ['How many days is Kumar Electricals late?', /40 days past due/],
+    ['Which customer has the oldest unpaid bill?', /Kumar Electricals[\s\S]*70 days/, /Vel Industries/], ['What is the salary of Divya Raman?', /30,000[\s\S]*28,200/], ['when did Divya Raman join', /1 Apr 2025/], ['how much PF did I pay this year', /24,000[\s\S]*24,000[\s\S]*48,000/],
+    ['How much did I spend on insurance?', /Nothing is recorded/], ['what did I pay for legal fees', /Nothing is recorded/], ['is saal bijli ka kharcha kitna hai', /Electricity Expense[\s\S]*33,000/], ['how many refrigerators do I have', /not in these books/, /326/],
+    ['how many fans did I buy in November', /70 PCS/], ['has Meera Stores paid everything', /47,790/], ['how much is overdue to suppliers', /2,50,160[\s\S]*past its due date/], ['when did I last withdraw cash from the bank', /20 Nov 2026/],
+    ['what is the dollar rate today', /can’t look that up/], ['Will it rain tomorrow?', /can’t look that up/], ['கையில் எவ்வளவு ரொக்கம் உள்ளது?', /70,500|70\.5K/] ]) { const r = await page.evaluate(q => askR(q), q); ok(want.test(r.all) && !(not && not.test(r.all)), `“${q}” is answered`, r.all.slice(0, 260)); }
+  await eq('cash in hand on a day has no pace of the bank in it', false, () => /lasts roughly/.test(askR('cash in hand').all));
+  for (const [q, want] of [['who owes me the most', /Lotus Retail/], ['compare March and April', /March|Mar/], ['sales on 24 November', /1,26,000|1,48,680/], ['top customers this year', /Lotus Retail/]]) { const r = await page.evaluate(q => askR(q), q); ok(want.test(r.all), `“${q}” still answered as before`, r.all.slice(0, 260)); }
+
   // ---------- why did it change ----------
   for (const q of ['why did my profit change last month?', 'why did sales fall?', 'why did my purchases change last month?']) { const r = await page.evaluate(q => askR(q), q); ok(!/no customer|no supplier/i.test(r.all), `“${q}” names no sales that do not exist`, r.all.slice(0, 300)); }
 
