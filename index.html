@@ -8815,7 +8815,7 @@ html[data-lang="ta"] .fd-mini b{display:block} html[data-lang="ta"] .fd-mini b .
   .main .panel-head>:is(h2,h3){flex:1 1 auto;min-width:min(100%,150px)}
   .main .panel-head>:is(span,.muted){min-width:0;max-width:100%;white-space:normal;overflow-wrap:break-word}
 }
-@media (max-width:379px){.main .ai-kpis:is(.cos-kpis,.cfo-kpis,.uae-kpis){grid-template-columns:1fr}.main .ai-kpis:is(.cos-kpis,.cfo-kpis,.uae-kpis)>div{flex:1 1 100%}.main .stat .val{font-size:clamp(12.5px,9cqi,22px)!important;letter-spacing:-.03em}}
+@media (max-width:379px){.main .ai-kpis:is(.cos-kpis,.cfo-kpis,.uae-kpis){grid-template-columns:1fr}.main .ai-kpis:is(.cos-kpis,.cfo-kpis,.uae-kpis)>div{flex:1 1 100%}.main .stat .val{font-size:clamp(12px,9cqi,22px)!important;letter-spacing:-.03em}}
 .main .panel-head>:is(h2,.muted){min-width:0;max-width:100%}.main .panel-head:has(>h2+.muted){flex-wrap:wrap}
 .db-dn{display:none}.db-dn::before{content:" · "}
 .ml-big b,.ml-say span,.fos-tile b,.uae-k2 b{white-space:nowrap}
@@ -106656,19 +106656,21 @@ const cosSame = (fn, key, title, put) => function(){
   const L = fn.apply(this, arguments); if(cosBusy || !currentCompany) return L;
   let M; cosBusy++; try{ M = rbMemoGet('cosSame', () => { const m = new Map(), r = new Map(); cosObligations().forEach(o => { m.set(o.key, o); if(o.ret && o.due) r.set(o.due, o); else m.set(o.title + '|' + (o.due || ''), o); }); return { m, r }; }); }catch(e){ console.error('cosSame', e); return L; } finally{ cosBusy--; }
   const today = aiToday(), isRet = k => /^(vat[-|]|mtd-|Fed\|Form 941 — Q)/.test(k);
-  return L.filter(o => { const k = key(o), c = M.m.get(k) || M.m.get(title(o) + '|' + (o.due || '')) || (isRet(k.slice(k.indexOf('|') + 1)) ? M.r.get(o.due) : null), own = !!o.done; if(!c) return own || !o.due || o.due >= today; if(c.status==='done' && !own) put(o, /^\d{4}-/.test(c.doneOn) ? c.doneOn : o.due || today); return true; });
+  return L.filter(o => { const k = key(o), c = M.m.get(k) || M.m.get(title(o) + '|' + (o.due || '')) || (isRet(k.slice(k.indexOf('|') + 1)) ? M.r.get(o.due) : null), own = !!o.done; if(!c) return own || !o.due || o.due >= today || cosOnce.test(title(o)); if(c.status==='done' && !own) put(o, /^\d{4}-/.test(c.doneOn) ? c.doneOn : o.due || today); return true; });
 };
 const cosPut = (o, on) => { o.done = { on }; o.status = 'done'; };
 uaeCorpObligations = cosSame(uaeCorpObligations, o => 'uae|' + o.key, o => o.title, cosPut);
 afCorpObligations = cosSame(afCorpObligations, o => 'af|' + o.key, o => o.title, cosPut);
 giCorpObligations = cosSame(giCorpObligations, o => 'gi|' + o.id, o => o.t, (o, on) => { o.done = on; });
 usCorpObligations = cosSame(usCorpObligations, o => 'us|' + o.id, o => o.t, (o, on) => { o.done = on; });
+// Duties that exist once and are listed only while they are missing: they stay open however old they are.
+const cosOnce = /^(Renew|Register|Appoint|File the (updated|pending)|Notify the change) /;
 function cosObligations(){ cosBusy++; try{ return cosList(); } finally{ cosBusy--; } }
 function cosList(){
   const out = [], C = cosS(), today = cosToday(), seen = new Set(), start = cosTrackFrom(), auto = !C.from, demo = !!currentCompany && typeof isSharedDemoId==='function' && isSharedDemoId(currentCompany.id), demoTo = afAddDays(today, -45);
   cosEarlier = 0;
   const push = o => { if(!o || !o.title || seen.has(o.key)) return; seen.add(o.key);
-    if(!o.ret && o.due && start && o.due < start && !C.done[o.key] && !/^own\|/.test(o.key) && !/^Renew /.test(o.title)){ if(o.due < today) cosEarlier++; return; } // due before this company's books began
+    if(!o.ret && o.due && start && o.due < start && !C.done[o.key] && !/^own\|/.test(o.key) && !cosOnce.test(o.title)){ if(o.due < today) cosEarlier++; return; } // due before this company's books began
     if(!o.ret && o.due && auto && !C.done[o.key] && !/^own\|/.test(o.key)){ const pe = cosPeriodEnd(o.title); if(pe && pe < start){ if(o.due < today) cosEarlier++; return; } } // for a month or year before the books began
     const same = o.title + '|' + (o.due || ''); if(seen.has(same)) return; seen.add(same); // the same filing listed by two modules
     const doneOn = C.done[o.key] || (o.done ? (typeof o.done==='string' ? o.done : o.done.on || 'yes') : '') || (!o.ret && demo && o.due && o.due < demoTo ? 'yes' : ''), days = o.due ? cosDays(o.due) : null;
@@ -108107,14 +108109,16 @@ function teamNumbers(){
 // Redraw when it can't disturb anyone: not while typing, in a window, or in the entry and billing screens.
 function teamBusy(){
   const a = document.activeElement;
-  return !!modal || !!document.querySelector('.modal-overlay') || view==='voucher' || view==='pos' || !!(a && a!==document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
+  return !!modal || !!document.querySelector('.modal-overlay,.rb-menu:popover-open') || view==='voucher' || view==='pos' || !!(a && a!==document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
 }
 function teamRedraw(){
   clearTimeout(teamDrawTimer);
   teamDrawTimer = setTimeout(function go(){
     if(screen!=='app' || !currentCompany) return;
     if(teamBusy()){ if(view!=='voucher' && view!=='pos') teamDrawTimer = setTimeout(go, 1500); return; }
+    const a = document.activeElement, name = e => e.getAttribute('aria-label') || e.textContent.trim(), k = a && a.closest('#mainContent') && a.matches('button,a,[tabindex]') ? name(a) : '', same = () => [...document.querySelectorAll('#mainContent :is(button,a,[tabindex])')].filter(e => name(e)===k), n = k ? same().indexOf(a) : -1;
     render();
+    if(k) requestAnimationFrame(() => setTimeout(() => { if(document.activeElement===document.body){ const L = same(), t = L[Math.min(n, L.length - 1)]; if(t) t.focus({ preventScroll:true }); } })); // the keyboard stays where it was
   }, 250);
 }
 // A person who saves over an entry someone else changed while it was open in the form.

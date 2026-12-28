@@ -61,6 +61,10 @@ const YEAR = { fyStart: '2025-01-01', booksFrom: '2025-01-01' }, APR = { fyStart
   ok(F.out['United Kingdom'].gi === false && F.out.Ireland.gi === false , 'UK, Ireland: not registered for VAT until the user says so', F.out);
   ok(F.out['United States of America'].iso === 'US', 'USA: the phone number starts with +1', F.out['United States of America'].iso);
   ok(!/\b20\d\d-\d\d-\d\d\b/.test(F.rev) && /15[- ]Jun[- ]2020|15\/06\/2020/.test(F.rev), 'the review shows dates the way people write them', (F.rev.match(/.{20}20\d\d-\d\d-\d\d.{10}/) || [F.rev.slice(0, 200)])[0]);
+  // ---------- a registration that is still missing stays on both lists, also when it fell due before the books began ----------
+  const reg = await page.evaluate(async Y => { await qCo({ country: 'United Arab Emirates', currencySymbol: 'AED', currencyFormalName: 'AED', state: 'Dubai', constitution: 'Limited Liability Company (LLC)', incorporationDate: '2017-01-10', ctTrn: '', ...Y });
+    const T = 'Register for corporate tax', F = L => L.filter(o => o.title.startsWith(T) && o.due).map(o => [o.due, o.status]), a = F(uaeCorpObligations()), b = F(cosObligations()); currentCompany.ctTrn = '104567890100003'; rbDataVersion++; return { a, b, gone: F(uaeCorpObligations()).concat(F(cosObligations())).filter(x => x[1] === 'overdue').length }; }, YEAR);
+  ok(JSON.stringify(reg.a) === '[["2024-05-31","overdue"]]' && JSON.stringify(reg.b) === JSON.stringify(reg.a), 'UAE: a missing corporate tax registration stays on both lists', reg); ok(reg.gone === 0, 'UAE: it goes when the number is entered', reg.gone);
   // ---------- the sample companies: one list everywhere (RB-102, RB-103) ----------
   await page.evaluate(async () => { __fsStore.users = { a1: { id: 'a1', name: 'Asha', username: 'asha', role: 'admin', plan: 'paid', planExpiry: '2099-01-01' } }; currentUser = { ...__fsStore.users.a1, isAdmin: true }; await ensureSkDemoCompany(); await loadFeatureFlags(); await loadCompanies(); });
   const ids = await page.evaluate(() => companies.filter(c => isSharedDemoId(c.id)).map(c => c.id)); ok(ids.length >= 13, 'thirteen sample companies', ids.length);
