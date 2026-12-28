@@ -927,6 +927,7 @@
   .is-take span{display:block;font-size:12px;font-weight:800;letter-spacing:0;text-transform:none;margin-bottom:4px;} .is-take p{margin:0;font-size:13px;line-height:1.5;color:var(--ink);}
   .is-take.good{border-left-color:var(--credit);} .is-take.good span{color:var(--credit);} .is-take.watch{border-left-color:var(--gold);} .is-take.watch span{color:var(--gold-ink, var(--gold));} .is-take.act{border-left-color:#1f5fc4;} .is-take.act span{color:#1f5fc4;}
   .is-hero-score{display:flex;flex-direction:column;align-items:center;gap:8px;border-left:1px solid var(--border);padding-left:18px;}
+  .rb-what{display:block;font-size:12px;font-weight:400;line-height:1.4;color:var(--ink-soft);}
   .is-score-cap{font-size:12px;font-weight:800;letter-spacing:0;text-transform:none;color:var(--ink-soft);}
   .is-ring{position:relative;display:grid;place-items:center;cursor:help;} .is-ring .trk{fill:none;stroke:var(--surface-strong);stroke-width:10;} .is-ring .val{fill:none;stroke:var(--credit);stroke-width:10;stroke-linecap:round;}
   .is-ring.warn .val{stroke:var(--gold);} .is-ring.neg .val{stroke:var(--debit);} .is-ring-n{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;}
@@ -22701,6 +22702,12 @@ function scheduleIIIBalanceSheetData(profit, asOfDate){
 // reading via ledgerBalance(); pass a financial year's closing date to get that year's cash/
 // receivables/payables via ledgerBalanceAsOf() instead — used by ratioFYSeries() below so a past
 // FY's Quick/Cash Ratio and DSO/DPO reflect that FY's balances, not today's.
+// days to collect, to pay and to sell are counted on the sales and costs of the last 365 days, or since the first entry in younger books (as for a whole year)
+function rbYearPace(){
+  const to = aiToday(); let first = to; for(const v of state.vouchers) if(v.date < first) first = v.date;
+  const y = addDays(to, -364), from = first > y ? first : y, n = Math.max(1, Math.round((new Date(to) - new Date(from)) / 864e5) + 1), p = incomeStatementDataForPeriod(from, to);
+  return { from, days:n, revenue:p.revenue * 365 / n, costOfSales:p.costOfSales * 365 / n };
+}
 function ratioAnalysisData(is, bs, asOfDate){
   const bal = id => asOfDate ? ledgerBalanceAsOf(id, asOfDate) : ledgerBalance(id);
   const currentAssets = bs.currentAssetsTotal;
@@ -22731,9 +22738,10 @@ function ratioAnalysisData(is, bs, asOfDate){
   const roe = bs.totalEquity ? is.profitForPeriod/bs.totalEquity*100 : null;
   const assetTurnover = bs.totalAssets ? is.revenue/bs.totalAssets : null;
 
-  const receivablesTurnover = receivables ? is.revenue/receivables : null;
+  const pace = asOfDate ? is : rbYearPace();
+  const receivablesTurnover = receivables ? pace.revenue/receivables : null;
   const dso = receivablesTurnover ? 365/receivablesTurnover : null;
-  const payablesTurnover = payables ? is.costOfSales/payables : null;
+  const payablesTurnover = payables ? pace.costOfSales/payables : null;
   const dpo = payablesTurnover ? 365/payablesTurnover : null;
   // How many times Operating Profit (EBIT) covers Finance Costs — a standard lender/investor
   // solvency check alongside Debt-to-Equity: below ~1.5x is generally considered a warning sign.
@@ -22751,7 +22759,7 @@ function ratioAnalysisData(is, bs, asOfDate){
   const invOtherCaLedgers = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && l.gstType && l.gstType.startsWith('input'));
   const inventoryLedgersForTurnover = invCaLedgers.filter(l=>!invLoanAdvLedgers.includes(l) && !invOtherCaLedgers.includes(l) && rbIsStockLedger(l)).concat(rbStockRows(['rb_stock_reg']));
   const inventoryTotal = inventoryLedgersForTurnover.reduce((s,l)=>s+bal(l.id),0);
-  const inventoryTurnover = inventoryTotal && is.costOfSales > 0.5 ? is.costOfSales/inventoryTotal : null; // no cost of sales (goods bought but none used yet): there is no turnover to show
+  const inventoryTurnover = inventoryTotal && pace.costOfSales > 0.5 ? pace.costOfSales/inventoryTotal : null; // no cost of sales (goods bought but none used yet): there is no turnover to show
   const dio = inventoryTurnover ? 365/inventoryTurnover : null;
   // Cash Conversion Cycle = DIO + DSO − DPO — how many days cash stays tied up in the operating
   // cycle (buying/making inventory → selling it → collecting cash) net of the credit period taken
@@ -25421,7 +25429,7 @@ function isCore(){
   [['rev',pl.revenueLedgers],['oinc',pl.otherIncomeLedgers],['cogs',pl.purchaseLedgers],['emp',pl.employeeLedgers],['fin',pl.financeCostLedgers],['dep',pl.depreciationLedgers],['oth',pl.otherExpenseLedgers]].forEach(([k,ls])=>ls.forEach(l=>line.set(l.id,k)));
   const isCash = id => { const l = ledgerOf(id); const b = l && bucketOf(l); return b==='cash' || b==='bank'; };
   const isCust = rbIsCustomer;
-  const M = {}, expM = {}, custM = {};
+  const M = {}, expM = {}, custM = {}, dayNow = new Date().toISOString().slice(8,10); // “2025-12~” holds the days of a month up to today's day: the running month is compared with those
   const blank = () => ({rev:0, oinc:0, cogs:0, emp:0, fin:0, dep:0, oth:0, cin:0, cout:0, n:0});
   let first = null;
   const todayStr = new Date().toISOString().slice(0,10);
@@ -25430,23 +25438,23 @@ function isCore(){
     let w = 1;
     if(isCC!=='all'){ w = voucherCostCenterWeights(v).filter(x=>(x.costCenterId||'__none__')===isCC).reduce((s,x)=>s+x.weight,0); if(!w) continue; }
     const k = v.date.slice(0,7); if(!first || k<first) first = k;
-    const a = M[k] || (M[k] = blank()); a.n++;
+    const part = v.date.slice(8,10) <= dayNow, a = M[k] || (M[k] = blank()), b = part ? M[k+'~'] || (M[k+'~'] = blank()) : null; a.n++; if(b) b.n++;
     let rev = 0;
     for(const e of v.entries){
       const lk = line.get(e.ledgerId), net = ((e.dr||0)-(e.cr||0))*w;
-      if(lk){ if(lk==='rev'||lk==='oinc') a[lk] -= net; else a[lk] += net;
+      if(lk){ const g = lk==='rev'||lk==='oinc' ? -net : net; a[lk] += g; if(b) b[lk] += g;
         if(lk==='rev') rev -= net;
         if(lk!=='rev' && lk!=='oinc'){ const em = expM[e.ledgerId] || (expM[e.ledgerId] = {}); em[k] = (em[k]||0) + net; } }
-      if(v.type!=='Contra' && isCash(e.ledgerId)){ if(net>0) a.cin += net; else a.cout += -net; }
+      if(v.type!=='Contra' && isCash(e.ledgerId)){ if(net>0){ a.cin += net; if(b) b.cin += net; } else { a.cout += -net; if(b) b.cout += -net; } }
     }
     if(rev>0.004){ const pe = v.entries.find(e=>(e.dr||0)>0 && isCust(ledgerOf(e.ledgerId)));
       const nm = pe ? ledgerOf(pe.ledgerId).name : 'Cash / counter sales';
       const cm = custM[nm] || (custM[nm] = {}); cm[k] = (cm[k]||0) + rev; }
   }
-  if(isCC==='all') rbStockDays((d, x)=>{ if(d<=todayStr){ const k = d.slice(0,7); if(!first || k<first) first = k; const a = M[k] || (M[k] = blank()); a.cogs -= x; const em = expM.rb_stock_chg || (expM.rb_stock_chg = {}); em[k] = (em[k]||0)-x; } });
+  if(isCC==='all') rbStockDays((d, x)=>{ if(d<=todayStr){ const k = d.slice(0,7); if(!first || k<first) first = k; const a = M[k] || (M[k] = blank()); a.cogs -= x; if(d.slice(8,10) <= dayNow) (M[k+'~'] || (M[k+'~'] = blank())).cogs -= x; const em = expM.rb_stock_chg || (expM.rb_stock_chg = {}); em[k] = (em[k]||0)-x; } });
   const today = new Date().toISOString().slice(0,10), cur = today.slice(0,7);
   const months = first ? isMonthsBetween(first < cur ? first : cur, cur) : [cur];
-  months.forEach(k=>{ if(!M[k]) M[k] = blank(); const a = M[k];
+  months.forEach(k=>{ if(!M[k]) M[k] = blank(); }); Object.values(M).forEach(a=>{
     a.exp = a.cogs+a.emp+a.fin+a.dep+a.oth; a.inc = a.rev+a.oinc; a.profit = a.inc-a.exp; a.cash = a.cin-a.cout; });
   const opening = state.ledgers.filter(l=>['cash','bank'].includes(bucketOf(l))).reduce((s,l)=>s+(l.opening||0),0);
   let run = opening; const cashBal = {}; months.forEach(k=>{ run += M[k].cash; cashBal[k] = run; });
@@ -25465,8 +25473,8 @@ function isRange(){
   else if(isPeriod==='lfy'){ a = pfy.start.slice(0,7); b = pfy.end.slice(0,7); label = `FY ${priorFYLabel(activeFY || fyLabelForDate(today))}`; }
   else if(isPeriod==='all'){ a = C.months[0]; b = cur; label = 'All time'; }
   else { a = fyb.start.slice(0,7); b = fyb.end.slice(0,7) < cur ? fyb.end.slice(0,7) : cur; label = `FY ${activeFY || fyLabelForDate(today)} to date`; }
-  const months = isMonthsBetween(a, b), n = months.length;
-  const cmp = isCompare==='prev' ? isMonthsBetween(isAddMonths(a,-n), isAddMonths(a,-1)) : months.map(k=>isAddMonths(k,-12));
+  const months = isMonthsBetween(a, b), n = months.length, run = C.curComplete ? -1 : months.indexOf(cur);
+  const cmp = (isCompare==='prev' ? isMonthsBetween(isAddMonths(a,-n), isAddMonths(a,-1)) : months.map(k=>isAddMonths(k,-12))).map((k,i)=>i===run ? k+'~' : k);
   return { months, cmp, label, cmpLabel: isCompare==='prev' ? 'previous period' : 'same period last year' };
 }
 const isVal = (a, metric) => !a ? 0 : metric==='expenses' ? a.exp : metric==='profit' ? a.profit : metric==='cash' ? a.cash : a.rev;
@@ -25602,7 +25610,7 @@ function isHealth(R){
     {k:'Collections', max:10, v: ra.dso==null ? 5 : clamp((120-ra.dso)/75,0,1)*10, note:`DSO ${ra.dso==null?'—':Math.round(ra.dso)+' days'}`},
     {k:'Clean books', max:10, v: clamp(10 - anom.filter(a=>a.sev==='high').length*3 - anom.filter(a=>a.sev!=='high').length, 0, 10), note:`${anom.length} open alert${anom.length===1?'':'s'}`},
   ];
-  const score = Math.round(parts.reduce((s,x)=>s+x.v,0));
+  const sum = Math.round(parts.reduce((s,x)=>s+x.v,0)), score = p < 0 ? Math.min(64, sum) : sum; // a period with a loss is at most “Fair”
   return { score, parts, label: score>=80?'Excellent':score>=65?'Good':score>=50?'Fair':'Needs attention', tone: score>=65?'pos':score>=50?'warn':'neg' };
 }
 function isTakeaways(R){
@@ -25799,7 +25807,7 @@ function reportInsightsStudio(){
           <div class="is-take act"><span>Next best action</span><p>${isEsc(tk.act)}</p></div>
         </div>
       </div>
-      <div class="is-hero-score"><div class="is-score-cap">Business health</div>${isHealthRing(health)}<ul class="is-score-parts">${health.parts.map(x=>`<li><span>${x.k}</span><i style="--w:${(x.v/x.max*100).toFixed(0)}%"></i><b>${Math.round(x.v)}/${x.max}</b></li>`).join('')}</ul></div>
+      <div class="is-hero-score"><div class="is-score-cap" title="Profit, growth, cash and collection">Business health<small class="rb-what">Profit, growth, cash and collection</small></div>${isHealthRing(health)}<ul class="is-score-parts">${health.parts.map(x=>`<li><span>${x.k}</span><i style="--w:${(x.v/x.max*100).toFixed(0)}%"></i><b>${Math.round(x.v)}/${x.max}</b></li>`).join('')}</ul></div>
     </section>
     <div class="is-sticky">
       <nav class="is-nav" aria-label="Dashboard sections">${nav.map(([id,l],i)=>`<a href="#${id}" data-is-nav="${id}" class="${i===0?'on':''}">${l}</a>`).join('')}</nav>
@@ -25871,7 +25879,7 @@ function isScenes(){
   const co = currentCompany || {};
   const hl = isHealth(R), tk = isTakeaways(R);
   return [
-    {t:'Business health', s:`${co.name||'Company'} · ${R.label}`, b:`<div class="is-p-health">${isHealthRing(hl, true)}<div class="is-takes big"><div class="is-take good"><span>What's working</span><p>${isEsc(tk.good)}</p></div><div class="is-take watch"><span>Watch</span><p>${isEsc(tk.watch)}</p></div><div class="is-take act"><span>Next best action</span><p>${isEsc(tk.act)}</p></div></div></div><ul class="is-score-parts big">${hl.parts.map(x=>`<li><span>${x.k}</span><i style="--w:${(x.v/x.max*100).toFixed(0)}%"></i><b>${Math.round(x.v)}/${x.max}</b><em>${isEsc(x.note)}</em></li>`).join('')}</ul>`, n:`Health score ${hl.score} of 100 — ${hl.label}. ${tk.act}`},
+    {t:'Business health', s:`${co.name||'Company'} · ${R.label} · Profit, growth, cash and collection`, b:`<div class="is-p-health">${isHealthRing(hl, true)}<div class="is-takes big"><div class="is-take good"><span>What's working</span><p>${isEsc(tk.good)}</p></div><div class="is-take watch"><span>Watch</span><p>${isEsc(tk.watch)}</p></div><div class="is-take act"><span>Next best action</span><p>${isEsc(tk.act)}</p></div></div></div><ul class="is-score-parts big">${hl.parts.map(x=>`<li><span>${x.k}</span><i style="--w:${(x.v/x.max*100).toFixed(0)}%"></i><b>${Math.round(x.v)}/${x.max}</b><em>${isEsc(x.note)}</em></li>`).join('')}</ul>`, n:`Health score ${hl.score} of 100 — ${hl.label}. ${tk.act}`},
     {t:`${co.name||'Company'} — performance at a glance`, s:`${R.label} · compared with the ${R.cmpLabel}`, b:`${kpiBig}<ul class="is-story-big">${story.slice(0,3).map(x=>`<li>${x}</li>`).join('')}</ul>`, n:strip(story.slice(0,2).join(' '))},
     {t:`${IS_METRICS[isMetric]}: trend and 6-month forecast`, s: model.fc ? `${model.fc.method}${model.fc.mape!=null?` · back-tested accuracy ${isPct(Math.max(0,1-model.fc.mape),0)}`:''}` : 'Not enough history for a forecast yet', b:isTrendSvg(R, true), n: strip(story.find(x=>/model expects/.test(x))||'')},
     {t:'What moved profit', s:`Profit bridge from the ${R.cmpLabel} to this period`, b:isBridgeSvg(bridge, true), n: strip(story.find(x=>/driver/.test(x))||'')},
@@ -27229,7 +27237,7 @@ function netProfit(){
 /* ---------------- AI Q&A chat widget ---------------- */
 /* Ask Your Books panel markup: see qaWidget() in the "Ask Your Books v2" block. */
 /* ---------------- Data Interchange chat widget UI ----------------
-   A second floating bubble, positioned just to the left of "Ask Your Books" so the two never overlap,
+   A second floating bubble, positioned just to the left of "Reko" so the two never overlap,
    visible everywhere a signed-in user can be (both the Gateway screen and inside a company — see the
    two call sites of diWidget()). See the Data Interchange state block near QA_ENDPOINT and the
    functions right after markMyTicketsSeen() above for the data layer this renders. */
@@ -29883,15 +29891,16 @@ function abHForecast(S){
     const sum = next.reduce((s, x) => s + x.v, 0), lastH = vals.slice(-h).reduce((s, x) => s + x, 0);
     const show = hist.slice(-9).map((k, i, arr) => ({ label: abMonLab(k + '-01', true), v: vals[vals.length - arr.length + i] })).concat(next.map(x => ({ label: x.label, v: x.v, fc: true })));
     const band = show.map(x => x.fc ? next.find(n => n.label === x.label) : null);
+    let other = ''; if((m === 'revenue' || m === 'profit') && h <= 12) try{ const R = cfoForecast('exp').rows, o = R.length >= h && R[0].mk === t.slice(0, 7) ? R.slice(0, h).reduce((a, r) => a + (m === 'revenue' ? r.rev : r.np), 0) : null; if(o != null && Math.abs(o - sum) > Math.max(1, Math.abs(sum) * 0.005)) other = `\nThe AI Accountant and the AI CFO show **${abShort(o)}** for the same time: they forecast each account on its own, from its usual month and season, and I follow the total from month to month. Take the two as a range.`; }catch(e){ console.error(e); }
     return abAns({ metric: m, title: `${AB_METRIC_LABEL[m]} forecast`, value: abShort(sum), sub: `next ${h} month${h === 1 ? '' : 's'} (${next[0].label} – ${next[next.length - 1].label})`,
-      text: `Based on ${vals.length} months of history, I expect ${AB_METRIC_LABEL[m].toLowerCase()} of about **${abFull(Math.round(sum))}** over the next ${h} month${h === 1 ? '' : 's'} — ${sum >= lastH ? 'up' : 'down'} ${abPct(Math.abs(abChg(sum, lastH)) || 0, false)} on the last ${h}. A likely range for next month is ${abShort(next[0].lo)} to ${abShort(next[0].hi)}.${stale}`,
+      text: `Based on ${vals.length} months of history, I expect ${AB_METRIC_LABEL[m].toLowerCase()} of about **${abFull(Math.round(sum))}** over the next ${h} month${h === 1 ? '' : 's'} — ${sum >= lastH ? 'up' : 'down'} ${abPct(Math.abs(abChg(sum, lastH)) || 0, false)} on the last ${h}. A likely range for next month is ${abShort(next[0].lo)} to ${abShort(next[0].hi)}.${other}${stale}`,
       facts: next.slice(0, 4).map(x => ({ k: x.label, v: abShort(x.v) })).concat(fc.mape != null && fc.mape < 0.6 ? [{ k: 'Back-tested accuracy', v: abPct(Math.max(0, 1 - fc.mape), false) }] : []),
       chart: abColChart(show, { band, aria: `${AB_METRIC_LABEL[m]}: last 9 months and forecast` }),
       sources: ['Damped-trend exponential smoothing (Holt), with seasonality once 24+ months exist', 'Range = 80% band from the model’s past errors', 'A forecast, not a promise — it assumes the recent pattern continues'],
       actions: [{ label: 'Open Insights Studio', act: 'report', arg: 'insightsStudio' }], followups: ['Will I run out of cash?', `Why did ${AB_METRIC_LABEL[m].toLowerCase()} change?`, 'How is my business doing?'] });
   }
   const cf = cashFlowForecastData(), ev = cf.events.filter(e => e.date <= addDays(t, 90)).sort((a, b) => a.date.localeCompare(b.date));
-  let run = cf.startCash, low = { v: run, d: t }; ev.forEach(e => { run += e.amount; if(run < low.v) low = { v: run, d: e.date }; });
+  const c13 = aiCash13(), low = { v: c13.low.close, d: c13.low.d };
   const inflow = ev.filter(e => e.amount > 0).reduce((s, e) => s + e.amount, 0), outflow = -ev.filter(e => e.amount < 0).reduce((s, e) => s + e.amount, 0);
   const neg = cf.results.find(r => r.projected < 0) || (low.v < 0 ? { days: Math.round((abD(low.d) - abD(t)) / 864e5) } : null);
   const series = [{ label: 'Today', v: cf.startCash }].concat(cf.results.map(r => ({ label: `+${r.days} days`, v: r.projected, fc: true })));
@@ -29928,7 +29937,7 @@ function abHSummary(){
   return abAns({ period: P, title: 'Business health', value: h ? `${h.score}/100` : abShort(f.profit), tone: h ? (h.tone === 'pos' ? 'pos' : h.tone === 'neg' ? 'neg' : 'warn') : null, sub: h ? h.label : 'profit this year', text,
     facts: [{ k: 'Revenue', v: abShort(f.revenue), tone: rc != null ? (rc >= 0 ? 'pos' : 'neg') : null }, { k: 'Profit', v: abShort(f.profit), tone: f.profit >= 0 ? 'pos' : 'neg' }, { k: 'Cash & bank', v: abShort(cash) }, { k: 'Overdue', v: abShort(odAmt), tone: odAmt ? 'neg' : 'pos' }],
     chart: h ? abHBars(h.parts.map(p => ({ label: `${p.k} · ${p.note}`, v: p.v / p.max * 100, tone: p.v / p.max >= 0.7 ? 'pos' : p.v / p.max >= 0.4 ? 'warn' : 'neg' })), { fmt: v => Math.round(v) + '%' }) : '',
-    sources: ['Health score: profitability 25, growth 20, liquidity 20, cash runway 15, collections 10, clean books 10 — the same model as Insights Studio', `Figures for ${abRangeLab(P.from, P.to)}`],
+    sources: ['Health score: profitability 25, growth 20, liquidity 20, cash runway 15, collections 10, clean books 10 — the same model as Insights Studio. A period with a loss is never better than “Fair”', `Figures for ${abRangeLab(P.from, P.to)}`],
     actions: [{ label: 'Open Insights Studio', act: 'report', arg: 'insightsStudio' }],
     followups: ['Why did profit change?', 'Will I run out of cash?', 'Anything unusual this month?'] });
 }
@@ -30570,7 +30579,7 @@ function abHRemind(S){
     text: `Here is a ${firm ? 'firm' : 'polite'} reminder for **${L.name}**, listing ${inv.length === 1 ? 'their open invoice' : `their ${inv.length} open invoices`} (**${abFull(total)}**${oldest ? `, oldest ${oldest} days overdue` : ''}). Check it, then copy it or open it in WhatsApp or your email app — nothing is sent until you press send there.`,
     draft: { text: body, phone, email, subject },
     facts: [{ k: 'Total due', v: abShort(total), tone: od.length ? 'neg' : null }, { k: 'Open invoices', v: String(inv.length) }].concat(oldest ? [{ k: 'Oldest overdue', v: `${oldest} days`, tone: 'neg' }] : []),
-    sources: ['Open invoices matched first-in, first-out against receipts (as in the party’s ageing)', `Due date = invoice date + ${L.creditDays ? L.creditDays + ' credit days' : 'no credit days set'}`, 'Ask Your Books never sends anything — WhatsApp and email open only when you tap them'],
+    sources: ['Open invoices matched first-in, first-out against receipts (as in the party’s ageing)', `Due date = invoice date + ${L.creditDays ? L.creditDays + ' credit days' : 'no credit days set'}`, 'Reko never sends anything — WhatsApp and email open only when you tap them'],
     actions: [{ label: 'Open the party', act: 'party', arg: L.id }], followups: [firm ? `Draft a polite reminder to ${L.name}` : `Draft a firm reminder to ${L.name}`, `Unpaid invoices for ${L.name}`, 'Draft a payment reminder'] });
 }
 
@@ -30767,12 +30776,12 @@ function abSinceItems(p, n){
 }
 function abHSinceLast(){
   const r = abSinceInit(), p = r && r.prev;
-  if(!p) return abAns({ kind: 'sincelast', title: 'Since your last visit', value: '', text: 'This is the first time I’ve looked at these books on this device, so there is nothing to compare with yet. Next time you open Ask Your Books I’ll show what changed — new vouchers, cash, overdue invoices and what customers and suppliers owe.', followups: ['How is my business doing?', 'What’s due this week?'] });
+  if(!p) return abAns({ kind: 'sincelast', title: 'Since your last visit', value: '', text: 'This is the first time I’ve looked at these books on this device, so there is nothing to compare with yet. Next time you open Reko I’ll show what changed — new vouchers, cash, overdue invoices and what customers and suppliers owe.', followups: ['How is my business doing?', 'What’s due this week?'] });
   const items = abSinceItems(p, abSnapNow());
   return abAns({ kind: 'sincelast', title: 'Since your last visit', value: items.length ? `${items.length} change${items.length === 1 ? '' : 's'}` : 'No changes', sub: `${abAgo(p.at)} (${abFmtD(rbLocalYMD(new Date(p.at)))})`,
-    text: items.length ? `Since you last opened Ask Your Books here (${abAgo(p.at)}): ${items.map(i => `**${i.k}** ${i.v}`).join(' · ')}.` : `Nothing has changed in these books since your last visit ${abAgo(p.at)}.`,
+    text: items.length ? `Since you last opened Reko here (${abAgo(p.at)}): ${items.map(i => `**${i.k}** ${i.v}`).join(' · ')}.` : `Nothing has changed in these books since your last visit ${abAgo(p.at)}.`,
     table: items.length ? abTable(['What', 'Change', 'Now'], items.map(i => ({ attr: abAskAttr(i.q), cells: [i.k, i.v, i.s] }))) : null,
-    sources: ['A small summary of the books is kept on this device each time you open Ask Your Books, and compared next time'], noPin: true, followups: ['Show the latest vouchers', 'Which invoices are overdue?', 'What is my cash position?'] });
+    sources: ['A small summary of the books is kept on this device each time you open Reko, and compared next time'], noPin: true, followups: ['Show the latest vouchers', 'Which invoices are overdue?', 'What is my cash position?'] });
 }
 
 // --- round 4 (8): two parties, items or cost centres side by side ---
@@ -30997,7 +31006,7 @@ function abHAnomaly(S){
   try{ glAmountOutliers().forEach(x => items.push({ k: 'out', text: `${x.ledgerName}: ${abShort(x.amount)} on ${abFmtD(x.date)} — usual is up to ${abShort(x.typical)}`, date: x.date, amt: x.amount, vid: x.voucherId, sev: 'medium' })); }catch(e){}
   try{ if(typeof isAnomalies === 'function' && typeof isRange === 'function') isAnomalies(isRange()).forEach(a => { if(!items.some(i => i.text.slice(0, 24) === (a.text || '').slice(0, 24))) items.push({ k: 'out', text: a.text, date: a.k ? a.k + '-01' : '', sev: a.sev, vid: a.vid || null, lid: !a.vid && a.id ? a.id : null }); }); }catch(e){}
   items = items.filter(i => !i.date || (i.date <= P.to && (i.date.length === 10 && i.date.endsWith('-01') && !i.vid ? abMEnd(i.date) : i.date) >= P.from));
-  let odd = []; try{ odd = abOddChecks(P); }catch(e){ console.warn('Ask Your Books', e); }
+  let odd = []; try{ odd = abOddChecks(P); }catch(e){ console.warn('Reko', e); }
   const seenV = new Set(odd.map(i => i.vid).filter(Boolean));
   items = odd.concat(items.filter(i => !i.vid || !seenV.has(i.vid)));
   if(focus) items = items.filter(i => i.k === focus);
@@ -31148,6 +31157,7 @@ function abVDraftParse(S){
   const money = moneyEnt || (bankWords ? L.find(l => bucketOf(l) === 'bank') : /\bcash\b/.test(q) ? L.find(l => bucketOf(l) === 'cash') : null) || L.find(l => bucketOf(l) === 'cash') || L.find(l => bucketOf(l) === 'bank') || null;
   let date = abToday();
   if(/\byesterday\b/.test(q)) date = abAdd(date, -1); else if(S.asOf) date = S.asOf; else if(S.period && S.period.from === S.period.to) date = S.period.from;
+  const day = rbSaidDay(rbSaidAmounts(S.raw)); if(day.bad) date = abToday(); else if(day.date) date = day.date;
   let subject = ''; const sm = S.raw.match(/\b(?:from|to|for)\s+([A-Za-z][A-Za-z0-9 &'.-]{1,40})/i); if(sm) subject = sm[1].replace(/\b(by|in|via|through|on|yesterday|today)\b.*$/i, '').trim();
   if(sm && new RegExp(`^${MW}`, 'i').test(subject.toLowerCase())) subject = '';
   if(!subject){ const rest = S.raw.toLowerCase().replace(new RegExp(`\\b(from|by|via|through|using|out of|into|in) ${MW}.*$`), ' ').replace(/[\d,.]+\s*(k|thousand|lakhs?|lacs?|l|crores?|cr|million|m|mn)?\b/g, ' ').replace(/\b(please|record|enter|post|add|book|log|note|paid|pay|payment|spent|spend|gave|give|received|receive|receipt|got|collected|bought|a|an|the|of|on|for|to|by|today|yesterday|rs|inr|aed|sar|usd|rupees?|dirhams?|riyals?|dollars?)\b/g, ' ').replace(/[^a-z0-9 &'-]+/g, ' ').replace(/\s+/g, ' ').trim(); if(rest && rest.split(' ').length <= 4) subject = rest; }
@@ -31157,22 +31167,23 @@ function abVDraftParse(S){
     const fit = l => type === 'Payment' ? (['dexp','iexp','purch'].includes(bucketOf(l)) || rbIsSupplier(l)) : (['dinc','sales'].includes(bucketOf(l)) || rbIsCustomer(l));
     counter = cands.find(fit) || (cands.length === 1 ? cands[0] : null);
   }
-  return { type, amount, counter, money, date, subject, narration: S.raw.trim().replace(/^(please )?(record|enter|post|log|note|book|add)\s+(an? )?((payment|receipt|entry|expense) )?(of )?/i, '').replace(/^./, c => c.toUpperCase()) };
+  return { type, amount, counter, money, date, badDay: day.bad, subject, narration: S.raw.trim().replace(/^(please )?(record|enter|post|log|note|book|add)\s+(an? )?((payment|receipt|entry|expense) )?(of )?/i, '').replace(/^./, c => c.toUpperCase()) };
 }
 function abHDraft(S){
   const d = abVDraftParse(S);
-  if(!d.type || !(d.amount > 0)) return abAns({ kind: 'draft', title: 'Draft this as a voucher?', value: '', text: `That sounds like a transaction: “${S.raw.trim()}”. I can hand it to the **Ctrl+K** command palette, which drafts the voucher for you to check — nothing is saved until you press Save.`, actions: [{ label: 'Draft the voucher', act: 'palette', arg: S.raw.trim(), primary: true }], sources: ['Drafting uses the agentic command palette; Ask Your Books itself never posts anything'], followups: [] });
+  if(!d.type || !(d.amount > 0)) return abAns({ kind: 'draft', title: 'Draft this as a voucher?', value: '', text: `That sounds like a transaction: “${S.raw.trim()}”. I can hand it to the **Ctrl+K** command palette, which drafts the voucher for you to check — nothing is saved until you press Save.`, actions: [{ label: 'Draft the voucher', act: 'palette', arg: S.raw.trim(), primary: true }], sources: ['Drafting uses the agentic command palette; Reko itself never posts anything'], followups: [] });
   const tw = d.type.toLowerCase(), bal = d.counter && d.counter.partyType ? ledgerBalance(d.counter.id) : null;
   const miss = [!d.counter ? (d.subject ? `I couldn’t find a ledger called “${d.subject}”` : 'I couldn’t tell who it is from or to') : '', !d.money ? 'there is no cash or bank ledger yet' : ''].filter(Boolean);
   let text = `Here is the ${tw} I’d draft from “${S.raw.trim()}”. Press **Open filled-in ${tw}** — the voucher form opens with these details, and **nothing is saved until you press Save** there.`;
   if(miss.length) text += ` ⚠ ${miss.join(' and ')} — pick it in the form.`;
+  if(d.badDay) text += ` ⚠ ${rbBadDay(d.badDay)}`;
   if(bal != null && d.counter.partyType === 'customer' && d.type === 'Receipt' && bal > 0.004) text += ` ${d.counter.name} owes you ${abShort(bal)}; after this they would owe ${abShort(bal - d.amount)}.`;
   if(bal != null && d.counter.partyType === 'supplier' && d.type === 'Payment' && bal < -0.004) text += ` You owe ${d.counter.name} ${abShort(-bal)}; after this you would owe ${abShort(-bal - d.amount)}.`;
   return abAns({ kind: 'draft', title: `Ready to record: ${d.type}`, value: abShort(d.amount), sub: abFmtD(d.date), noPin: true,
     text,
     facts: [{ k: 'Type', v: d.type }, { k: d.type === 'Receipt' ? 'From' : 'To', v: d.counter ? d.counter.name : '— pick in the form', tone: d.counter ? null : 'neg' }, { k: 'Amount', v: abFull(d.amount) }, { k: 'Date', v: abFmtD(d.date) }, { k: d.type === 'Receipt' ? 'Into' : 'Paid from', v: d.money ? d.money.name : '— pick in the form', tone: d.money ? null : 'neg' }],
     actions: [{ label: `📝 Open filled-in ${tw}`, act: 'vdraft', arg: { type: d.type, date: d.date, amount: d.amount, counterId: d.counter ? d.counter.id : '', moneyId: d.money ? d.money.id : '', narration: d.narration }, primary: true }, { label: 'Use the command palette instead', act: 'palette', arg: S.raw.trim() }],
-    sources: ['Read from your sentence: received/paid, the amount, who, cash or bank (cash unless you say bank, UPI, cheque…), and the date', 'Ask Your Books never saves anything — the voucher form opens for you to check, change and save'],
+    sources: ['Read from your sentence: received/paid, the amount, who, cash or bank (cash unless you say bank, UPI, cheque…), and the date', 'Reko never saves anything — the voucher form opens for you to check, change and save'],
     followups: [d.counter && d.counter.partyType ? `Tell me about ${d.counter.name}` : 'Show the latest receipts', 'What is my cash position?'] });
 }
 function abOpenVDraft(x){
@@ -31185,7 +31196,7 @@ function abOpenVDraft(x){
     ? [{ ledgerId: x.counterId || '', dr: x.amount, cr: 0, side: 'dr' }, { ledgerId: x.moneyId || '', dr: 0, cr: x.amount, side: 'cr' }]
     : [{ ledgerId: x.moneyId || '', dr: x.amount, cr: 0, side: 'dr' }, { ledgerId: x.counterId || '', dr: 0, cr: x.amount, side: 'cr' }];
   render(); try{ pushHistory(); }catch(e){}
-  abToast(`Drafted by Ask Your Books — check it and press Save${!x.counterId || !x.moneyId ? ' (pick the empty ledger first)' : ''}`);
+  abToast(`Drafted by Reko — check it and press Save${!x.counterId || !x.moneyId ? ' (pick the empty ledger first)' : ''}`);
 }
 
 // --- round 5 (6): the books check's "fix it" list — each failed check opens the screen or the entries to fix ---
@@ -31297,7 +31308,7 @@ function abHBrief(){
     facts: [{ k: 'Sales', v: abShort(f.revenue), tone: B.sc == null ? null : B.sc >= 0 ? 'pos' : 'neg' }, { k: 'Money in', v: abShort(f.cashIn) }, { k: 'Money out', v: abShort(f.cashOut) }, { k: 'Overdue', v: abShort(B.odAmt), tone: B.odAmt ? 'neg' : 'pos' }],
     chart: abColChart([{ label: 'Week before', v: B.fp.revenue }, { label: 'Last 7 days', v: f.revenue }], { hlLast: true, aria: 'Sales: last 7 days vs the week before', drill: false }),
     table: abTable(['This week', 'Figure', ''], B.items.map(i => ({ attr: abAskAttr(i.q), cells: [i.k, i.v, i.s] }))),
-    sources: ['Last 7 days compared with the 7 days before', 'Overdue: past each customer’s credit days', 'Unusual: the same checks as “Anything unusual?”', 'Shown once a week when you open Ask Your Books — worked out on this device'],
+    sources: ['Last 7 days compared with the 7 days before', 'Overdue: past each customer’s credit days', 'Unusual: the same checks as “Anything unusual?”', 'Shown once a week when you open Reko — worked out on this device'],
     actions: [], followups: ['When will I get paid?', 'Anything unusual in the last 7 days?', 'What should I reorder?'] });
 }
 
@@ -31559,15 +31570,16 @@ function abR8Party(txt, sale, all){
 let abEntryLast = null;
 function abEntryRead(raw){ // null when the sentence is not one of these; the last reading is kept, the same sentence is asked for several times
   const key = `${raw}|${rbDataVersion}|${currentCompany && currentCompany.id}|${abToday()}`; if(abEntryLast && abEntryLast.key === key) return abEntryLast.v;
-  let v = null; try{ v = abEntryRead0(raw); }catch(e){ console.warn('entry', e); } abEntryLast = { key, v }; return v;
+  let v = null; abEntryBadDay = ''; try{ v = abEntryRead0(raw); if(v && abEntryBadDay) v.badDay = abEntryBadDay; }catch(e){ console.warn('entry', e); } abEntryLast = { key, v }; return v;
 }
+let abEntryBadDay = '';
 function abEntryRead0(raw){
   let s = String(raw || '').trim(); if(!s || /\?\s*$/.test(s) || s.length > 300) return null;
   const xl = abSaidEntry(s); if(xl) s = xl;
   let low = ' ' + s.toLowerCase().replace(/[’‘]/g, "'").replace(/(\d),(?=\d)/g, '$1').replace(/₹|\brs\.?(?=\s*\d)|\b(?:inr|aed|sar|usd|gbp|kes|ksh|ngn|omr|bhd|bwp|ghs|rub)\b\.?|\$|£|€/g, ' ').replace(/[.!]+\s*$/, '') + ' ';
   low = low.replace(/^\s*(?:please\s+)?(?:(?:record|enter|post|add|book|log|note|draft|create|make)\s+(?:that\s+)?(?:an?\s+)?)?(?:(?:i|we)\s+(?:have\s+)?(?:just\s+)?|today\s+|yesterday\s+(?:i\s+|we\s+)?)?/, m => /yesterday/.test(m) ? ' yesterday ' : ' ').replace(/\s+/g, ' ');
   let date = abToday(); if(/\byesterday\b/.test(low)){ date = abAdd(date, -1); low = low.replace(/ yesterday\b/g, ''); }
-  const di = abIsoDates(low.trim()), dm = di.match(new RegExp(`(?:\\b(?:on|dated|date)\\s+)?${AB_DAY}`)); if(dm){ date = abRealDay(abYearFor(dm[1], abToday())); low = ' ' + di.replace(dm[0], ' ') + ' '; }
+  const di = abIsoDates(low.trim()), dm = di.match(new RegExp(`(?:\\b(?:on|dated|date)\\s+)?${AB_DAY}`)); let badDay = ''; if(dm){ const d0 = abYearFor(dm[1], abToday()); if(abRealDay(d0)===d0) date = d0; else badDay = rbSaidDay(s).bad || dm[1]; low = ' ' + di.replace(dm[0], ' ') + ' '; } abEntryBadDay = badDay;
   low = low.replace(/ today\b/g, '').replace(/\s+/g, ' ').trim().replace(/^(?:credit|new) (?=(?:sale|purchase) )/, '').replace(/^cash (sale|purchase) (.+)$/, '$1 $2 in cash').replace(/^(sale|purchase) (?=\d)/, '$1 of ');
   const verb = (low.match(/^(sold|sell|sale of|sale to|purchased?|bought|buy|purchase of|purchase from|withdrew|withdrawn|withdraw|took out|deposited|deposit|transferred|transfer|moved|paid|pay|received|got|spent)\b/) || [])[1]; if(!verb) return null;
   if(abOnlyTime(low) || (!/\d/.test(low) && (/^(sale|purchase) /.test(verb) || abPeriod(low)))) return null; // “sold to Meera in November 2026” asks about a time
@@ -31624,6 +31636,7 @@ function abHEntry(S){
   if(E.kind === 'contra') return abAns({ kind: 'draft', noPin: true, title: 'Ready to record: Contra', value: abShort(E.amount), sub: abFmtD(E.date), text: `Moving **${abFull(E.amount)}** from **${E.from ? E.from.name : '— pick in the form'}** to **${E.to ? E.to.name : '— pick in the form'}**. It is your own money changing place, so it is not income or an expense. **Nothing is saved until you press Save**.`, facts: [{ k: 'Type', v: 'Contra' }, { k: 'From', v: E.from ? E.from.name : '—' }, { k: 'Into', v: E.to ? E.to.name : '—' }, { k: 'Date', v: abFmtD(E.date) }], actions: [{ label: '📝 Open filled-in contra', ...abEntryAct(E), primary: true }], sources: ['Read from your sentence'], followups: ['What is my cash position?'] });
   const sale = E.kind === 'sale', doc = sale ? 'invoice' : 'purchase', warn = [], tie = E.party.tie;
   if(/\b(last|this) (week|month|year|quarter)\b/i.test(S.raw)) warn.push('📅 No day was said, so the date is today. Change it in the form.');
+  if(E.badDay) warn.push(`📅 ${rbBadDay(E.badDay)}`);
   if(tie) warn.push(`👤 “${E.party.name}” fits ${tie.map(l => `**${l.name}**`).join(' and ')}. Pick the right one in the form.`); else if(!E.side) warn.push(E.party.name ? `👤 “${abCap(E.party.name)}” is not in your books yet. Pick or add the ${sale ? 'customer' : 'supplier'} in the form.` : `👤 I couldn’t tell who ${sale ? 'bought it' : 'you bought it from'}. Pick it in the form.`);
   E.lines.filter(l => !l.it).forEach(l => warn.push(`📦 “${l.name}” is not one of your stock items, so stock does not change.`));
   E.lines.filter(l => l.it && l.from !== 'you said').forEach(l => warn.push(`💲 No price was said for ${l.name}, so I used ${l.from}: ${abFull(l.rate)}.`));
@@ -31667,7 +31680,7 @@ function abAnswer(question, ctx){
   let S = null, a;
   abCacheKey = ''; // every question works from the books as they are now (an edited voucher keeps the same count)
   try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
-  catch(e){ console.warn('Ask Your Books', e); abChartRec = null; abDrillCtx = null; a = abHUnknown(S || { raw: question, q: abNorm(question), has: new Set(), entities: [] }); }
+  catch(e){ console.warn('Reko', e); abChartRec = null; abDrillCtx = null; a = abHUnknown(S || { raw: question, q: abNorm(question), has: new Set(), entities: [] }); }
   finally{ abChartRec = null; abDrillCtx = null; }
   try{
     const last = abLastDate(), P = S && (a.period || S.period);
@@ -31704,7 +31717,7 @@ function abAnswer(question, ctx){
   a.ctx = S ? { intent: S.intent === 'explain' ? 'explain' : S.intent, metric: a.metric || S.metric, period: a.period || S.period, entity: S.entity, by: a.by || S.by, n: S.n, txnType: S.txnType, payers: S.payers, payMode: S.payMode, flowDir: a.flowDir || S.flowDir, lastPay: S.lastPay, custTrend: S.custTrend, metrics: S.metrics, pair: S.pair, festival: S.festival } : null;
   if(a.kind === 'unknown') abNoteMiss(question, '');
   if(a.ctx && ['greet','kb','nav','draft','unknown','capabilities','thanks','notyet','periodask','teach','goal','sincelast','bookscheck','whatif','brief','taxdef','watch','clarify','pack','returncheck','payplan','snap','invoice','recon','cashrisk','close','report','myreports','fraud','timemachine','tutor','deep','notbooks','nodelete','sum','noname'].includes(S.intent)) a.ctx = ctx;
-  try{ const lang = abAnsLang(question); if(lang !== 'en') abLocalize(a, S, lang); }catch(e){ console.warn('Ask Your Books', e); }
+  try{ const lang = abAnsLang(question); if(lang !== 'en') abLocalize(a, S, lang); }catch(e){ console.warn('Reko', e); }
   return a;
 }
 // Questions I could not answer, and 👍/👎 on answers — kept on this device only (never sent anywhere unless
@@ -31716,7 +31729,7 @@ function abNoteMiss(q, read){ const list = abFbLoad().filter(x => x.q !== q); li
 function abNoteVote(q, read, fb){ const list = abFbLoad().filter(x => x.q !== q); list.push({ q: String(q || '').slice(0, 200), read: String(read || '').slice(0, 160), fb, at: new Date().toISOString() }); abFbSave(list); }
 function abTellSupport(q, read){
   const misses = abFbLoad().filter(x => (x.fb === 'miss' || x.fb === 'down') && x.q !== q).slice(-5).map(x => `• ${x.q}`);
-  const msg = `Ask Your Books didn’t answer this well:\n“${q}”${read ? `\n(It read it as: ${read})` : ''}${misses.length ? `\n\nOther questions it missed recently:\n${misses.join('\n')}` : ''}\n\nWhat I expected: `;
+  const msg = `Reko didn’t answer this well:\n“${q}”${read ? `\n(It read it as: ${read})` : ''}${misses.length ? `\n\nOther questions it missed recently:\n${misses.join('\n')}` : ''}\n\nWhat I expected: `;
   if(typeof fbOpen !== 'function'){ abToast('Feedback is not available here.'); return; }
   fbOpen('idea'); if(typeof fbUi !== 'undefined' && fbUi){ fbUi.msg = msg.slice(0, 2000); fbRender(); setTimeout(() => { const t = document.getElementById('fbMsg'); if(t){ t.focus(); try{ t.setSelectionRange(t.value.length, t.value.length); }catch(e){} } }, 40); }
 }
@@ -31755,7 +31768,7 @@ function abPdfHtml(a){
     .ab-svg{width:100%;max-width:620px;height:auto}.ab-col{fill:#2CA01C}.ab-col.neg{fill:#D64545}.ab-col.fc{fill:#9ccc95}.ab-col.hl{fill:#1B7A12}.ab-axis{stroke:#c9d3cd}.ab-cmp{stroke:#F2A900;stroke-width:2}.ab-band{fill:#2CA01C;opacity:.12}.ab-lbl{font-size:9px;fill:#5b6b61}
     .ab-hb{display:grid;grid-template-columns:38% 1fr 22%;gap:8px;align-items:center;margin:3px 0}.ab-hb-t{background:#eef3ef;height:9px;border-radius:5px}.ab-hb-t i{display:block;height:9px;border-radius:5px;background:#2CA01C}.ab-hb-t i.neg{background:#D64545}.ab-hb-v{text-align:right;font-weight:700}.ab-hb-l em,.ab-hb-v em{display:block;font-style:normal;color:#5b6b61;font-size:10px;font-weight:400}
     .ab-legend{display:none}.ab-stack{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0}.m{color:#5b6b61;font-size:11px}.ft{margin-top:22px;color:#5b6b61;font-size:10.5px;border-top:1px solid #e3e9e5;padding-top:8px}
-  </style></head><body><div class="co">${abEsc(currentCompany && currentCompany.name || '')} · Ask Your Books</div><h1>${abEsc(a.title || '')}</h1>
+  </style></head><body><div class="co">${abEsc(currentCompany && currentCompany.name || '')} · Reko</div><h1>${abEsc(a.title || '')}</h1>
     ${a.value ? `<div class="v">${abEsc(a.value)}</div>` : ''}${a.sub ? `<p class="s">${abEsc(a.sub)}</p>` : ''}${a.understood ? `<p class="m">${abEsc(a.understood)}</p>` : ''}
     ${a.text ? `<p>${md(a.text)}</p>` : ''}${a.facts && a.facts.length ? `<div class="f">${a.facts.map(f => `<div><span>${abEsc(f.k)}</span><b>${abEsc(f.v)}</b></div>`).join('')}</div>` : ''}
     ${a.chart || ''}${tbl}${a.sources && a.sources.length ? `<p class="m"><b>How this was worked out:</b> ${a.sources.map(abEsc).join(' · ')}</p>` : ''}
@@ -32106,7 +32119,7 @@ function abWatchEval(w){
 function abWatchSame(a, b){ return a.k === b.k && (a.op || '') === (b.op || '') && (a.id || '') === (b.id || '') && (a.k === 'age' ? a.days === b.days : true); }
 function abHWatch(S){
   const P = abWatchParse(S) || { op: 'add', w: null }, list = abWatchLoad();
-  const note = 'I check these on this device each time you open the Dashboard or Ask Your Books and show an alert there — it is not a phone notification.';
+  const note = 'I check these on this device each time you open the Dashboard or Reko and show an alert there — it is not a phone notification.';
   const ex = ['Tell me when cash drops below 5,00,000', 'Warn me if any customer passes 90 days', 'Alert me when overdue goes above 2,00,000'];
   const tableOf = L => abTable(['Watching', 'Now', 'Status'], L.map(w => { const e = abWatchEval(w); return { cells: [abWatchLabel(w), w.k === 'age' ? (e.hit ? abShort(e.now) : '—') : abShort(e.now), e.hit ? '⚠ Alert' : '✅ OK'] }; }), { align: [0, 1, 0] });
   if(P.op === 'list'){
@@ -32131,7 +32144,7 @@ function abHWatch(S){
   return abAns({ kind: 'watch', noPin: true, title: '👀 Watching', value: abWatchLabel(w), tone: e.hit ? 'neg' : 'pos', sub: e.hit ? 'already true now' : 'OK for now',
     text: `Done — I’m watching **${abWatchLabel(w).toLowerCase()}**. ${e.hit ? `⚠ That is already true: ${e.msg}.` : `Right now: ${e.msg}.`} ${note}`,
     facts: [{ k: 'Now', v: w.k === 'age' ? (e.hit ? abShort(e.now) : '—') : abShort(e.now), tone: e.hit ? 'neg' : 'pos' }, { k: 'Watches', v: String(kept.length) }],
-    sources: ['Kept in this browser only — nothing is sent anywhere', 'Checked from today’s books each time the Dashboard or Ask Your Books opens'],
+    sources: ['Kept in this browser only — nothing is sent anywhere', 'Checked from today’s books each time the Dashboard or Reko opens'],
     actions: [{ label: 'Show my watches', act: 'ask', arg: 'Show my watches' }], followups: [e.q, 'Show my watches'] });
 }
 // alerts for the Ask Your Books welcome screen and the Dashboard
@@ -32142,7 +32155,7 @@ function abWatchAlertsHtml(where){
     ? `<button type="button" class="ab-walert" data-ab-askq="${abEsc(x.e.q)}"><b>⚠ ${abEsc(abWatchLabel(x.w))}</b><span>${abEsc(x.e.msg)}</span></button>`
     : `<button type="button" class="ab-since-i neg" ${abAskAttr(x.e.q)} title="Ask: ${abEsc(x.e.q)}"><span>⚠ ${abEsc(abWatchLabel(x.w))}</span><b>${abEsc(x.w.k === 'age' ? abShort(x.e.now) : abShort(x.e.now))}</b><em>${abEsc(x.e.msg)}</em></button>`).join('');
   return where === 'dash'
-    ? `<div class="dash-section ab-watch-sec"><div class="section-title">👀 Watched figures need a look</div><div class="ab-walerts">${items}</div><div class="ab-pins-note">From Ask Your Books — checked from today’s books on this device. <button type="button" class="ab-wlink" data-ab-askq="Show my watches">Manage watches</button></div></div>`
+    ? `<div class="dash-section ab-watch-sec"><div class="section-title">👀 Watched figures need a look</div><div class="ab-walerts">${items}</div><div class="ab-pins-note">From Reko — checked from today’s books on this device. <button type="button" class="ab-wlink" data-ab-askq="Show my watches">Manage watches</button></div></div>`
     : `<div class="ab-group ab-weekly ab-watch"><div class="ab-gt">👀 Watched figures <em>${hits.length} alert${hits.length === 1 ? '' : 's'}</em></div><div class="ab-since-l">${items}</div></div>`;
 }
 
@@ -32454,7 +32467,7 @@ function abPackPdfHtml(arg){
     ${parts.map(x => `<div class="sec">${x}</div>`).join('')}
     <div class="ft">${abEsc(abFmtD(abToday()))} · Prepared with The Reckoning Books</div></body></html>`;
 }
-function abBuildPack(arg){ try{ printHTMLDocument(abPackPdfHtml(arg)); abToast('📄 Pack ready — choose “Save as PDF” in the print view'); }catch(e){ console.warn('Ask Your Books', e); abToast('Could not open the print view.'); } }
+function abBuildPack(arg){ try{ printHTMLDocument(abPackPdfHtml(arg)); abToast('📄 Pack ready — choose “Save as PDF” in the print view'); }catch(e){ console.warn('Reko', e); abToast('Could not open the print view.'); } }
 
 // --- round 6 (11): ask back when unsure — a word that starts two or more names (“Emirates”) ---
 const AB_R6_GENERIC = new Set(['trading','traders','trade','supplies','supply','services','service','enterprises','enterprise','industries','industry','company','corp','corporation','limited','private','retail','general','international','global','solutions','group','store','stores','account','accounts','expenses','expense','income','charges','office','home','centre','center','contracting','packaging','properties','property','devices','smart','systems','imports','import','exports','export','advisory','electricity','water','authority','integrated','telecom','logistics','motors','foods','food','products','product','agency','agencies','direct','indirect','local','capital','input','output','payable','payables','receivable','receivables','salary','salaries','rent','loan','loans','stock','duties','duty','taxes','fixed','assets','asset','current','sundry','debtors','debtor','creditors','creditor','customers','customer','suppliers','supplier','walk','advance','advances','opening','closing','balance','reserve','reserves','provision','depreciation','interest','bank','cash','petty','discount','freight','carriage','repairs','maintenance','insurance','printing','stationery','travel','travelling','conveyance','professional','legal','audit','fees','commission','bonus','wages','employee','staff','sales','purchase','purchases','installation','residential','panel','strip','motion','sensor','bulb','light','lights','cable','cables','switch','switches','premium','standard','basic','large','small','medium','pack','box','unit','units','goods','item','items','material','materials','raw','finished','work','progress','other','miscellaneous','misc','sundries','equity','share','shares','drawings','partner','partners','director','directors','current','savings','deposit','deposits','security','prepaid','accrued','outstanding','unearned','suspense','round','rounding','exchange','forex','gain','loss','profit']);
@@ -32479,9 +32492,9 @@ function abHClarify(S){
 }
 
 // --- round 6 (10): “Ask about this number” — buttons on the Dashboard tiles and report headers ---
-function abAskBtn(q){ return `<button type="button" class="ab-askn" data-ab-askq="${abEsc(q)}" title="Ask Your Books about this figure" aria-label="Ask Your Books: ${abEsc(q)}">✨ Ask</button>`; }
+function abAskBtn(q){ return `<button type="button" class="ab-askn" data-ab-askq="${abEsc(q)}" title="Ask Reko about this figure" aria-label="Ask Reko: ${abEsc(q)}">✨ Ask</button>`; }
 const AB_REPORT_Q = { incomeStatement: 'Why did profit change this year?', balanceSheet: 'Show my balance sheet', trialBalance: 'Show the trial balance', cashFlow: 'Cash flow this year', ratios: 'Show all my ratios', budgetVsActual: 'How am I doing against budget this year?', cashFlowForecast: 'Will I run out of cash?', collectionsPayRun: 'Which bills should I pay this week?', gstCompliance: 'Is my return ready?', financialPerformance: 'How is my business doing?', internalAudit: 'Are my books ready to close?', dataIntegrity: 'Are my books ready to close?', cashWorkingCapital: 'What is my cash position?', costCenterPL: 'Profit by cost centre this year' };
-function abReportAskBtn(){ try{ const q = AB_REPORT_Q[reportsSelected]; return q ? `<button class="btn secondary small ab-askr" type="button" data-ab-askq="${abEsc(q)}" title="Open Ask Your Books with this report’s figures">✨ Ask about this</button>` : ''; }catch(e){ return ''; } }
+function abReportAskBtn(){ try{ const q = AB_REPORT_Q[reportsSelected]; return q ? `<button class="btn secondary small ab-askr" type="button" data-ab-askq="${abEsc(q)}" title="Open Reko with this report’s figures">✨ Ask about this</button>` : ''; }catch(e){ return ''; } }
 if(typeof document !== 'undefined' && !window.__abAskqWired){
   window.__abAskqWired = true;
   const go = e => { const b = e.target.closest && e.target.closest('[data-ab-askq]'); if(!b) return false; e.preventDefault(); e.stopPropagation(); const q = b.getAttribute('data-ab-askq'); qaOpen = true; try{ abRestore(); }catch(x){} render(); askQA(q); return true; };
@@ -32558,7 +32571,7 @@ Object.entries(AB_R6_INTENT_L10N).forEach(([k, arr]) => AB_R6_LANGS.forEach((l, 
 // Everything is worked out on this device. Ask Your Books still never changes the books: every entry it
 // prepares opens in the normal voucher form (or the AI Accountant screen) for you to check and save.
 let abR7Busy = '';        // progress text shown while a photo / statement is being read
-let abR7Pending = null;   // 'stmt' after Ask Your Books asked for a bank statement
+let abR7Pending = null;   // 'stmt' after Reko asked for a bank statement
 let abR7LastStmt = null;  // { bankId, lines, name } — the statement last read here
 function abR7IsCust(l){ return rbIsCustomer(l); }
 function abR7IsSupp(l){ return rbIsSupplier(l); }
@@ -32690,7 +32703,7 @@ function abR7BillFromText(text, name){
   if(!india && b.tax > 0 && !b.taxId && ['VAT'].includes(word)) warn.push(`🔎 I couldn’t see the supplier’s tax number (TRN) on the bill — input ${word} is usually only claimable on a tax invoice that shows it.`);
   if(b.tax > 0 && Array.isArray(abR6Rates()) && !abR6Rates().some(r => Math.abs(rate - r) < 0.006)) warn.push(`📐 The tax is ${abPct(rate, false)} of the amount before tax — not a usual ${word} rate. Check the figures.`);
   if(!b.dateFound) warn.push('📅 I couldn’t find a date on the bill, so I used today — change it in the form if needed.');
-  const narration = `Bill${b.invoiceNo ? ' ' + b.invoiceNo : ''} from ${sup ? sup.name : (b.supplier || 'supplier')}${b.taxId ? ` (${india ? 'GSTIN' : 'tax no.'} ${b.taxId})` : ''} — read by Ask Your Books`;
+  const narration = `Bill${b.invoiceNo ? ' ' + b.invoiceNo : ''} from ${sup ? sup.name : (b.supplier || 'supplier')}${b.taxId ? ` (${india ? 'GSTIN' : 'tax no.'} ${b.taxId})` : ''} — read by Reko`;
   const arg = { date: b.date, supplierId: sup ? sup.id : '', expId: exp ? exp.id : '', taxable: b.taxable, taxes, total: b.total, narration, inter };
   return abAns({ kind: 'snap', title: `Bill read: ${sup ? sup.name : (b.supplier || 'new supplier')}`, value: abFull(b.total).replace(/\.00$/, ''), sub: `${abFmtD(b.date)}${b.invoiceNo ? ` · bill ${b.invoiceNo}` : ''}`, noPin: true, tone: dup || dupNo ? 'neg' : null,
     text: `I read **${name}** right here on your device. It’s a bill from **${sup ? sup.name : (b.supplier || 'a supplier I don’t know yet')}** for **${abFull(b.total)}**${b.tax > 0 ? ` (${abFull(b.taxable)} + ${word} ${abFull(b.tax)})` : ''}. Press **Open filled-in purchase** — the voucher form opens with these lines, and **nothing is saved until you press Save**.${warn.length ? '\n' + warn.join('\n') : ''}`,
@@ -32765,7 +32778,7 @@ function abHInvoice(S){
   const d = abR7InvParse(S), word = abTax(), india = abIsIndia(), us = typeof rbIsUs === 'function' && rbIsUs();
   if(!d.lines.length) return abAns({ kind: 'invoice', title: 'Draft an invoice', value: '', noPin: true,
     text: `Tell me who it’s for and what you sold, and I’ll fill in the invoice for you to check. For example: **“Invoice ${(state.ledgers || []).filter(abR7IsCust)[0] ? (state.ledgers || []).filter(abR7IsCust)[0].name.split(' ').slice(0, 2).join(' ') : 'Al Noor'} ${(state.items || [])[0] ? '10 ' + state.items[0].name : '10 LED panels'} at ${(state.items || [])[0] ? Math.round(Number(state.items[0].rate) || 100) : 363}, due in 30 days”**. You can type it or say it with 🎙️.`,
-    actions: [], sources: ['Ask Your Books never saves anything — the invoice opens in the voucher form for you to check and save'], followups: [] });
+    actions: [], sources: ['Reko never saves anything — the invoice opens in the voucher form for you to check and save'], followups: [] });
   const cust = d.cust, comp = String(currentCompany && currentCompany.gstin || ''), inter = india && cust && abR7GstState(cust.gstin) && abR7GstState(comp) && abR7GstState(cust.gstin) !== abR7GstState(comp);
   const std = abR7StdRate(), rates = abR6Rates();
   const L = d.lines.map(x => {
@@ -32791,14 +32804,14 @@ function abHInvoice(S){
   if(us) warn.push('🇺🇸 Sales tax depends on the state you ship to — add it in the form if this sale is taxable.');
   let after = '';
   if(cust){ try{ const bal = ledgerBalance(cust.id); after = ` ${cust.name} ${bal > 0.004 ? `already owes you ${abShort(bal)}; after this invoice they would owe **${abShort(bal + total)}**` : `would then owe you **${abShort(total)}**`}.`; }catch(e){} }
-  const narration = `${L.map(x => `${x.qty} × ${x.name} @ ${abFull(x.rate)}`).join(', ')}${dueDate ? ` · due ${abFmtD(dueDate)}` : ''} — drafted by Ask Your Books`;
+  const narration = `${L.map(x => `${x.qty} × ${x.name} @ ${abFull(x.rate)}`).join(', ')}${dueDate ? ` · due ${abFmtD(dueDate)}` : ''} — drafted by Reko`;
   const arg = { date: d.date, custId: cust ? cust.id : '', salesId: sales ? sales.id : '', net, taxes, total, narration, inter, rate: L[0] ? L[0].r : 0, items: L.filter(x => x.itemId).map(x => ({ itemId: x.itemId, name: x.name, qty: x.qty, rate: x.rate, disc: 0 })) };
   return abAns({ kind: 'invoice', title: `Ready to invoice: ${cust ? cust.name : 'pick the customer'}`, value: abShort(total), sub: `${abFmtD(d.date)}${dueDate ? ` · due ${abFmtD(dueDate)}` : ''}`, noPin: true,
     text: `Here’s the invoice I’d draft from “${S.raw.trim()}”: **${L.length} line${L.length === 1 ? '' : 's'}**, ${abFull(net)}${taxT ? ` + ${word} ${abFull(taxT)}` : ''} = **${abFull(total)}**.${after} Press **Open filled-in invoice** — **nothing is saved until you press Save**.${warn.length ? '\n' + warn.join('\n') : ''}`,
     facts: [{ k: 'Customer', v: cust ? cust.name : '— pick in the form', tone: cust ? null : 'neg' }, { k: 'Before tax', v: abFull(net) }, { k: us ? 'Sales tax' : word, v: taxT ? `${abFull(taxT)}${india ? (inter ? ' · IGST' : ' · CGST + SGST') : ''}` : '—' }, { k: 'Total', v: abFull(total) }, { k: 'Due', v: dueDate ? `${abFmtD(dueDate)} · ${dueDays} days` : '—' }],
     table: abTable(['Item', 'Qty', 'Rate', 'Amount', us ? 'Tax' : word], L.map(x => ({ cells: [x.name + (x.it ? '' : ' (description)'), x.qty.toLocaleString('en-IN'), x.rate ? abFull(x.rate) : '—', abFull(x.amt), x.tax ? `${abFull(x.tax)} · ${abPct(x.r, false)}` : '—'] })), { align: [0, 1, 1, 1, 1] }),
     actions: [{ label: '📝 Open filled-in invoice', act: 'invdraft', arg, primary: true }],
-    sources: ['Read from your sentence: the customer, each item with its quantity and price (your price, else their price list, else the item’s rate), and “due in … days”', `Tax: each item’s own rate, else the standard ${us ? 'rate' : word} rate${india ? '; IGST when the customer is in another state' : ''}`, 'Ask Your Books never saves anything — the invoice opens in the voucher form for you to check and save'],
+    sources: ['Read from your sentence: the customer, each item with its quantity and price (your price, else their price list, else the item’s rate), and “due in … days”', `Tax: each item’s own rate, else the standard ${us ? 'rate' : word} rate${india ? '; IGST when the customer is in another state' : ''}`, 'Reko never saves anything — the invoice opens in the voucher form for you to check and save'],
     followups: cust ? [`Tell me about ${cust.name}`, `When will ${cust.name} pay?`, 'What should I reorder?'] : ['Who owes me the most?'] });
 }
 function abOpenInvDraft(x){
@@ -32809,13 +32822,13 @@ function abOpenInvDraft(x){
   if(x.items && x.items.length){ vform.appliedItems = x.items.map(i => Object.assign({}, i)); try{ if(vform.gst) vform.gst.items = x.items.map(i => Object.assign({}, i)); }catch(e){} }
   try{ if(vform.gst){ vform.gst.party = x.custId || ''; vform.gst.taxableLedger = x.salesId || ''; vform.gst.rate = Math.round((x.rate || 0) * 10000) / 100; vform.gst.supply = x.inter ? 'inter' : 'intra'; } }catch(e){}
   render(); try{ pushHistory(); }catch(e){}
-  abToast(`Invoice drafted by Ask Your Books — check it and press Save${!x.custId || !x.salesId ? ' (pick the empty ledger first)' : ''}`);
+  abToast(`Invoice drafted by Reko — check it and press Save${!x.custId || !x.salesId ? ' (pick the empty ledger first)' : ''}`);
 }
 function abHSnap(){
   return abAns({ kind: 'snap', title: 'Snap a bill', value: '', noPin: true,
     text: 'Take a photo of a supplier bill or receipt (or choose a PDF) and I’ll read the **supplier, date, bill number, amount and tax** right here on your device, check it isn’t already in your books, and fill in a purchase entry for you to check and save. You can also tap **📷** next to the question box, or drop the file onto this panel.',
     actions: [{ label: '📷 Take or choose a photo', act: 'snap', primary: true }, { label: '🧾 Many bills? Open Bill Inbox', act: 'aitab', arg: 'bills' }],
-    sources: ['The photo is read by the built-in text reader in your browser — it is not uploaded', 'Ask Your Books never saves anything — the purchase opens in the voucher form for you to check and save'], followups: ['What do I owe suppliers?', 'Has any supplier raised prices?'] });
+    sources: ['The photo is read by the built-in text reader in your browser — it is not uploaded', 'Reko never saves anything — the purchase opens in the voucher form for you to check and save'], followups: ['What do I owe suppliers?', 'Has any supplier raised prices?'] });
 }
 
 /* ---------- 3. bank reconciliation agent ---------- */
@@ -32874,7 +32887,7 @@ function abR7ReconFromLines(lines, bankId, name){
     chart: abStack(parts),
     table: left.length ? abTable(['Date', 'Statement line', 'Amount', 'Suggested', 'Sure'], left.slice(0, 12).map(r => ({ cells: [abFmtD(r.d), String(r.desc || '—').slice(0, 48), (r.amt < 0 ? '−' : '+') + abFull(Math.abs(r.amt)).replace(/^−/, ''), r.sug, r.conf ? `${r.conf}%` : '—'] })), { more: Math.max(0, left.length - 12), align: [0, 0, 1, 0, 1] }) : null,
     actions: [{ label: '✅ Review & tick off', act: 'recongo', arg: bankId, primary: true }, { label: '📎 Choose another statement', act: 'stmt', arg: bankId }],
-    sources: ['Read on this device — the statement was not uploaded', 'Pass 1: the same amount within 10 days, scored on reference numbers, matching words and the date gap', 'Pass 2: one bank line equal to 2–3 of your entries', 'Pass 3: nearly the same amount — usually a bank charge', 'Suggestions learn from your earlier entries and bank rules', 'Ask Your Books never ticks off or posts anything — you approve each line in AI Bank Reconciliation'],
+    sources: ['Read on this device — the statement was not uploaded', 'Pass 1: the same amount within 10 days, scored on reference numbers, matching words and the date gap', 'Pass 2: one bank line equal to 2–3 of your entries', 'Pass 3: nearly the same amount — usually a bank charge', 'Suggestions learn from your earlier entries and bank rules', 'Reko never ticks off or posts anything — you approve each line in AI Bank Reconciliation'],
     followups: ['What is my cash position?', 'Show my recurring payments', 'What are the chances I run out of cash in 90 days?'] });
 }
 function abR7ReconGo(bankId){
@@ -33053,7 +33066,7 @@ function abHClose(S){
     table: abTable(['', 'Step', 'Status'], steps.map(s => ({ attr: s.act === 'ask' ? abAskAttr(s.arg) : '', cells: [s.ok === null ? s.icon : s.ok ? '✅' : '⚠', `${s.icon} ${s.label}`, s.detail] })), { align: [0, 0, 0] }),
     facts: [{ k: 'Month', v: label }, { k: 'Done', v: `${done}/${checks.length}`, tone: done === checks.length ? 'pos' : null }, { k: 'Books check', v: bc ? bc.value : '—' }, { k: 'Locked', v: locked ? 'yes' : 'no', tone: locked ? 'pos' : null }],
     actions: [next ? { label: `${next.icon} ${next.btn}`, act: next.act, arg: next.arg, primary: true } : { label: '📄 Build the pack (PDF)', act: 'pack', arg: { from, to, label, audit: false }, primary: true }, { label: 'Open Month-End Close', act: 'closelist', arg: mk }],
-    sources: ['Books check, unusual entries, bank, missing regular costs, tax and the Month-End Close checklist — all worked out on this device', 'Missing regular costs come from the Month-End Copilot: costs posted in each of the last 3 months with nothing yet this month', 'Ask Your Books never posts, ticks off or locks anything — each button opens the screen where you approve it'],
+    sources: ['Books check, unusual entries, bank, missing regular costs, tax and the Month-End Close checklist — all worked out on this device', 'Missing regular costs come from the Month-End Copilot: costs posted in each of the last 3 months with nothing yet this month', 'Reko never posts, ticks off or locks anything — each button opens the screen where you approve it'],
     followups: [`Close ${abMonLab(abAddM(from, -1))}`, 'What is my cash position?', 'Show my month-end pack'] });
 }
 function abR7CloseGo(mk){ try{ aiUi.close = { month: mk, picks: {}, amts: {} }; }catch(e){} abR7AiTab('close'); }
@@ -33424,7 +33437,7 @@ function abHDeep(S){
   if(/\b(turn|switch|set) (it |deep mode )?off\b|\bdisable\b|\boff\b/.test(raw) && p.on){ abR7DeepSet(false); }
   const on = abR7DeepPref().on;
   return abAns({ kind: 'deep', title: '🧠 Deep mode', value: on ? 'On' : 'Off', tone: on ? 'pos' : null, sub: 'an optional AI model that runs on this device', noPin: true,
-    text: `Deep mode adds a small AI language model that runs **inside your browser, on your own device**. It helps with questions I don’t have a ready answer for and with free writing — like “write a polite note to a customer about a late payment” — using a summary of your figures. **Your questions and figures never leave your device.**\nIt is **off by default**. Turning it on downloads the model **once** (${AB_R7_DEEP_MODELS.standard.size}, or ${AB_R7_DEEP_MODELS.light.size} for the light model) from Hugging Face, a public model library; after that it loads from your browser’s storage. It needs a recent browser with **WebGPU** (Chrome or Edge on a laptop or desktop works best).${gpu ? '' : '\n⚠ This browser doesn’t support WebGPU, so Deep mode can’t run here. Everything else in Ask Your Books still works.'}\nDeep mode can make mistakes — every figure I show in normal answers is still worked out exactly from your books.`,
+    text: `Deep mode adds a small AI language model that runs **inside your browser, on your own device**. It helps with questions I don’t have a ready answer for and with free writing — like “write a polite note to a customer about a late payment” — using a summary of your figures. **Your questions and figures never leave your device.**\nIt is **off by default**. Turning it on downloads the model **once** (${AB_R7_DEEP_MODELS.standard.size}, or ${AB_R7_DEEP_MODELS.light.size} for the light model) from Hugging Face, a public model library; after that it loads from your browser’s storage. It needs a recent browser with **WebGPU** (Chrome or Edge on a laptop or desktop works best).${gpu ? '' : '\n⚠ This browser doesn’t support WebGPU, so Deep mode can’t run here. Everything else in Reko still works.'}\nDeep mode can make mistakes — every figure I show in normal answers is still worked out exactly from your books.`,
     facts: [{ k: 'Status', v: abR7DeepStatusText() }, { k: 'WebGPU', v: gpu ? 'available' : 'not available', tone: gpu ? 'pos' : 'neg' }, { k: 'Download', v: AB_R7_DEEP_MODELS[p.model === 'light' ? 'light' : 'standard'].size.replace('about ', '~') }, { k: 'Your data', v: 'on device', tone: 'pos' }],
     actions: on ? [{ label: abR7Deep.status === 'ready' ? '✅ Loaded' : '⬇️ Load it now', act: 'deep', arg: 'load', primary: abR7Deep.status !== 'ready' }, { label: 'Turn Deep mode off', act: 'deep', arg: 'off' }] : gpu ? [{ label: `⬇️ Turn on (${AB_R7_DEEP_MODELS.standard.size})`, act: 'deep', arg: 'standard', primary: true }, { label: `Light model (${AB_R7_DEEP_MODELS.light.size})`, act: 'deep', arg: 'light' }] : [],
     sources: ['Model: Qwen2.5 Instruct (1.5B or 0.5B), 4-bit, run with WebLLM', 'Downloaded from huggingface.co and the WebLLM library from cdn.jsdelivr.net — no question or figure is sent', 'Turn it off any time; the downloaded files stay in your browser storage until you clear site data'],
@@ -33450,7 +33463,7 @@ async function abR7DeepLoad(){
       abR7Deep = { status: 'ready', progress: 1, note: '', engine, model: M.id };
       abR7DeepPaint(); return engine;
     }catch(e){
-      console.warn('Ask Your Books deep mode', e);
+      console.warn('Reko deep mode', e);
       abR7Deep = { status: 'error', progress: 0, note: /quota|space|storage/i.test(String(e && e.message)) ? 'Not enough browser storage for the model' : 'Could not load the model — check your connection and try again', engine: null, model: '' };
       abR7DeepPaint(); throw e;
     }
@@ -33480,7 +33493,7 @@ async function abR7DeepAsk(mi, question){
     const engine = await abR7DeepLoad();
     a.deep.status = 'writing'; paint();
     const q = String(question || '').replace(/^\s*deep\s*[:,-]\s*/i, '');
-    const sys = `You are Ask Your Books, a friendly accounting helper inside The Reckoning Books app. Use ONLY the figures below; if something isn't in them, say you can't see it in the books. Keep answers under 160 words, plain words, no tables. Never invent numbers. Tax points are general guidance, not tax advice.\n\n${abR7DeepContext()}`;
+    const sys = `You are Reko, a friendly accounting helper inside The Reckoning Books app. Use ONLY the figures below; if something isn't in them, say you can't see it in the books. Keep answers under 160 words, plain words, no tables. Never invent numbers. Tax points are general guidance, not tax advice.\n\n${abR7DeepContext()}`;
     const stream = await engine.chat.completions.create({ messages: [{ role: 'system', content: sys }, { role: 'user', content: q }], stream: true, temperature: 0.3, max_tokens: 420 });
     let last = 0;
     for await (const ch of stream){ const d = ch && ch.choices && ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content; if(d){ a.deep.text += d; if(Date.now() - last > 80){ last = Date.now(); paint(); } } }
@@ -33664,10 +33677,10 @@ function abPinsHtml(){
         <div class="ab-pin-q">❓ ${abEsc(p.q)}</div>
         <div class="ab-pin-t">${abEsc(a.title || '')}</div>${a.value ? `<div class="ab-pin-v ${a.tone || ''}">${abEsc(a.value)}</div>` : ''}${a.sub ? `<div class="ab-pin-s">${abEsc(a.sub)}</div>` : ''}
         ${first ? `<p>${abEsc(first)}</p>` : ''}
-        <div class="ab-pin-ac"><button type="button" class="btn small secondary" data-ab-pin-open="${i}">✨ Open in Ask Your Books</button><button type="button" class="ab-pin-x" data-ab-pin-del="${i}" title="Unpin" aria-label="Unpin this answer">✕</button></div>
+        <div class="ab-pin-ac"><button type="button" class="btn small secondary" data-ab-pin-open="${i}">✨ Open in Reko</button><button type="button" class="ab-pin-x" data-ab-pin-del="${i}" title="Unpin" aria-label="Unpin this answer">✕</button></div>
       </div>`;
     }).join('');
-    return `<div class="dash-section ab-pins-sec"><div class="section-title">${pins.length ? '📌 Pinned from Ask Your Books' : '🎯 Goals from Ask Your Books'}</div>${goals.length ? abGoalsDashHtml(goals) : ''}${pins.length ? `<div class="ab-pins">${cards}</div>` : ''}<div class="ab-pins-note">Live — worked out from today’s books each time you open the Dashboard. ${pins.length && goals.length ? 'Pins and goals are' : pins.length ? 'Pins are' : 'Goals are'} kept on this device.</div></div>`;
+    return `<div class="dash-section ab-pins-sec"><div class="section-title">${pins.length ? '📌 Pinned from Reko' : '🎯 Goals from Reko'}</div>${goals.length ? abGoalsDashHtml(goals) : ''}${pins.length ? `<div class="ab-pins">${cards}</div>` : ''}<div class="ab-pins-note">Live — worked out from today’s books each time you open the Dashboard. ${pins.length && goals.length ? 'Pins and goals are' : pins.length ? 'Pins are' : 'Goals are'} kept on this device.</div></div>`;
   }catch(e){ return ''; }
 }
 if(typeof document !== 'undefined' && !window.__abPinWired){
@@ -33702,8 +33715,8 @@ function abConversationPdf(){
   if(!pairs.length){ abToast('Ask a question first.'); return; }
   const first = abPdfHtml(pairs[0].a), style = first.slice(first.indexOf('<style>'), first.indexOf('</style>') + 8);
   const body = a => { const h = abPdfHtml(a); return h.slice(h.indexOf('<h1>'), h.lastIndexOf('<div class="ft">')); };
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Ask Your Books — conversation</title>${style}<style>.qa{border-top:1px solid #dfe7e2;margin-top:18px;padding-top:12px;page-break-inside:avoid}.qq{font-weight:700;color:#1B7A12;margin:0 0 4px}</style></head><body>
-    <div class="co">${abEsc(currentCompany && currentCompany.name || '')} · Ask Your Books · conversation of ${abFmtD(abToday())}</div>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Reko — conversation</title>${style}<style>.qa{border-top:1px solid #dfe7e2;margin-top:18px;padding-top:12px;page-break-inside:avoid}.qq{font-weight:700;color:#1B7A12;margin:0 0 4px}</style></head><body>
+    <div class="co">${abEsc(currentCompany && currentCompany.name || '')} · Reko · conversation of ${abFmtD(abToday())}</div>
     ${pairs.map(p => `<div class="qa"><p class="qq">❓ ${abEsc(p.q)}</p>${body(p.a)}</div>`).join('')}
     <div class="ft">${pairs.length} question${pairs.length === 1 ? '' : 's'} · ${abFmtD(abToday())} · Prepared with The Reckoning Books</div></body></html>`;
   try{ printHTMLDocument(html); }catch(e){ abToast('Could not open the print view.'); }
@@ -33769,7 +33782,7 @@ function abDraftHtml(a, idx){
   const wa = `https://wa.me/${d.phone || ''}?text=${encodeURIComponent(d.text)}`, mail = `mailto:${String(d.email || '').replace(/[^\w.@+-]/g, '')}?subject=${encodeURIComponent(d.subject || '')}&body=${encodeURIComponent(d.text)}`;
   return `<div class="ab-draft" dir="ltr" lang="en"><div class="ab-draft-h">✉️ Draft message — check it before you send</div><pre class="ab-draft-t" tabindex="0" aria-label="Draft message">${abEsc(d.text)}</pre>
     <div class="ab-draft-a"><button type="button" class="ab-btn primary" data-ab-dcopy="${idx}">📋 Copy message</button><a class="ab-btn" href="${abEsc(wa)}" target="_blank" rel="noopener noreferrer">💬 Open in WhatsApp</a><a class="ab-btn" href="${abEsc(mail)}">✉️ Open in email</a></div>
-    <div class="ab-draft-n">Ask Your Books never sends anything. WhatsApp or your email app opens with this text and you decide whether to send it.${d.phone ? '' : ' No mobile number is saved for this party, so WhatsApp will ask who to send it to.'}</div></div>`;
+    <div class="ab-draft-n">Reko never sends anything. WhatsApp or your email app opens with this text and you decide whether to send it.${d.phone ? '' : ' No mobile number is saved for this party, so WhatsApp will ask who to send it to.'}</div></div>`;
 }
 
 // --- round 4 (7): "Since your last visit" on the welcome screen ---
@@ -33830,7 +33843,7 @@ function abShareCanvas(a, q){
   cv.width = W; cv.height = H;
   c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H);
   c.fillStyle = '#2CA01C'; c.fillRect(0, 0, W, 96);
-  c.fillStyle = '#fff'; c.font = `bold 34px ${font}`; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillText('✨ Ask Your Books', P, 48);
+  c.fillStyle = '#fff'; c.font = `bold 34px ${font}`; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillText('✨ Reko', P, 48);
   c.font = `24px ${font}`; c.textAlign = 'right'; c.fillText(String((currentCompany && currentCompany.name) || '').slice(0, 40), W - P, 48);
   c.direction = rtl ? 'rtl' : 'ltr'; c.textAlign = rtl ? 'right' : 'left'; const X = rtl ? W - P : P;
   let y = 128; c.textBaseline = 'alphabetic';
@@ -33867,14 +33880,14 @@ function abShareCanvas(a, q){
 }
 function abShareImage(mi){
   const m = qaMessages[mi]; if(!m || !m.ans) return;
-  let cv; try{ cv = abShareCanvas(m.ans, (qaMessages[mi - 1] || {}).content || ''); }catch(e){ console.warn('Ask Your Books', e); abToast('Could not make the image — try ⬇ PDF instead.'); return; }
+  let cv; try{ cv = abShareCanvas(m.ans, (qaMessages[mi - 1] || {}).content || ''); }catch(e){ console.warn('Reko', e); abToast('Could not make the image — try ⬇ PDF instead.'); return; }
   const name = `ask-your-books-${abSafeName(m.ans.title).toLowerCase()}.png`;
   const save = blob => { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); abToast('🖼 Image saved — share it on WhatsApp or email'); };
   cv.toBlob(blob => {
     if(!blob){ abToast('Could not make the image — try ⬇ PDF instead.'); return; }
     try{
       const file = new File([blob], name, { type: 'image/png' });
-      if(navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share){ navigator.share({ files: [file], title: m.ans.title || 'Ask Your Books', text: 'Prepared with The Reckoning Books' }).catch(err => { if(!err || err.name !== 'AbortError') save(blob); }); return; }
+      if(navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share){ navigator.share({ files: [file], title: m.ans.title || 'Reko', text: 'Prepared with The Reckoning Books' }).catch(err => { if(!err || err.name !== 'AbortError') save(blob); }); return; }
     }catch(e){}
     save(blob);
   }, 'image/png');
@@ -33965,7 +33978,7 @@ const AB_GROUPS = [
 ];
 /* ===================== Voice assistant — talk to The Reckoning Books on any screen =====================
    Listen → work out what was asked → do it → say the answer → listen again, until "stop".
-   • Answers come from Ask Your Books, worked out on this device; nothing about the books is sent anywhere.
+   • Answers come from Reko, worked out on this device; nothing about the books is sent anywhere.
    • Listening: the browser's speech recognition (Chrome/Edge send the audio to Google/Microsoft to turn it into
      text — the user is told before the first use), the phone's own speech recognition inside the Android app
      (when the app offers it), or optional private listening with an on-device Whisper model.
@@ -34226,7 +34239,7 @@ function rbvTrim(x){ return String(Math.round(x * 100) / 100).replace(/(\.\d*?)0
 // "₹13,41,34,940.00" → "13.41 crore rupees"; "AED 2.33M" → "2.33 million dirhams"; "$704.7K" → "704,700 dollars"
 function rbvMoneySay(t){
   t = String(t);
-  try{ if(typeof rbIntlOn === 'function' && rbIntlOn()) t = t.replace(/₹\s?/g, rbSym()); }catch(e){} // Ask Your Books writes ₹ and swaps in the company's currency on screen
+  try{ if(typeof rbIntlOn === 'function' && rbIntlOn()) t = t.replace(/₹\s?/g, rbSym()); }catch(e){} // Reko writes ₹ and swaps in the company's currency on screen
   let own = ''; try{ own = String(rbCurSymbol() || '').trim(); }catch(e){}
   const syms = Object.keys(RBV_CUR_WORDS).concat(own && !RBV_CUR_WORDS[own] ? [own] : []).sort((a, b) => b.length - a.length).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const re = new RegExp(`([−-])?(?<![A-Za-z])(${syms.join('|')})(\\s?)(\\d[\\d,]*(?:\\.\\d+)?)(?:\\s?(Cr|L|K|M|B|crores?|lakhs?|thousand|million|billion)\\b)?`, 'g');
@@ -35380,7 +35393,7 @@ function rbvFind(t){
   const amts = rbvNums(q.replace(pm && L ? pm[0] : '', ' ')).filter(n => n >= 1);
   const explicit = /^(find|search|look|where|pull)/.test(t);
   if(!ty && !amts.length && !(explicit && (L || /\b(entr(y|ies)|transactions?|vouchers?)\b/.test(q)))) return null;
-  if(!explicit && !amts.length && !L) return null; // "show sales last month" stays a question for Ask Your Books
+  if(!explicit && !amts.length && !L) return null; // "show sales last month" stays a question for Reko
   const type = ty ? ty[1] : '', a = amts[0];
   let vs = (state.vouchers || []).filter(v => (!type || v.type === type) && (!R || (v.date >= R.from && v.date <= R.to)) && (!L || (v.entries || []).some(e => e.ledgerId === L.id)));
   if(a) vs = vs.filter(v => Math.abs(rbvVAmt(v) - a) <= Math.max(1, a * 0.005));
@@ -36567,14 +36580,14 @@ function qaWidget(){
   const hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
   const lastA = qaMessages.map((m, i) => m.role === 'assistant' ? i : -1).filter(i => i >= 0).pop();
   return `
-    <div id="qaFab" class="ab-fab${qaOpen ? ' open' : ''}" title="Ask Your Books — on-device AI" role="button" tabindex="0" aria-expanded="${qaOpen ? 'true' : 'false'}" aria-label="Ask Your Books — ask a question about your numbers" style="position:fixed;right:22px;bottom:22px;width:52px;height:52px;border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-size:23px;cursor:pointer;z-index:90;">
+    <div id="qaFab" class="ab-fab${qaOpen ? ' open' : ''}" title="Reko: ask about your numbers" role="button" tabindex="0" aria-expanded="${qaOpen ? 'true' : 'false'}" aria-label="Reko: ask about your numbers" style="position:fixed;right:22px;bottom:22px;width:52px;height:52px;border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-size:23px;cursor:pointer;z-index:90;">
       ${qaOpen ? '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7l1.4-1.4 6.3 6.3 6.3-6.3z"/></svg>' : '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M10 2l1.9 4.6L16.5 8.5l-4.6 1.9L10 15l-1.9-4.6L3.5 8.5l4.6-1.9zM18 12l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1zM6 15l.8 1.7L8.5 17.5l-1.7.8L6 20l-.8-1.7-1.7-.8 1.7-.8z"/></svg>'}
     </div>
     ${qaOpen ? `
-    <div id="qaPanel" class="ab-panel${qaExpanded ? ' xl' : ''}" role="dialog" aria-label="Ask Your Books">
+    <div id="qaPanel" class="ab-panel${qaExpanded ? ' xl' : ''}" role="dialog" aria-label="Reko">
       <div class="ab-top">
         <div class="ab-avatar" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M10 2l1.9 4.6L16.5 8.5l-4.6 1.9L10 15l-1.9-4.6L3.5 8.5l4.6-1.9zM18 12l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/></svg></div>
-        <div class="ab-top-t"><strong>Ask Your Books</strong><span><i class="ab-dot"></i>On-device AI · private · ${abEsc(currentCompany && currentCompany.name || '')}</span></div>
+        <div class="ab-top-t"><strong>Reko</strong><span><i class="ab-dot"></i>Works with rules on this device · private · ${abEsc(currentCompany && currentCompany.name || '')}</span></div>
         ${qaMessages.some(m => m.ans) ? `<button type="button" class="ab-ic" data-ab-pdfall title="Save this conversation as a PDF" aria-label="Save this conversation as a PDF"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 2h8l6 6v14H6zm7 1.5V9h5.5zM8 13v2h8v-2zm0 4v2h8v-2zm0-8v2h4V9z"/></svg></button>` : ''}
         <button type="button" class="ab-ic" data-ab-new title="New conversation" aria-label="New conversation"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/></svg></button>
         <button type="button" class="ab-ic" data-ab-expand title="${qaExpanded ? 'Smaller' : 'Larger'}" aria-label="${qaExpanded ? 'Make smaller' : 'Make larger'}"><svg viewBox="0 0 24 24"><path fill="currentColor" d="${qaExpanded ? 'M5 16h3v3h2v-5H5zm3-8H5v2h5V5H8zm6 11h2v-3h3v-2h-5zm2-11V5h-2v5h5V8z' : 'M7 14H5v5h5v-2H7zm-2-4h2V7h3V5H5zm12 7h-3v2h5v-5h-2zM14 5v2h3v3h2V5z'}"/></svg></button>
@@ -36634,8 +36647,7 @@ function askQA(question){
   qaMessages.push({ role: 'user', content: question });
   qaThinking = true; qaError = ''; qaHistPos = -1;
   render(); abScrollEnd();
-  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  setTimeout(() => {
+  setTimeout(() => { // the question is on the screen first, the answer follows at once
     const inCtx = qaCtx, a = abAnswer(question, qaCtx); a.inCtx = inCtx;
     if(a.ctx) qaCtx = a.ctx;
     qaMessages.push({ role: 'assistant', ans: a, content: abPlain(a) });
@@ -36649,7 +36661,7 @@ function askQA(question){
     abHandsAfterAnswer(qaMessages.length - 1);
     try{ abR7AfterAnswer(qaMessages.length - 1, question); }catch(e){}
     try{ rbvAfterAnswer(qaMessages.length - 1); }catch(e){}
-  }, reduce ? 60 : 380 + Math.min(420, question.length * 6));
+  }, 0);
 }
 function abRunAction(a, x){
   if(typeof abR7Act === 'function' && abR7Act(a, x)) return;
@@ -36672,7 +36684,7 @@ function abShowVouchers(arg){
   if(!arg) return;
   const P = { from: arg.from, to: arg.to, label: arg.label || abRangeLab(arg.from, arg.to), kind: 'range' };
   const S = { raw: '', q: '', has: new Set(), fixes: [], period: P, metric: arg.metric || null, entity: arg.entity || null, flowDir: arg.flowDir || null, payMode: arg.payMode || null, n: 20, intent: 'txns', drill: true };
-  let a; try{ a = abHTxns(S); }catch(e){ console.warn('Ask Your Books', e); return; }
+  let a; try{ a = abHTxns(S); }catch(e){ console.warn('Reko', e); return; }
   a.understood = abUnderstood(S, a); a.noPin = true;
   a.ctx = { intent: 'txns', metric: S.metric, period: P, entity: S.entity, flowDir: S.flowDir, payMode: S.payMode };
   qaMessages.push({ role: 'user', content: arg.q || 'See the vouchers behind this' }, { role: 'assistant', ans: a, content: abPlain(a) });
@@ -38993,8 +39005,16 @@ function cameraScanModal(){
 // a recognizable pay/receive verb), so it never interferes with ordinary searches.
 // “5 thousand”, “5k” and “1.5 lakh” are amounts as they are said
 function rbSaidAmounts(s){ return String(s || '').replace(/(\d[\d,]*(?:\.\d+)?)\s*(k|hundred|thousands?|lakhs?|lacs?|crores?|cr|millions?|mn)\b/gi, (m, n, u) => String(Math.round(parseFloat(n.replace(/,/g, '')) * (u.toLowerCase() === 'hundred' ? 100 : AB_UNIT[u.toLowerCase()] || AB_UNIT[u.toLowerCase().replace(/s$/, '')] || 1) * 100) / 100)); }
+// the day named in a sentence: { date, text without it, bad: the words when there is no such day }
+function rbSaidDay(raw){
+  const s = String(raw || ''), low = s.toLowerCase(), iso = abIsoDates(low), m = iso.match(new RegExp(AB_DAY)); if(!m || (iso===low && !/^\d{4}-\d{2}-\d{2}$/.test(m[1]))) return { date:'', text:s, bad:'' };
+  let a = 0, z = 0; if(iso===low){ a = m.index; z = low.length - a - m[1].length; } else { while(a < low.length && low[a]===iso[a]) a++; while(z < low.length - a && low[low.length - 1 - z]===iso[iso.length - 1 - z]) z++; while(a > 0 && !/\s/.test(low[a - 1])) a--; while(z > 0 && !/\s/.test(low[low.length - z])) z--; }
+  const said = s.slice(a, s.length - z).trim(), d = abYearFor(m[1], abToday()), real = abRealDay(d);
+  return { date:real===d ? d : '', text:(s.slice(0, a).replace(/\b(on|dated|date)\s*$/i, '') + ' ' + s.slice(s.length - z)).replace(/\s+/g, ' ').trim(), bad:real===d ? '' : said };
+}
+const rbBadDay = w => `I could not read the date “${w}”, so the date is today. Change it in the form.`;
 function parseTransactionPhrase(text){
-  const raw = rbSaidAmounts(text).trim();
+  const day = rbSaidDay(rbSaidAmounts(text)), raw = day.text.trim();
   if(raw.length < 4) return null;
   const lower = raw.toLowerCase();
   const amountMatch = raw.match(/(?:₹|rs\.?|inr)?\s*([\d][\d,]*(?:\.\d{1,2})?)/i);
@@ -39010,7 +39030,7 @@ function parseTransactionPhrase(text){
 
   const d = new Date();
   if(/\byesterday\b/i.test(lower)) d.setDate(d.getDate()-1);
-  const date = d.toISOString().slice(0,10);
+  const date = day.date || d.toISOString().slice(0,10);
 
   // Counterparty/category phrase -- whatever follows "for"/"to"/"from"/"on", trimmed of a trailing
   // "yesterday"/"today" the date regex above already consumed.
@@ -39040,7 +39060,7 @@ function parseTransactionPhrase(text){
     }) || null;
   }
 
-  return { raw, isPayment, amount, date, subject, moneyLedger, counterLedger };
+  return { raw, isPayment, amount, date, badDay:day.bad, subject, moneyLedger, counterLedger };
 }
 // ---- Receipt/Bill OCR (Tesseract.js, in-browser) ----
 // Pulls a best-effort amount/date/vendor out of raw OCR text from a scanned receipt or bill photo.
@@ -39162,6 +39182,7 @@ function parseOcrReceiptText(text){
 // state instead of the command palette's cmdkQuery -- see aiBarResults()/the always-visible "Ask or
 // do anything" bar below, which deliberately reuses this whole function rather than forking a second
 // copy of the NL-parsing + navigation + search logic.
+const rbIsQuestion = s => /[?？؟]\s*$/.test(s) || /^(who|whom|whose|what|whats|what's|which|when|where|why|how|is|are|am|was|were|do|does|did|can|could|will|would|should|has|have|compare|explain|forecast|tell me|show me|list)\s+\S/i.test(s) || (/\s/.test(s) && /\b(kitn[aei]|kaun|kab|kahan|kyun?|kya)\b|कितन|कौन|क्या|कब|क्यों|எவ்வளவு|யார்|எப்போது|ஏன்|என்ன|كم|من |متى|لماذا|сколько|кто|когда|почему/i.test(s));
 function cmdkResults(queryOverride){
   const rawQuery = queryOverride!==undefined ? queryOverride : cmdkQuery;
   const q = rawQuery.trim().toLowerCase();
@@ -39180,7 +39201,7 @@ function cmdkResults(queryOverride){
         modal = null; vform = null; view = 'voucher';
         render(); // viewVoucher()'s lazy-init gives a fresh, blank vform
         vform.type = type;
-        vform.date = txn.date;
+        vform.date = txn.date; if(txn.badDay) toast(rbBadDay(txn.badDay));
         vform.mode = 'double';
         vform.narration = txn.raw.charAt(0).toUpperCase() + txn.raw.slice(1);
         vform.entries = type==='Payment'
@@ -39250,6 +39271,9 @@ function cmdkResults(queryOverride){
           run:()=>{ if(openVoucherForEditing(v.id)){ modal = null; render(); } },
         });
       });
+    // whatever was typed can be asked: a question comes first, anything else last
+    { const ask = rawQuery.trim(), it = { icon:'💬', title:`Ask Reko: “${ask}”`, sub:'Answer from your books', run:()=>{ modal = null; rekoAsk(ask); } };
+      if(!txn && !(said && said.kind!=='none') && rbIsQuestion(ask)) results.unshift(it); else results.push(it); }
   }
   return results;
 }
@@ -47533,7 +47557,7 @@ function masthead(title, sub, helpKey){
 /* ---- Smart Dashboard insights ----
    Plain-English bullets computed from real ledger/voucher data already used elsewhere on the
    Dashboard (the same monthly-trend, expense-breakdown and overdue-invoice helpers the charts and
-   the "Ask Your Books" widget use) — no API, no guessing, just numbers pulled live from the books
+   the "Reko" widget use) — no API, no guessing, just numbers pulled live from the books
    and phrased as sentences. */
 // "Why did this change" for the expense trend: compares each expense ledger's this-month vs
 // last-month movement and returns the single biggest mover, so the dashboard can name a driver
@@ -51153,7 +51177,7 @@ function migrateModal(){
    shared significant words against what's being typed right now, and tallies which non-cash/bank
    ledger those better-matching vouchers actually posted to. The ledger with the strongest tally is
    the suggestion — e.g. typing "office rent" after a few "Paid office rent" vouchers exist suggests
-   the Rent ledger those used. Same idea as the "Ask Your Books" engine above, applied to entry instead
+   the Rent ledger those used. Same idea as the "Reko" engine above, applied to entry instead
    of query. */
 function suggestLedgerForNarration(text, excludeLedgerIds){
   const words = (text||'').toLowerCase().replace(/[^a-z0-9\s]/g,' ').split(/\s+/).filter(w=>w.length>2 && !QA_STOPWORDS.has(w));
@@ -75094,7 +75118,7 @@ function aiBuildBrief(){
   const cash = r2(state.ledgers.filter(aiIsMoney).reduce((s,l) => s + ledgerBalance(l.id), 0));
   let fc = null; try{ fc = cashFlowForecastData(); }catch(e){}
   let low = { v:cash, d:today }, short = '';
-  if(fc){ let run = fc.startCash; fc.events.slice().sort((a,b) => a.date<b.date ? -1 : 1).forEach(e => { if(e.date > addDays(today, 90)) return; run += e.amount; if(run < low.v) low = { v:run, d:e.date }; if(run < 0 && !short) short = e.date; }); }
+  if(fc){ const c13 = aiCash13(); low = { v:c13.low.close, d:c13.low.d }; short = c13.short ? c13.short.d : ''; }
   const wk = (from, to, f) => state.vouchers.filter(v => v.date>=from && v.date<=to).reduce((s,v) => s + f(v), 0);
   const salesOf = v => v.type==='Sales' ? (v.entries||[]).filter(e => bucketOf(ledgerOf(e.ledgerId))==='sales').reduce((s,e) => s + (+e.cr||0) - (+e.dr||0), 0) : 0;
   const inOf = v => v.type==='Receipt' ? (v.entries||[]).filter(e => aiIsMoney(ledgerOf(e.ledgerId))).reduce((s,e) => s + (+e.dr||0), 0) : 0;
@@ -75846,7 +75870,7 @@ function aiHome58(){
         : `<div class="ai-allclear"><span aria-hidden="true">✓</span><b>All clear</b><p class="muted">Nothing needs you right now. Import today's bank lines or bills to keep the books fresh.</p></div>`}
     </div></section>
     <section class="panel ai-health"><div class="panel-head"><h2>Books health</h2><span class="ai-pill ${h.score>=85 ? 'is-high' : h.score>=50 ? 'is-mid' : 'is-low'}">${h.score}/100</span></div><div class="panel-body">
-      <ul class="ai-hp">${h.parts.map(p => `<li><div class="ai-hp-top"><span>${escapeHtml(p.label)}</span><b>${p.got} of ${p.max} points</b></div><div class="ai-hp-bar"><span style="width:${p.got/p.max*100}%" class="${p.got/p.max>=0.8 ? 'is-good' : p.got/p.max>=0.5 ? 'is-mid' : 'is-bad'}"></span></div><button type="button" class="linklike ai-hp-tip" data-ai-run="${p.go.includes(':') ? p.go.replace('ai:','tab:') : 'go:' + p.go}">${escapeHtml(p.tip)} →</button></li>`).join('')}</ul>
+      <p class="muted ai-small">How complete the books are: bank, returns, entries and warnings</p><ul class="ai-hp">${h.parts.map(p => `<li><div class="ai-hp-top"><span>${escapeHtml(p.label)}</span><b>${p.got} of ${p.max} points</b></div><div class="ai-hp-bar"><span style="width:${p.got/p.max*100}%" class="${p.got/p.max>=0.8 ? 'is-good' : p.got/p.max>=0.5 ? 'is-mid' : 'is-bad'}"></span></div><button type="button" class="linklike ai-hp-tip" data-ai-run="${p.go.includes(':') ? p.go.replace('ai:','tab:') : 'go:' + p.go}">${escapeHtml(p.tip)} →</button></li>`).join('')}</ul>
     </div></section>
   </div>
   <form class="ai-ask" id="aiAskForm" autocomplete="off"><span aria-hidden="true">✦</span><input type="text" id="aiAskText" placeholder="Ask your AI accountant — “why did expenses go up?”, “paid 2500 rent by bank”…" aria-label="Ask your AI accountant"><button type="submit" class="btn small">Ask</button></form>
@@ -76403,8 +76427,8 @@ function aiAnalystView(){
         <p class="ai-story">${r.scen.profit >= r.base.profit ? 'Profit goes up' : 'Profit goes down'} by ${aiMoney(Math.abs(r.scen.profit - r.base.profit))} a year (margin ${Math.round(r.margin*100)}%).${r.cash ? ` ${r.cash < 0 ? 'Slower' : 'Faster'} collections ${r.cash < 0 ? 'tie up' : 'free up'} about ${aiMoney(Math.abs(r.cash))} of cash.` : ''}${r.be ? ` Break-even revenue: ${aiMoney(r.be)} a year.` : ''}</p></div></div>`;
   } else {
     const c = aiCash13(), max = Math.max(1, ...c.weeks.map(w => Math.max(w.inn, w.out)));
-    body = `<div class="ai-kpis"><div><span>Cash today</span><b>${aiShort(c.cash)}</b></div><div><span>In 13 weeks</span><b class="${c.weeks[12].close>=0?'':'neg'}">${aiShort(c.weeks[12].close)}</b></div><div><span>Lowest point</span><b class="${c.low.close>=0?'':'neg'}">${aiShort(c.low.close)}</b><i class="muted">week of ${aiDateLabel(c.low.start)}</i></div></div>
-      ${c.short ? `<p class="ai-callout"><b>⚠ Cash goes below zero in the week of ${aiDateLabel(c.short.start)}.</b> Chase the overdue customers or move a supplier payment.</p>` : `<p class="ai-ok">✓ Cash stays positive for the next 13 weeks.</p>`}
+    body = `<div class="ai-kpis"><div><span>Cash today</span><b>${aiShort(c.cash)}</b></div><div><span>In 13 weeks</span><b class="${c.weeks[12].close>=0?'':'neg'}">${aiShort(c.weeks[12].close)}</b></div><div><span>Lowest point</span><b class="${c.low.close>=0?'':'neg'}">${aiShort(c.low.close)}</b><i class="muted">on ${aiDateLabel(c.low.d)}</i></div></div>
+      ${c.short ? `<p class="ai-callout"><b>⚠ Cash goes below zero on ${aiDateLabel(c.short.d)}.</b> Chase the overdue customers or move a supplier payment.</p>` : `<p class="ai-ok">✓ Cash stays positive for the next 13 weeks.</p>`}
       <div class="ai-c13">${c.weeks.map((w, i) => `<div class="ai-c13-w ${w.close<0?'is-neg':''}" title="Week of ${aiDateLabel(w.start)}"><div class="ai-c13-b"><span class="in" style="height:${w.inn/max*100}%"></span><span class="out" style="height:${w.out/max*100}%"></span></div><b>${fmtShort(w.close)}</b><i>W${i+1}</i></div>`).join('')}</div>
       <div class="ai-legend"><span><i style="background:#2CA01C"></i>Money in</span><span><i style="background:#E08E0B"></i>Money out</span><span>Number = cash at week end</span></div>
       <details class="ai-det"><summary><b>Week by week</b></summary><div class="table-scroll"><table class="rb-card-table"><tr><th>Week of</th><th class="num">In</th><th class="num">Out</th><th class="num">Closing</th><th>Biggest items</th></tr>${c.weeks.map(w => `<tr><td data-label="Week">${aiDateLabel(w.start)}</td><td class="num pos" data-label="In">${aiShort(w.inn)}</td><td class="num neg" data-label="Out">${aiShort(w.out)}</td><td class="num" data-label="Closing"><b>${aiShort(w.close)}</b></td><td data-label="Items" class="ai-small">${w.items.sort((a,b) => b.amt-a.amt).slice(0,3).map(x => `${x.kind==='in'?'+':'−'}${aiShort(x.amt)} ${escapeHtml(x.label)}`).join('<br>')}</td></tr>`).join('')}</table></div></details>
@@ -76709,7 +76733,7 @@ function aiChatAnswer59(raw){
   }
   if(/13.?weeks?|next (few|13) weeks|weekly cash|cash ?flow forecast|cash forecast|run out of cash|cash crunch|short of cash/.test(low)){
     const c = aiCash13();
-    return { text:`Cash today **${aiMoney(c.cash)}**; in 13 weeks about **${aiMoney(c.weeks[12].close)}**. Lowest point **${aiMoney(c.low.close)}** in the week of ${aiDateLabel(c.low.start)}.${c.short ? ` ⚠ It goes below zero in the week of ${aiDateLabel(c.short.start)}.` : ''}`, actions:[{ label:'See the 13 weeks', act:'an:cash13' }] };
+    return { text:`Cash today **${aiMoney(c.cash)}**; in 13 weeks about **${aiMoney(c.weeks[12].close)}**. Lowest point **${aiMoney(c.low.close)}** on ${aiDateLabel(c.low.d)}.${c.short ? ` ⚠ It goes below zero on ${aiDateLabel(c.short.d)}.` : ''}`, actions:[{ label:'See the 13 weeks', act:'an:cash13' }] };
   }
   if(/year.?end|close the year|closing (the )?books|notes to (the )?accounts|audit(or)? pack|balance confirm|tax provision|provision for (income )?tax/.test(low)){
     const fy = aiYeFy(), c = aiYeChecklist(fy), todo = c.items.filter(i => i.status==='todo' || i.status==='warn');
@@ -76749,7 +76773,7 @@ aiInbox = (orig => function(){
     try{ if(typeof gst2b!=='undefined' && gst2b && gst2b.docs){ const rec = gst2bReconcile(gst2b); const n = (rec.counts.onlybooks||0) + (rec.counts.mismatch||0); if(n) push({ key:'2b|'+(rec.per && rec.per.label || ''), sev:'med', icon:'🔁', title:`${n} purchase invoice${n===1?'':'s'} not matching GSTR-2B`, detail:`${aiMoney(rec.tax && rec.tax.onlybooks || 0)} of input credit at risk`, act:['Fix with suppliers','tab:tax'] }); } }catch(e){}
     const m = +today.slice(5,7);
     if(m >= 4 && m <= 6){ const fy = aiYeDefaultFy(); if(fy !== fyLabelForDate(today)){ const c = aiCache(`ye|${fy}|${(state.reconciliations||[]).length}|${currentCompany.lockDate||''}|${aiUi.ye.rate}`, () => aiYeChecklist(fy)), n = c.items.filter(i => i.status==='todo').length; if(n) push({ key:'ye|'+fy, sev:'med', icon:'📘', title:`Close FY ${fy} — ${n} step${n===1?'':'s'} left`, detail:c.items.filter(i => i.status==='todo').slice(0,3).map(i => i.title).join(' · '), act:['Open Year-End','tab:yearend'] }); } }
-    if(!items.some(i => i.key==='cash')){ const c13 = aiCash13(); if(c13.short) push({ key:'cash13|'+c13.short.start, sev:'high', icon:'💧', title:`Cash may go below zero in the week of ${aiDateLabel(c13.short.start)}`, detail:`Lowest ${aiMoney(c13.low.close)} — chase customers or move a supplier payment`, act:['See 13 weeks','an:cash13'] }); }
+    if(!items.some(i => i.key==='cash')){ const c13 = aiCash13(); if(c13.short) push({ key:'cash13|'+c13.short.start, sev:'high', icon:'💧', title:`Cash may go below zero on ${aiDateLabel(c13.short.d)}`, detail:`Lowest ${aiMoney(c13.low.close)} — chase customers or move a supplier payment`, act:['See 13 weeks','an:cash13'] }); }
   }catch(e){ console.warn('AI inbox h59', e); }
   const rank = { high:0, med:1, low:2 };
   return items.sort((a,b) => rank[a.sev]-rank[b.sev]);
@@ -76758,7 +76782,7 @@ aiCardStat = (orig => function(k){
   try{
     if(k==='recon'){ const n = (state.ledgers||[]).filter(l => bucketOf(l)==='bank').length, r = (state.reconciliations||[]).slice().sort((a,b) => a.date < b.date ? 1 : -1)[0]; return aiUi.rc.res ? `${aiUi.rc.res.matched.length + aiUi.rc.res.groups.length} lines matched — review` : r ? `Last reconciled to ${aiDateLabel(r.date)}` : n ? 'Never reconciled — start with a statement' : 'Add a bank ledger first'; }
     if(k==='tax'){ const g = aiGstCheck(aiTaxMonthOpts()[0]); return g.error ? 'GST, TDS and advance tax checks' : g.empty ? `Nothing to file for ${g.per.label}` : g.fix ? `${g.fix} thing${g.fix===1?'':'s'} to fix before filing ${g.per.label}` : `${g.per.label} ready to file ✓`; }
-    if(k==='analyst'){ const c = aiCash13(); return c.short ? `⚠ Cash dips below zero in week of ${aiDateLabel(c.short.start)}` : `13-week cash low: ${aiShort(c.low.close)}`; }
+    if(k==='analyst'){ const c = aiCash13(); return c.short ? `⚠ Cash dips below zero on ${aiDateLabel(c.short.d)}` : `13-week cash low: ${aiShort(c.low.close)}`; }
     if(k==='yearend'){ const fy = aiYeFy(), c = aiCache(`ye|${fy}|${(state.reconciliations||[]).length}|${currentCompany.lockDate||''}|${aiUi.ye.rate}`, () => aiYeChecklist(fy)); return `FY ${aiYeFy()}: ${c.done}/${c.counted} close steps done`; }
   }catch(e){ return ''; }
   return orig(k);
@@ -107174,11 +107198,12 @@ function cfoBal(){
   assets += stock - stLed;
   return { cash, deb, stock, curA, cred, curL, debt, fa, assets:r2(assets), liab:r2(liab), equity:r2(assets - liab) };
 }
+const RB_FH_SAY = '<p class="muted ai-small">Cash, debts, collection and profit of the last 12 months. The score of the AI Accountant says how complete the books are.</p>';
 function cfoHealth(){
   const end = cfoLastMonth(), L12 = cfoSeries(end, 12), B = cfoBal(), rev = cfoSum(L12, 'rev'), cogs = cfoSum(L12, 'cogs'), np = cfoSum(L12, 'np'), ebitda = cfoSum(L12, 'ebitda'), int = cfoSum(L12, 'int');
-  const cr = B.curL > 0 ? B.curA / B.curL : null, de = B.equity > 0 ? B.debt / B.equity : null, dso = rev ? B.deb / rev * 365 : null, dpo = cogs ? B.cred / cogs * 365 : null, ic = int > 0 ? ebitda / int : null, nm = rev ? np / rev * 100 : null;
+  const cr = B.curL > 0 ? B.curA / B.curL : null, de = B.equity > 0 ? B.debt / B.equity : null, { dso, dpo } = aiCache('cfoDays', isRatios), ic = int > 0 ? ebitda / int : null, nm = rev ? np / rev * 100 : null;
   const sc = (v, good, bad, rev_) => v==null ? null : Math.round(Math.max(0, Math.min(100, rev_ ? (bad - v) / (bad - good) * 100 : (v - bad) / (good - bad) * 100)));
-  const S = [['Liquidity (current ratio)', cr==null ? (B.curA > 0 ? 'no short-term debts' : '—') : cr.toFixed(2), cr==null ? (B.curA > 0 ? 100 : null) : sc(cr, 2, 0.8)], ['Leverage (debt to equity)', de==null ? (B.equity <= 0 ? 'negative equity' : '—') : de.toFixed(2), B.equity <= 0 ? 0 : sc(de, 0.3, 2.5, true)],
+  const S = [['Liquidity (current ratio)', cr==null ? (B.curA > 0 ? 'no short-term debts' : '—') : cr.toFixed(2), cr==null ? (B.curA > 0 ? 100 : null) : sc(cr, 2, 0.8)], ['Borrowing (loans ÷ owner’s money)', de==null ? (B.equity <= 0 ? 'negative equity' : '—') : de.toFixed(2), B.equity <= 0 ? 0 : sc(de, 0.3, 2.5, true)],
     ['Collection (days sales outstanding)', dso==null ? '—' : Math.round(dso) + ' days', sc(dso, 30, 120, true)], ['Supplier days', dpo==null ? '—' : Math.round(dpo) + ' days', dpo==null ? null : sc(Math.abs(dpo - 45), 0, 75, true)],
     ['Interest cover (EBITDA ÷ interest)', ic==null ? 'no interest' : ic.toFixed(1) + '×', ic==null ? 100 : sc(ic, 6, 1)], ['Net margin', nm==null ? '—' : nm.toFixed(1) + '%', sc(nm, 15, -5)]];
   const v = S.filter(x => x[2]!=null), overall = v.length ? Math.round(v.reduce((a, x) => a + x[2], 0) / v.length) : null;
@@ -107237,7 +107262,7 @@ function cfoPackView(){
     ${inxPanel('What changed and why', `<ul class="cfo-story">${St.S.filter(x => !/^Biggest movements/.test(x)).map(s => `<li>${cfoE(s)}</li>`).join('')}</ul>${St.D.length ? inxTable(['Account', 'Change', 'Effect on profit'], St.D.map(x => [x.l.id ? `<button type="button" class="fos-name" data-fos="party" data-a="${cosA(x.l.id)}" title="See the entries">${cfoE(x.l.name)}</button>` : cfoE(x.l.name), (x.d >= 0 ? '+' : '−') + cfoM(Math.abs(x.d)), x.eff >= 0 ? uaePill('ok', 'Helped') : uaePill('bad', 'Hurt')]), { num:[1] }) : ''}`)}
     ${rbCfoCharts(H, a)}
     ${inxPanel('Profit and loss', inxTable(['', aiMonthLabel(mk), aiMonthLabel(aiAddMonths(mk, -1)), 'Same month last year', 'Last 12 months'], [['Revenue', 'rev'], ...((state.items || []).length ? [['Goods bought and direct costs', 'bought'], ['Stock added to (−) or used from (+) the shelf', 'used']] : []), ['Cost of sales', 'cogs'], ['Gross profit', 'gp'], ['Operating costs', 'opex'], ['Other income', 'oth'], ['EBITDA', 'ebitda'], ['Depreciation', 'dep'], ['Interest', 'int'], ['Tax', 'tax'], ['Net profit', 'np']].map(([l, k]) => [`<b>${l}</b>`, cfoF(a[k]), cfoF(St.p[k]), cfoF(St.y[k]), cfoF(cfoSum(H, k))]), { num:[1, 2, 3, 4] }))}
-    ${inxPanel(`Financial health — ${Hh.overall==null ? '—' : Hh.overall + '/100'}`, inxTable(['Measure', 'Value', 'Score'], Hh.S.map(x => [cfoE(x[0]), cfoE(x[1]), x[2]==null ? '—' : `<b>${x[2]}</b>`]), { num:[2] }))}`;
+    ${inxPanel(`Financial health — ${Hh.overall==null ? '—' : Hh.overall + '/100'}`, RB_FH_SAY + inxTable(['Measure', 'Value', 'Score'], Hh.S.map(x => [cfoE(x[0]), cfoE(x[1]), x[2]==null ? '—' : `<b>${x[2]}</b>`]), { num:[2] }))}`;
 }
 function cfoFcView(){
   const sc = cfoUi.sc, F = cfoForecast(sc), E = cfoForecast('exp'), B = cfoForecast('best'), W = cfoForecast('worst');
@@ -107250,7 +107275,7 @@ function cfoFcView(){
 function cosKpiLike(L){ return `<div class="ai-kpis cfo-kpis">${L.map(([k, v]) => `<div><span>${cfoE(k)}</span><b>${cfoE(v)}</b></div>`).join('')}</div>`; }
 function cfoHealthView(){
   const H = cfoHealth(), V = cfoValuation(), B = H.B;
-  return `${inxPanel(`Financial health — ${H.overall==null ? '—' : H.overall + '/100'}`, `${inxTable(['Measure', 'Value', 'Score (0–100)'], H.S.map(x => [cfoE(x[0]), cfoE(x[1]), x[2]==null ? '—' : `<div class="cfo-meter"><i style="width:${x[2]}%;background:${x[2] >= 70 ? '#16a34a' : x[2] >= 45 ? '#d97706' : '#dc2626'}"></i></div> ${x[2]}`]))}
+  return `${inxPanel(`Financial health — ${H.overall==null ? '—' : H.overall + '/100'}`, `${RB_FH_SAY}${inxTable(['Measure', 'Value', 'Score (0–100)'], H.S.map(x => [cfoE(x[0]), cfoE(x[1]), x[2]==null ? '—' : `<div class="cfo-meter"><i style="width:${x[2]}%;background:${x[2] >= 70 ? '#16a34a' : x[2] >= 45 ? '#d97706' : '#dc2626'}"></i></div> ${x[2]}`]))}
       ${cosKpiLike([['Cash', cfoFull(B.cash)], ['Customers owe', cfoFull(B.deb)], ['Owed to suppliers', cfoFull(B.cred)], ['Loans', cfoFull(B.debt)], ['Net assets', cfoFull(B.equity)]])}`)}
     ${inxPanel('Indicative valuation', `${V.low!=null ? `<p class="cfo-val">Range <b>${cfoM(V.low)}</b> to <b>${cfoM(V.high)}</b> · middle ${cfoM(V.mid)}</p>` : '<p class="muted">Profit and net assets are not positive yet, so no value range can be worked out.</p>'}
       ${inxTable(['Method', 'Value', 'How'], V.V.map(x => [cfoE(x[0]), x[1]==null ? '—' : `<b>${cfoM(x[1])}</b>`, `<small>${cfoE(x[2])}</small>`]), { num:[1] })}
@@ -108918,7 +108943,7 @@ async function fosDecide(ref, yes){
 function fosToday(F){
   const { A, C, P, W, Ap } = F, t = aiToday(), out = [], add = (s, k, i, tt, d, ...b) => out.push({ s, k, i, t:tt, d, b });
   if(A.safe < -0.5) add(100, 'short|' + aiMonthKey(t), '🔒', `You are ${cosM(-A.safe)} short of what you should set aside`, `Cash and bank ${fosM(A.cash)}, to set aside ${cosM(A.total)}`, ['See the amounts', 'sec', 'aside']);
-  if(W && W.short) add(95, 'c13|' + W.short.start, '📉', `Cash may run short in the week of ${uaeDate(W.short.start)}`, `Lowest point about ${fosM(W.low.close)}`, ['See the weeks', 'sec', 'weeks']);
+  if(W && W.short) add(95, 'c13|' + W.short.start, '📉', `Cash may run short on ${uaeDate(W.short.d)}`, `Lowest point about ${fosM(W.low.close)}`, ['See the weeks', 'sec', 'weeks']);
   C.filter(r => r.p && r.p.st==='late').slice(0, 3).forEach(r => add(90, `prom|${r.l.id}|${r.p.d}`, '🤝', `${fosParty(r.l)} did not keep the promise`, `${cosM(r.p.left)} promised for ${uaeDate(r.p.d)}`, ['Remind', 'remind', r.l.id], ['Money came in', 'receipt', r.l.id]));
   const O = fosObl().filter(o => o.due && ['overdue', 'soon'].includes(o.status) && !/if tax for the year is/i.test(o.title)), late = O.filter(o => o.status==='overdue'), soon = O.filter(o => o.status==='soon' && o.days <= 15); // the Dashboard used to show these two weeks ahead
   if(late.length > 2) add(88, `late|${late.length}|${late[0].key}`, '⏰', `${late.length} filings or payments are overdue`, `Oldest: ${late[0].title}, due ${uaeDate(late[0].due)}`, ['Open the list', 'go', 'cos']);
@@ -108947,7 +108972,7 @@ const fosSay = s => rbLang==='en' ? s : (fosTr(s, rbLang) || rbTrOne(s) || s);
 function fosSummary(F){
   F = F || fosFacts(); const { A, C, P, W, T } = F, L = [], pay = P.L.filter(x => x.ok), owe = C.filter(r => r.ask > 1 && !(r.p && r.p.st==='open'));
   L.push(`☀️ *${currentCompany.name}*`, fosSay(uaeDate(aiToday())), '', '💰 ' + fosSay(`Cash and bank: ${fosM(A.cash)}`), '🔒 ' + fosSay(`Set aside: ${cosM(A.total)}`), (A.safe < 0 ? '⚠️ ' : '✅ ') + fosSay(A.safe < 0 ? `Short by ${cosM(-A.safe)}` : `Safe to spend: ${cosM(A.safe)}`));
-  if(W) L.push('📉 ' + fosSay(W.short ? `Cash may run short in the week of ${uaeDate(W.short.start)}` : 'No cash shortage expected in the next 13 weeks'));
+  if(W) L.push('📉 ' + fosSay(W.short ? `Cash may run short on ${uaeDate(W.short.d)}` : 'No cash shortage expected in the next 13 weeks'));
   if(T.length) L.push('', `*${fosSay('To do today')}*`, ...T.slice(0, 7).map((x, i) => `${i + 1}. ${fosSay(x.t)}`));
   if(owe.length) L.push('', `*${fosSay('Collect')}*`, ...owe.slice(0, 5).map(r => `• ${fosParty(r.l)}: ${cosM(r.ask)}`));
   if(pay.length) L.push('', `*${fosSay('Pay')}*`, ...pay.slice(0, 5).map(x => `• ${x.t}: ${cosM(x.amt)}`), ...(pay.length > 5 ? [`• ${fosSay(`and ${pay.length - 5} more`)}`] : []));
@@ -108968,7 +108993,7 @@ function fosBody(){
   if(!(state.vouchers || []).length && Math.abs(cfoCash()) < 0.005) return inxPanel('Financial OS', emptyState({ icon:'💰', title:'Nothing to show yet', text:'Add your bank balance and a few entries, and this screen builds itself.' }));
   const F = fosFacts(), { A, C, P, W, Ap, T, hidden } = F, ro = isReadOnlyMode(), neg = A.safe < 0, S = fosS();
   const tile = (cls, sec, l, v, s) => `<button type="button" class="fos-tile ${cls}" data-fos="sec" data-a="${sec}"><span>${l}</span><b>${v}</b><small>${s}</small></button>`;
-  const top = `<div class="fos-top">${tile('is-main' + (neg ? ' is-neg' : ''), 'aside', neg ? 'Short by' : 'Safe to spend', cosM(Math.abs(A.safe)), neg ? 'You have less than you should set aside' : 'After taxes and salaries')}${tile('', 'money', 'Cash and bank', fosM(A.cash), 'What your books show now')}${tile('', 'aside', 'Set aside', cosM(A.total), 'Taxes, salaries and your own amounts')}${W ? tile(W.short ? 'is-warn' : '', 'weeks', 'Lowest in 13 weeks', fosM(W.low.close), `week of ${uaeDate(W.low.start)}`) : ''}</div>`;
+  const top = `<div class="fos-top">${tile('is-main' + (neg ? ' is-neg' : ''), 'aside', neg ? 'Short by' : 'Safe to spend', cosM(Math.abs(A.safe)), neg ? 'You have less than you should set aside' : 'After taxes and salaries')}${tile('', 'money', 'Cash and bank', fosM(A.cash), 'What your books show now')}${tile('', 'aside', 'Set aside', cosM(A.total), 'Taxes, salaries and your own amounts')}${W ? tile(W.short ? 'is-warn' : '', 'weeks', 'Lowest in 13 weeks', fosM(W.low.close), `on ${uaeDate(W.low.d)}`) : ''}</div>`;
   const sum = `<div class="fos-bar">${fosBtn('☀️ Morning summary', 'sum', '', fosUi.sum ? '' : 'secondary')}<span class="muted ai-small">Worked out from your entries. Nothing is posted, paid or sent from here.</span></div>${fosUi.sum ? (() => { const txt = fosSummary(F); return inxPanel('Morning summary', `<textarea id="fosSum" class="fos-sum" rows="${Math.min(22, txt.split('\n').length + 1)}" readonly aria-label="Morning summary">${cosE(txt)}</textarea><div class="cos-row">${fosBtn('Copy', 'copysum', '', '')}<a class="btn small secondary" target="_blank" rel="noopener" href="${cosA(rbWaUrl('', txt))}">Open in WhatsApp</a></div>${inxNote('Check it, then send it yourself.')}`); })() : ''}`;
   const jobs = (L, back) => L.map(x => `<li class="fos-job"><span class="fos-ic" aria-hidden="true">${x.i}</span><div class="fos-jt"><b>${cosE(x.t)}</b><small>${cosE(x.d)}</small></div><div class="fos-jb">${back ? fosBtn('Bring back', 'back', x.k, 'secondary', ro) : x.b.map(([l, a, v], i) => fosBtn(l, a, v, i ? 'secondary' : '', a==='promise' && ro)).join('') + `<span class="fos-dl">${fosBtn('Done', 'done', x.k, 'fos-link', ro)}${fosBtn('Later', 'later', x.k, 'fos-link', ro)}</span>`}</div></li>`).join('');
   const show = fosUi.all ? T : T.slice(0, 7);
@@ -108986,7 +109011,7 @@ function fosBody(){
   const pay = `<div id="fos-pay">${inxPanel('Pay', `<div class="filter-chips">${[7, 14, 30].map(n => `<button type="button" class="filter-chip ${fosUi.win===n ? 'active' : ''}" data-fos="win" data-a="${n}">Next ${n} days</button>`).join('')}</div>` + (P.L.length ? cosKpi([['To pay', cosM(P.total)], ['Pay now', cosM(P.now)], ['Wait', cosM(P.wait), P.wait > 1 ? 'fos-w' : ''], ['Safe to spend after that', cosM(P.left)]]) : '') + inxTable(['Bill', 'Due', 'Status', 'Amount', 'Plan', ''], payl.map(prow), { num:[3], empty:'No bills to pay in this time.' }) + (P.L.length ? `<div class="cos-row" style="margin-top:10px">${fosBtn('Copy the pay-now list', 'copypay', '', 'secondary', !P.now)}</div>` + inxNote('“Pay now” bills fit inside “safe to spend”, late and small-business bills first. You pay from your bank; “Record payment” only opens the entry.') : ''))}</div>`;
   const appr = Ap.length ? `<div id="fos-appr">${inxPanel(`Waiting for approval <span class="fos-n">${Ap.length}</span>`, inxTable(['Item', 'From', 'Date', 'Amount', ''], Ap.slice(0, 40).map(x => [cosE(x.t), cosE(x.who || '—'), x.on ? uaeDate(x.on) : '—', x.amt ? cosM(x.amt) : '—', x.can ? `<span class="fos-acts">${fosBtn('Approve', 'yes', x.ref, '')}${fosBtn('Reject', 'no', x.ref)}</span>` : '<small class="muted">Someone else decides this one</small>']), { num:[3] }))}</div>` : '';
   let weeks = ''; if(W){ const big = w => w.items.slice().sort((a, b) => b.amt - a.amt).slice(0, 3).map(i => `<span>${i.kind==='in' ? '+' : '−'}${cosM(i.amt)}</span> <span>${cosE(i.label)}</span>`).join('<br>');
-    weeks = `<div id="fos-weeks">${inxPanel('Next 13 weeks', (W.short ? `<p class="ai-callout"><b>${cosE(`Cash may run short in the week of ${uaeDate(W.short.start)}`)}</b></p>` : `<p class="ai-ok">✓ No cash shortage expected in the next 13 weeks</p>`) + `${rbMoneyLine(W, { drag:1 })}<details class="ai-det"><summary><b>Week by week</b></summary>${inxTable(['Week of', 'In', 'Out', 'Cash after', 'Biggest items'], W.weeks.map(w => [uaeDate(w.start), cosM(w.inn), cosM(w.out), `<b class="${w.close < 0 ? 'neg' : ''}">${fosM(w.close)}</b>`, `<small>${big(w) || '—'}</small>`]), { num:[1, 2, 3] })}</details>` + inxNote(W.trade ? 'Counts unpaid invoices and bills, promised dates, usual monthly costs, repeating entries, the taxes and salaries you owe, and new sales and purchases at your usual level.' : 'Counts unpaid invoices and bills, promised dates, usual monthly costs, repeating entries, and the taxes and salaries you owe. New sales are not counted, so the real figure is often better.') + (W.trade ? `<p class="muted ai-small">${cosE(W.sureShort && !W.short ? `Without new sales, cash would run short in the week of ${uaeDate(W.sureShort.start)}` : `Without new sales, the lowest point would be ${fosM(W.sureLow.close)}`)}</p>` : '') + `<div class="cos-row">${fosBtn('12-month forecast in AI CFO', 'cfo', 'fc')}</div>`)}</div>`; }
+    weeks = `<div id="fos-weeks">${inxPanel('Next 13 weeks', (W.short ? `<p class="ai-callout"><b>${cosE(`Cash may run short on ${uaeDate(W.short.d)}`)}</b></p>` : `<p class="ai-ok">✓ No cash shortage expected in the next 13 weeks</p>`) + `${rbMoneyLine(W, { drag:1 })}<details class="ai-det"><summary><b>Week by week</b></summary>${inxTable(['Week of', 'In', 'Out', 'Cash after', 'Biggest items'], W.weeks.map(w => [uaeDate(w.start), cosM(w.inn), cosM(w.out), `<b class="${w.close < 0 ? 'neg' : ''}">${fosM(w.close)}</b>`, `<small>${big(w) || '—'}</small>`]), { num:[1, 2, 3] })}</details>` + inxNote(W.trade ? 'Counts unpaid invoices and bills, promised dates, usual monthly costs, repeating entries, the taxes and salaries you owe, and new sales and purchases at your usual level.' : 'Counts unpaid invoices and bills, promised dates, usual monthly costs, repeating entries, and the taxes and salaries you owe. New sales are not counted, so the real figure is often better.') + (W.trade ? `<p class="muted ai-small">${cosE(W.sureShort && !W.short ? `Without new sales, cash would run short in the week of ${uaeDate(W.sureShort.start)}` : `Without new sales, the lowest point would be ${fosM(W.sureLow.close)}`)}</p>` : '') + `<div class="cos-row">${fosBtn('12-month forecast in AI CFO', 'cfo', 'fc')}</div>`)}</div>`; }
   return `${top}${weeks}${sum}<div class="fos-two"><div>${today}${appr}${money}</div><div>${aside}</div></div>${collect}${pay}${W ? fosFcView() : ''}`;
 }
 
@@ -109281,8 +109306,10 @@ function aiCash13(){
     const P = rbCashPlan('exp'), weeks = Array.from({ length:13 }, (_, i) => ({ start:addDays(P.W0, i * 7), end:addDays(P.W0, i * 7 + 6), inn:0, out:0, sure:0, items:[] }));
     P.ev.forEach(e => { const w = weeks[Math.max(0, Math.floor(aiDays(P.W0, e.d) / 7))]; if(!w) return; const a = Math.abs(e.amt); if(e.kind==='in') w.inn += a; else w.out += a; if(e.src!=='new') w.sure += e.amt; const same = e.src==='new' && w.items.find(x => x.label===e.label); if(same) same.amt = r2(same.amt + a); else w.items.push({ label:e.label, amt:a, kind:e.kind, src:e.src }); });
     let run = P.cash, sure = P.cash; weeks.forEach(w => { w.inn = r2(w.inn); w.out = r2(w.out); w.open = r2(run); run = r2(run + w.inn - w.out); w.close = run; sure = r2(sure + w.sure); w.sure = sure; });
-    const low = weeks.reduce((m, w) => w.close < m.close ? w : m, weeks[0]), sLow = weeks.reduce((m, w) => w.sure < m.sure ? w : m, weeks[0]);
-    return { cash:P.cash, weeks, low, short:weeks.find(w => w.close < 0) || null, trade:P.trade, sureLow:{ start:sLow.start, close:sLow.sure }, sureShort:weeks.find(w => w.sure < 0) || null };
+    // the lowest point and the first shortage are days, not week ends: money can be short on Wednesday and back on Friday
+    const lastDay = weeks[12].end, days = f => { const M = new Map(), at = (d, close) => ({ d, close, start:addDays(P.W0, Math.max(0, Math.floor(aiDays(P.W0, d) / 7)) * 7) }); P.ev.forEach(e => { if(e.d <= lastDay && f(e)) M.set(e.d, (M.get(e.d) || 0) + e.amt); }); let bal = P.cash, low = at(aiToday(), r2(bal)), short = low.close < 0 ? low : null; [...M.keys()].sort().forEach(d => { bal += M.get(d); const x = at(d, r2(bal)); if(x.close < low.close) low = x; if(x.close < 0 && !short) short = x; }); return { low, short }; };
+    const all = days(() => true), only = days(e => e.src!=='new');
+    return { cash:P.cash, W0:P.W0, weeks, low:all.low, short:all.short, trade:P.trade, sureLow:only.low, sureShort:only.short };
   });
 }
 // the same list for the 30 / 60 / 90-day views
@@ -111597,10 +111624,10 @@ function rbWeekTxt(W, i){
   return `<p class="ml-say"><b>${`Week of ${uaeDate(w.start)}`}</b><span>${`In ${cosM(w.inn)}`}</span><span>${`Out ${cosM(w.out)}`}</span><span class="${w.close < 0 ? 'neg' : ''}">${`Cash after ${fosM(w.close)}`}</span></p>${big.length ? `<ul class="ml-big">${big.map(x => `<li><span>${escapeHtml(x.label)}</span><b>${x.kind==='in' ? '+' : '−'}${cosM(x.amt)}</b></li>`).join('')}</ul>` : ''}`;
 }
 function rbMoneyLine(W, o){
-  o = o || {}; const V = [W.cash, ...W.weeks.map(w => w.close)], hi = Math.max(0, ...V), lo = Math.min(...V), base = lo >= 0 ? Math.max(0, lo - (hi - lo) * 0.6 - hi * 0.02) : lo, sp = (hi - base) || 1, X = i => i / 13 * 100, Y = v => 6 + (hi - v) / sp * 84, li = V.indexOf(lo), sel = o.drag ? (rbUi.wk==null ? li : rbUi.wk) : li, pts = V.map((v, i) => `${X(i).toFixed(2)},${Y(v).toFixed(2)}`).join(' ');
-  return `<div class="ml ${o.drag ? 'is-drag' : ''} ${lo < 0 ? 'is-short' : ''}" dir="ltr"><div class="ml-p"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="a" d="M0 100L${pts.replace(/ /g, 'L')}L100 100Z"/>${lo < 0 ? `<line class="z" x1="0" x2="100" y1="${Y(0)}" y2="${Y(0)}"/>` : ''}<polyline points="${pts}"/></svg><span class="ml-dot is-low ${V[li] < 0 ? 'is-bad' : ''}" style="left:${X(li)}%;top:${Y(V[li])}%"></span>${o.drag ? `<span class="ml-cur" style="left:${X(sel)}%"><i style="top:${Y(V[sel])}%"></i></span><input type="range" min="0" max="13" step="1" value="${sel}" data-rb-week aria-label="Week to read" aria-valuetext="${escapeAttr(sel ? uaeDate(W.weeks[sel - 1].start) + ', ' + fosM(V[sel]) : 'Today, ' + fosM(V[0]))}">` : ''}</div><div class="ml-x"><span>Today</span>${o.drag ? W.weeks.map((w, i) => (i + 1) % (rbSmall() ? 4 : 2)===0 && i < 12 ? `<span style="left:${X(i + 1)}%">${rbDate(w.start, 'short')}</span>` : '').join('') : ''}<span>${o.drag ? rbDate(W.weeks[12].start, 'short') : 'Next 13 weeks'}</span></div></div>${o.drag ? `<div class="ml-week" aria-live="polite">${rbWeekTxt(W, sel)}</div>` : ''}`;
+  o = o || {}; const V = [W.cash, ...W.weeks.map(w => w.close)], hi = Math.max(0, ...V), lo = Math.min(...V, W.low.close), base = lo >= 0 ? Math.max(0, lo - (hi - lo) * 0.6 - hi * 0.02) : lo, sp = (hi - base) || 1, X = i => i / 13 * 100, Y = v => 6 + (hi - v) / sp * 84, lx = Math.max(0, Math.min(100, (aiDays(W.W0, W.low.d) + 1) / 91 * 100)), li = Math.min(13, Math.max(1, Math.round(lx / 100 * 13))), sel = o.drag ? (rbUi.wk==null ? li : rbUi.wk) : li, wk = V.map((v, i) => [X(i), Y(v)]), at = L => L.map(p => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(' '), pts = at((lo < Math.min(...V) ? [...wk, [lx, Y(lo)]] : wk).sort((a, b) => a[0] - b[0]));
+  return `<div class="ml ${o.drag ? 'is-drag' : ''} ${lo < 0 ? 'is-short' : ''}" dir="ltr"><div class="ml-p"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="a" d="M0 100L${pts.replace(/ /g, 'L')}L100 100Z"/>${lo < 0 ? `<line class="z" x1="0" x2="100" y1="${Y(0)}" y2="${Y(0)}"/>` : ''}<polyline points="${pts}" data-wk="${at(wk)}"/></svg><span class="ml-dot is-low ${lo < 0 ? 'is-bad' : ''}" style="left:${lx.toFixed(2)}%;top:${Y(lo)}%"></span>${o.drag ? `<span class="ml-cur" style="left:${X(sel)}%"><i style="top:${Y(V[sel])}%"></i></span><input type="range" min="0" max="13" step="1" value="${sel}" data-rb-week aria-label="Week to read" aria-valuetext="${escapeAttr(sel ? uaeDate(W.weeks[sel - 1].start) + ', ' + fosM(V[sel]) : 'Today, ' + fosM(V[0]))}">` : ''}</div><div class="ml-x"><span>Today</span>${o.drag ? W.weeks.map((w, i) => (i + 1) % (rbSmall() ? 4 : 2)===0 && i < 12 ? `<span style="left:${X(i + 1)}%">${rbDate(w.start, 'short')}</span>` : '').join('') : ''}<span>${o.drag ? rbDate(W.weeks[12].start, 'short') : 'Next 13 weeks'}</span></div></div>${o.drag ? `<div class="ml-week" aria-live="polite">${rbWeekTxt(W, sel)}</div>` : ''}`;
 }
-document.addEventListener('input', ev => { const r = ev.target; if(!r || !r.matches || !r.matches('[data-rb-week]')) return; const W = aiCash13(), i = +r.value, V = [W.cash, ...W.weeks.map(w => w.close)], box = r.closest('.ml'), c = box.querySelector('.ml-cur'), poly = box.querySelector('polyline').getAttribute('points').split(' ')[i].split(','); rbUi.wk = i; c.style.left = poly[0] + '%'; c.firstElementChild.style.top = poly[1] + '%'; r.setAttribute('aria-valuetext', i ? uaeDate(W.weeks[i - 1].start) + ', ' + fosM(V[i]) : 'Today, ' + fosM(V[0])); const t = box.nextElementSibling; if(t && t.matches('.ml-week')) t.innerHTML = rbWeekTxt(W, i); });
+document.addEventListener('input', ev => { const r = ev.target; if(!r || !r.matches || !r.matches('[data-rb-week]')) return; const W = aiCash13(), i = +r.value, V = [W.cash, ...W.weeks.map(w => w.close)], box = r.closest('.ml'), c = box.querySelector('.ml-cur'), poly = box.querySelector('polyline').dataset.wk.split(' ')[i].split(','); rbUi.wk = i; c.style.left = poly[0] + '%'; c.firstElementChild.style.top = poly[1] + '%'; r.setAttribute('aria-valuetext', i ? uaeDate(W.weeks[i - 1].start) + ', ' + fosM(V[i]) : 'Today, ' + fosM(V[0])); const t = box.nextElementSibling; if(t && t.matches('.ml-week')) t.innerHTML = rbWeekTxt(W, i); });
 /* the year strip: twelve months of filings, with how many are late, due and done. Press a month to see its list. */
 function rbYearStrip(L, o){
   o = o || {}; const t = aiToday(), cur = t.slice(0, 7), ms = Array.from({ length:12 }, (_, i) => aiAddMonths(cur, i - 5)), by = {}; L.forEach(x => { if(!x.due) return; const m = x.due.slice(0, 7), k = m < ms[0] ? (x.status==='overdue' ? ms[0] : '') : m; if(!k || !ms.includes(k)) return; const b = by[k] = by[k] || { late:0, due:0, done:0 }; b[x.status==='overdue' ? 'late' : x.status==='done' ? 'done' : 'due']++; });
@@ -111620,7 +111647,7 @@ function dashTodayHtml(){
     const cash = cfoCash(), f = cashFlowForecastData(), C = fosCollect().filter(r => r.over > 1), over = rbOwed().late, old = rbOwed().old, end = addDays(aiToday(), 7), bills = dashSupplierBillsDue(7), pay = r2(bills.reduce((a, b) => a + b.invoice.remaining, 0)), M = rbFairMonths(), pa = M && rbPnl(M.a[0], M.a[1]), pb = M && rbPnl(M.b[0], M.b[1]), pc = pb && Math.abs(pb.np) > 1 ? (pa.np - pb.np) / Math.abs(pb.np) * 100 : null;
     let W = null; try{ W = aiCash13(); }catch(e){}
     const tile = (act, l, v, s, bad, cls) => `<button type="button" class="fos-tile ${bad ? 'is-warn' : ''} ${cls || ''}" data-dash-act="${act}"><span>${l}</span><b class="${bad ? 'neg' : ''}">${v}</b><small>${s}</small></button>`;
-    tiles = `<div class="dn"><div class="dn-cash">${tile('kpi:cash', 'Cash and bank', fosM(cash), `${fosM(f.results[0].projected)} expected in 30 days`, cash < 0, 'is-big')}${W ? `<p class="dn-low ${W.low.close < 0 ? 'neg' : ''}">${W.short ? `Cash may run short in the week of ${uaeDate(W.short.start)}` : `Lowest point ${fosM(W.low.close)}, week of ${uaeDate(W.low.start)}`}</p>${rbMoneyLine(W)}` : ''}</div>
+    tiles = `<div class="dn"><div class="dn-cash">${tile('kpi:cash', 'Cash and bank', fosM(cash), `${fosM(f.results[0].projected)} expected in 30 days`, cash < 0, 'is-big')}${W ? `<p class="dn-low ${W.low.close < 0 ? 'neg' : ''}">${W.short ? `Cash may run short on ${uaeDate(W.short.d)}` : `Lowest point ${fosM(W.low.close)}, on ${uaeDate(W.low.d)}`}</p>${rbMoneyLine(W)}` : ''}</div>
       <div class="today-tiles dn-three">${tile('kpi:overdue', 'Late from customers', cosM(over), `<span>${C.length ? `${C.length} customer${C.length===1 ? '' : 's'}` : 'Everyone is on time'}</span>${old > 1 ? `<span>${rbOldTxt(old)}</span>` : ''}`, over > 1)}${tile('tab:parties', 'Bills to pay in 7 days', cosM(pay), bills.length ? `${bills.length} bill${bills.length===1 ? '' : 's'}` : 'Nothing due', false)}${pa && (pa.rev || pa.cost) ? tile('kpi:profit', pa.np >= 0 ? `Profit in ${M.A}` : `Loss in ${M.A}`, fosM(pa.np), pc==null ? '' : Math.abs(pc) < 0.5 ? `Same as ${M.B}` : `${pc > 0 ? 'Up' : 'Down'} ${Math.abs(pc) > 999 ? '999+' : Math.abs(pc).toFixed(1)}% on ${M.B}`, pa.np < 0) : ''}</div></div>`;
   }catch(e){ console.warn('dashboard tiles', e); }
   return `<section class="today" aria-label="Today"><div class="today-head"><div><h2 class="today-line">${line}</h2></div>${quick}</div>${aiDashStripHtml()}${tiles}
@@ -111662,7 +111689,7 @@ const RB_HEAD_SIDE = '<div style="display:flex;align-items:center;gap:8px;">'; /
 /* ---------- AI Accountant: one work queue; the tools open from the job they solve ---------- */
 function aiHero(){
   const k = aiKpis(), h = aiHealth();
-  return `<section class="ai-hero" aria-label="Today at a glance"><div class="ai-hero-l"><div class="ai-hero-ring">${aiRing(h.score, 72)}</div><div><h2 class="ai-hero-t">Books health: ${h.grade}</h2><p class="ai-hero-s">${escapeHtml(currentCompany.name)} · ${aiDateLabel(aiToday())}</p></div></div>
+  return `<section class="ai-hero" aria-label="Today at a glance"><div class="ai-hero-l"><div class="ai-hero-ring">${aiRing(h.score, 72)}</div><div><h2 class="ai-hero-t">Books health: ${h.grade}</h2><small class="rb-what">How complete the books are</small><p class="ai-hero-s">${escapeHtml(currentCompany.name)} · ${aiDateLabel(aiToday())}</p></div></div>
     <div class="ai-hero-k"><button type="button" class="ai-k" data-ai-run="tab:brief"><span>Cash &amp; bank</span><b>${fosM(k.cash)}</b></button><button type="button" class="ai-k" data-ai-run="tab:credit"><span>Overdue to collect</span><b class="${k.overdue ? 'neg' : ''}">${fosM(k.overdue)}</b><i>${`of ${fosM(k.owed)} owed`}</i></button><button type="button" class="ai-k" data-ai-run="go:parties"><span>To pay in 7 days</span><b>${fosM(k.pay)}</b></button><button type="button" class="ai-k" data-ai-run="tab:explain"><span>Profit · ${aiMonthLabel(k.mk)}</span><b class="${k.profit >= 0 ? '' : 'neg'}">${fosM(k.profit)}</b></button></div></section>`;
 }
 aiHome58 = (o => function(){ // the question box first, then the queue; the list of tools folds away once it has been seen

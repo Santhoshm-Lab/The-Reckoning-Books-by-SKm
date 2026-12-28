@@ -130,7 +130,7 @@ async function enter(page, id){
   ok(gl.howRows === 2 && /on track/.test(gl.howV), `“How am I doing on my goals?” shows both (${gl.howV})`);
   await page.evaluate(() => { qaOpen = false; goToTab('dashboard'); render(); }); await page.waitForTimeout(500);
   const gd = await page.evaluate(() => { const s = document.querySelector('.ab-pins-sec'); return s ? { title: s.querySelector('.section-title').textContent, n: s.querySelectorAll('.ab-goal').length, bar: !!s.querySelector('.ab-goal-bar[role=progressbar]'), pins: !!s.querySelector('.ab-pins') } : null; });
-  ok(gd && gd.title === '🎯 Goals from Ask Your Books' && gd.n === 2 && gd.bar && !gd.pins, 'Dashboard shows the goals with progress bars (no pins yet)');
+  ok(gd && gd.title === '🎯 Goals from Reko' && gd.n === 2 && gd.bar && !gd.pins, 'Dashboard shows the goals with progress bars (no pins yet)');
   await page.evaluate(() => document.querySelector('[data-ab-goal-open]').click()); await page.waitForTimeout(1400);
   let st = await page.evaluate(() => ({ open: qaOpen, user: ([...document.querySelectorAll('#qaPanel .ab-u')].pop() || {}).textContent || '' }));
   ok(st.open && st.user === 'How am I doing on my goals?', '“Ask about my goals” opens Ask Your Books with the question');
