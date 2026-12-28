@@ -28,6 +28,7 @@ const assert=require('node:assert/strict');
   await page.click('#trForm .trGo');
   assert.equal(await page.locator('#rbTrade img').count(),0);
   await page.click('#trStage');
+  await page.waitForSelector('#rbTrade',{state:'detached'});
   assert.deepEqual(await page.evaluate(()=>[diInputDraft,diPendingAttachments.length,currentCompany.vouchers.length,dxView(dxActiveParts().threadId).msgs.filter(m=>m.attachments?.length).length]),['Keep this draft',1,1,0]);
   await page.setViewportSize({width:360,height:740});
   await page.evaluate(()=>{
@@ -48,7 +49,7 @@ const assert=require('node:assert/strict');
   assert.ok(await page.$eval('#rbTrade',el=>el.scrollWidth<=el.clientWidth+1));
   await page.click('#trBack');
   await page.setInputFiles('#trPick',[1,2].map(i=>({name:i+'.edi',mimeType:'text/plain',buffer:Buffer.from('ST*850*0001~BEG*00*SA*P1**20261222~SE*3*0001~')})));
-  await page.waitForSelector('#trList [data-row="1"]');
+  await page.waitForFunction(()=>document.querySelector('#trSide')?.value==='Local' && document.querySelectorAll('#trList [data-row]').length===3);
   await page.selectOption('#trSide','Review');
   assert.equal(await page.locator('#trList button').count(),2);
   await page.click('#trList button:first-child');
