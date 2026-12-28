@@ -36,6 +36,12 @@ const assert=require('node:assert/strict');
   await upload(rows);await page.locator('[data-rbtie] table').waitFor();
   assert.match(await page.locator('[data-rbtie]').innerText(),/Differences 1/);
   await upload(rows.concat(rows[1])); await page.waitForFunction(()=>document.querySelector('[data-rbtie]').innerText.includes('Check the original'));
+  const rate=await page.evaluate(()=>{
+    const line=['GST','X1','2026-03-31','0011',5], row='GST,0011,2025-04-01,2026-03-31,5,r1,https://example.org,Reviewer,APPROVED';
+    const status=(rates,l)=>rbRateRows(rbRateHeader().join(',')+'\n'+rates,[l]).results[1][7];
+    return [status(row,line),status(row.replace('APPROVED','DRAFT'),line),status(row+'\n'+row,line),status(row,[...line.slice(0,4),12]),status(row,['GST','X1','2026-04-01','0011',5])];
+  });
+  assert.deepEqual(rate,['Same rate','No reference','Overlapping rules','Check rate','No reference']);
   const qr=await page.evaluate(async()=>{
     const algorithm={name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'};
     const pair=await crypto.subtle.generateKey(algorithm,true,['sign','verify']);

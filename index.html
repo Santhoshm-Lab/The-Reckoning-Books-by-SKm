@@ -76447,7 +76447,7 @@ function aiSupplierMsg(row){
 function aiTaxView(){
   const tx = aiUi.tx, opts = aiTaxMonthOpts(); if(!tx.month) tx.month = opts[0];
   const g = aiGstCheck(tx.month);
-  let rec = null; try{ if(typeof gst2b!=='undefined' && gst2b && gst2b.docs) rec = gst2bReconcile(gst2b); }catch(e){}
+  let rec = null; try{ if(typeof gst2b!=='undefined' && gst2b?.docs && gstHome().gstin && gst2b.gstin?.trim()===gstHome().gstin) rec = gst2bReconcile(gst2b); }catch(e){}
   let td = null; try{ td = tdsAdvanceTaxData(); }catch(e){}
   const tdsMiss = td ? td.findings.filter(f => /TDS/.test(f.category) && /Missed/i.test(f.category)) : [];
   const msme = aiMsme43b(aiLastDataDate() && aiLastDataDate() < aiToday() ? aiLastDataDate() : aiToday());
@@ -76464,9 +76464,9 @@ function aiTaxView(){
     <section class="panel"><div class="panel-head"><h2>🔁 Input credit vs GSTR-2B</h2>${rec && rec.per ? `<span class="muted ai-sub">${escapeHtml(rec.per.label)}</span>` : ''}</div><div class="panel-body">
       ${rec ? `<div class="ai-kpis"><div><span>Credit in GSTR-2B</span><b>${aiShort(rec.itc2b)}</b></div><div><span>Credit in your books</span><b>${aiShort(rec.itcBooks)}</b></div><div><span>At risk</span><b class="${rec.tax.onlybooks ? 'neg' : ''}">${aiShort(rec.tax.onlybooks + Math.abs(rec.tax.mismatch))}</b></div></div>
         <ul class="ai-list">${['mismatch','onlybooks','only2b','nogstin'].filter(k => rec.counts[k]).map(k => `<li><b>${rec.counts[k]}</b> ${lbl[k]}</li>`).join('') || '<li>Everything matches ✓</li>'}</ul>
-        ${rec.rows.filter(r => r.status!=='matched').slice(0, 12).map((r, i) => `<div class="ai-2b ${r.status}"><div><b>${escapeHtml(String((r.b && r.b.party) || (r.d && r.d.trdnm) || 'Supplier').replace(/\s*\((creditor|supplier)\)\s*$/i, ''))}</b> · ${escapeHtml(lbl[r.status])}<div class="muted ai-small">${r.d ? `Inv ${escapeHtml(r.d.num)} · ${aiDateLabel(r.d.date)} · GST ${aiMoney(r.d.tax)}` : ''}${r.b ? ` Books: ${aiDateLabel(r.b.date)} · GST ${aiMoney(Math.abs(r.b.tax))}` : ''}</div>
-          <div class="muted ai-small">${r.status==='onlybooks' ? 'Your supplier has not uploaded this invoice — you cannot claim the credit until they do.' : r.status==='mismatch' ? 'The GST amounts differ — claim the lower one until it is corrected.' : r.status==='only2b' ? 'A supplier billed you but it is not in your books — enter the purchase (or confirm it is not yours).' : 'Add the supplier’s GSTIN on the ledger so the credit can be matched.'}</div></div>
-          <div class="ai-2b-ac">${['onlybooks','mismatch'].includes(r.status) ? `<button type="button" class="btn small secondary" data-ai-2bmsg="${i}">💬 Ask supplier</button>` : ''}${r.status==='only2b' && !ro ? `<button type="button" class="btn small" data-ai-2bdraft="${i}">Create purchase draft</button>` : ''}</div></div>`).join('')}`
+        ${rec.rows.filter(r => r.status!=='matched').slice(0, 12).map((r, i) => `<div class="ai-2b ${r.status}"><div><b>${escapeHtml(String((r.b && r.b.party) || (r.d && r.d.trdnm) || 'Supplier').replace(/\s*\((creditor|supplier)\)\s*$/i, ''))}</b> · ${escapeHtml(r.reason||lbl[r.status])}<div class="muted ai-small">${r.d ? `Inv ${escapeHtml(r.d.num)} · ${aiDateLabel(r.d.date)} · GST ${aiMoney(r.d.tax)}` : ''}${r.b ? ` Books: ${aiDateLabel(r.b.date)} · GST ${aiMoney(Math.abs(r.b.tax))}` : ''}</div>
+          <div class="muted ai-small">${r.reason ? 'Compare source documents before acting.' : r.status==='onlybooks' ? 'Check the period and confirm this invoice with the supplier.' : r.status==='mismatch' ? 'Review the difference before claiming credit.' : r.status==='only2b' ? 'A supplier billed you but it is not in your books — enter the purchase (or confirm it is not yours).' : 'Add the supplier’s GSTIN on the ledger so the credit can be matched.'}</div></div>
+          <div class="ai-2b-ac">${!r.reason && ['onlybooks','mismatch'].includes(r.status) ? `<button type="button" class="btn small secondary" data-ai-2bmsg="${i}">💬 Ask supplier</button>` : ''}${r.status==='only2b' && !r.reason && r.d?.kind==='INV' && !ro ? `<button type="button" class="btn small" data-ai-2bdraft="${i}">Create purchase draft</button>` : ''}</div></div>`).join('')}`
         : `<p class="muted">Load the GSTR-2B JSON from the GST portal (Returns → GSTR-2B → Download JSON) to see which input credits are safe.</p><label class="btn secondary ai-file">⇪ Load GSTR-2B JSON<input type="file" id="aiTx2b" accept=".json,application/json" hidden></label>`}
     </div></section>
     <section class="panel"><div class="panel-head"><h2>💸 TDS check</h2>${td ? `<span class="muted ai-sub">FY ${escapeHtml(td.fy)}</span>` : ''}</div><div class="panel-body">
@@ -76487,10 +76487,10 @@ function aiTaxView(){
 function wireAiTax(){
   const $ = id => document.getElementById(id);
   $('aiTxMonth')?.addEventListener('change', e => { aiUi.tx.month = e.target.value; render(); });
-  $('aiTx2b')?.addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if(!f) return; const rd = new FileReader(), rbUploadCompany=currentCompany; rd.onload = () => { if(currentCompany!==rbUploadCompany) return; try{ const p = gst2bParse(JSON.parse(rd.result)); p.fileName = f.name; gst2b = p; toast(`GSTR-2B loaded — ${p.docs.length} supplier documents`); }catch(err){ toast('That is not a GSTR-2B JSON file'); } render(); }; rd.readAsText(f); });
-  const rows = () => { try{ return gst2bReconcile(gst2b).rows.filter(r => r.status!=='matched').slice(0, 12); }catch(e){ return []; } };
+  $('aiTx2b')?.addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if(!f) return; const rd = new FileReader(), rbUploadCompany=currentCompany; rd.onload = () => { if(currentCompany!==rbUploadCompany) return; try{ const p = gst2bParse(JSON.parse(rd.result)); if(!gstHome().gstin || p.gstin.trim()!==gstHome().gstin){toast('Check the company GSTIN before using this GSTR-2B file',{type:'error'});return;} p.fileName = f.name; gst2b = p; toast(`GSTR-2B loaded — ${p.docs.length} supplier documents`); }catch(err){ toast('That is not a GSTR-2B JSON file'); } render(); }; rd.readAsText(f); });
+  const rows = () => { try{ if(!gstHome().gstin||gst2b.gstin?.trim()!==gstHome().gstin)return []; return gst2bReconcile(gst2b).rows.filter(r => r.status!=='matched').slice(0, 12); }catch(e){ return []; } };
   document.querySelectorAll('[data-ai-2bmsg]').forEach(b => b.addEventListener('click', async () => { const r = rows()[+b.getAttribute('data-ai-2bmsg')]; if(!r) return; const msg = aiSupplierMsg(r); try{ await navigator.clipboard.writeText(msg); toast('Message copied — paste it to the supplier'); }catch(e){} window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank', 'noopener'); }));
-  document.querySelectorAll('[data-ai-2bdraft]').forEach(b => b.addEventListener('click', () => { const r = rows()[+b.getAttribute('data-ai-2bdraft')]; if(!r || !r.d) return; const d = r.d;
+  document.querySelectorAll('[data-ai-2bdraft]').forEach(b => b.addEventListener('click', () => { const r = rows()[+b.getAttribute('data-ai-2bdraft')]; if(!r || !r.d || r.d.kind!=='INV' || r.reason || r.status!=='only2b') return; const d = r.d;
     aiBillDraft({ data:{ supplier:d.trdnm || d.ctin, gstin:d.ctin, invoiceNo:d.num, date:d.date || aiToday(), taxable:d.txval, cgst:d.c, sgst:d.s, igst:d.i, total:d.val }, supplierLedgerId: (state.ledgers.find(l => String(l.gstin||'').toUpperCase()===d.ctin) || {}).id || '' }); }));
 }
 
@@ -106955,7 +106955,7 @@ function rbYearBook(y){
   if(!rbYearAllowed() || !Number.isInteger(y) || y<2017 || y>9998) throw new Error('Check company and year');
   const co=currentCompany,fy=inxTyLabel(y), B=inxB(fy), today=cosToday(), at=B.end<today?B.end:today;
   const inYear=d=>d>=B.start && d<=B.end, vs=state.vouchers.filter(v=>inYear(v.date));
-  const sheets={}, failures=[], checks=[], sheet=(name,headers,rows)=>sheets[name]=[headers,...rows];
+  const lines=[], sheets={}, failures=[], checks=[], sheet=(name,headers,rows)=>sheets[name]=[headers,...rows];
   function run(name,fn){ try{fn();}catch(err){failures.push(name);console.warn('Annual review',name,err.name);} }
   const result=(area,test,value,note)=>checks.push([area,test,value,note]);
   const months=Array.from({length:12},(_,i)=>aiAddMonths(y+'-04',i));
@@ -106970,6 +106970,7 @@ function rbYearBook(y){
       const d=gstReturnData(gstPeriodFromKey(m)), g=d.g3b;
       const out=r2(g.t31a.i+g.t31a.c+g.t31a.s+g.t31b.i);
       periods.push([m,d.books.ledgerTax,d.totals.tax,out,d.books.excludedTax,r2(d.totals.tax-out),r2(g.itc.i+g.itc.c+g.itc.s),r2(g.t31d.i+g.t31d.c+g.t31d.s),g.cashTotal,d.fixCount]);
+      for(const doc of d.docs) for(const h of doc.hsn||[]) lines.push(['GST',doc.num||doc.id,doc.date,String(h.hsn||''),h.rt]);
       for(const issue of d.issues) issues.push([m,issue.level,issue.title,issue.help]);
       for(const h of d.hsnB2B.concat(d.hsnB2C)){
         hsn.push([m,h.hsn,h.rt,h.txval,h.i,h.c,h.s]);codes.add(h.hsn);
@@ -107034,6 +107035,7 @@ function rbYearBook(y){
     const list=[],errors=[];
     for(const kind of ['TDS','TCS']) for(let q=1;q<=4;q++){
       const d=tdsReturnData(y+'-Q'+q,kind);
+      for(const t of d.deductees) lines.push([kind,t.t.voucherId||'',t.date,String(t.section||''),t.t.rate]);
       list.push([kind,q,d.deductees.length,d.deducted,d.deposited,r2(d.deducted-d.deposited),d.issues.length]);
       d.issues.forEach(i=>errors.push([kind,q,i.level,i.title,i.help]));
     }
@@ -107136,7 +107138,7 @@ function rbYearBook(y){
   sheet('Sources',['Topic','Publication or scope','Reference'],rbWorkSources());
   sheet('Review',['Area','Measure','Result','Review instructions'],checks);
   sheet('Scope',['Company','Tax year','Prepared','Build','Limitations'],[[co.name,fy,today,RB_BUILD,'Loaded books only. Estimates, no portal confirmation or professional certification.'],['Incomplete sections',failures.join(', ')||'None reported']]);
-  return {checks,sheets,failures,fy};
+  return {checks,sheets,failures,fy,lines};
 }
 function rbWorkValue(x){
   if(typeof x==='number') return cosE(Number.isFinite(x)?fmt(x):'—');
@@ -107275,6 +107277,66 @@ function rbQrWire(box,data,valid){
     finally{el.disabled=false;}
   };
 }
+// Offline reference list for reviewer-selected simple rates only. This does
+// not change the rule engine or supersede thresholds and eligibility checks.
+function rbRateHeader(){
+  return ['Kind','Code','From YYYY-MM-DD','Through YYYY-MM-DD','Percent','Version','Source URL','Reviewer','Approval'];
+}
+function rbRateRows(input,lines){
+  const rows=importCsvRows(input.replace(/^\uFEFF/,''),','), index=new Map(), approved=[];
+  if(JSON.stringify(rows.shift())!==JSON.stringify(rbRateHeader())) throw Error('Headers');
+  function date(s){return /^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;}
+  for(const row of rows){
+    if(row.every(x=>!x.trim())) continue;
+    const r=row.map(x=>x.trim()),[kind,code,from,to,percent,version,source,who,approval]=r;
+    if(row.length!==9 || !['GST','TDS','TCS'].includes(kind)||!code) throw Error('Columns');
+    if(!approval || approval==='DRAFT') continue;
+    if(approval!=='APPROVED'||!date(from)||!date(to)||from>to||!/^\d{1,3}(?:\.\d{1,4})?$/.test(percent)||+percent>100||!version||!who||!/^https:\/\/[^\s]+$/.test(source)) throw Error('Evidence');
+    const k=kind+'|'+code;
+    if(!index.has(k)) index.set(k,[]);
+    index.get(k).push(r);approved.push(r);
+  }
+  const results=[['Kind','Document','Date','Code','Recorded %','Reference %','Version','Review']];
+  for(const [kind,id,d,code,rate] of lines){
+    const hits=(index.get(kind+'|'+code)||[]).filter(r=>r[2]<=d && r[3]>=d);
+    const ref=hits.length===1?hits[0]:null;
+    results.push([kind,id,d,code,rate,ref?+ref[4]:'',ref?ref[5]:'',!hits.length?'No reference':hits.length>1?'Overlapping rules':rate==null||rate===''||+rate!==+ref[4]?'Check rate':'Same rate']);
+  }
+  return {approved,results};
+}
+function rbRateWire(box,data,valid){
+  const el=box.querySelector('[data-rbrates]'),target=box.querySelector('[data-rbratesout]'),tr=rbYearText;
+  box.querySelector('[data-rbratetemplate]').onclick=()=>{
+    if(!valid()) return;
+    const list=new Map();
+    for(const [kind,,,code] of data.lines) if(code)list.set(kind+'|'+code,[kind,code,'','','','','','','DRAFT']);
+    downloadCSV(rbRateHeader(),Array.from(list.values()),'Rate-reference-'+data.fy+'.csv');
+  };
+  el.onchange=async()=>{
+    const f=el.files[0]; el.value='';
+    if(!valid()||!f)return;
+    el.disabled=true; target.replaceChildren();delete data.sheets['Rate review'];delete data.sheets['Rate references'];
+    try{
+      if(f.size>2000000) throw Error('Size');
+      const text=await f.text();if(!valid())return;
+      const {approved,results}=rbRateRows(text,data.lines);
+      data.sheets['Rate references']=[rbRateHeader(),...approved];
+      data.sheets['Rate review']=results;
+      const exceptions=results.slice(1).filter(r=>r[7]!=='Same rate');
+      target.innerHTML='<p>'+tr('Approved rows','ஒப்புதல் வரிகள்','स्वीकृत पंक्तियाँ')+' '+approved.length+' · '+tr('Lines to review','ஆய்வுக்கான வரிகள்','जाँच की पंक्तियाँ')+' '+exceptions.length+' / '+(results.length-1)+'</p>'+inxTable(results[0],exceptions.slice(0,50).map(r=>r.map(rbWorkValue)),{cards:true,empty:'Export to inspect all rows.'});
+    }catch(e){if(valid()) target.textContent=tr('Check dates, rate, source, reviewer and version in the template.','தேதி, விகிதம், ஆதாரம், மதிப்பாய்வாளர், பதிப்பைச் சரிபார்க்கவும்.','तारीख, दर, स्रोत, समीक्षक और संस्करण जाँचें।');}
+    finally{el.disabled=false;}
+  };
+}
+function rbPaperName(name){
+  const pair={
+    'Voucher review':['வவுச்சர் ஆய்வு','वाउचर समीक्षा'],'GST monthly':['மாத GST','मासिक GST'],'GST findings':['GST ஆய்வு','GST जाँच'],'HSN and SAC':['HSN மற்றும் SAC','HSN और SAC'],
+    'Refunds':['திருப்பித் தரும் தொகை','रिफंड'],'Bills of supply':['வழங்கல் பட்டியல்கள்','आपूर्ति बिल'],'Filing evidence':['தாக்கல் சான்றுகள்','फाइलिंग प्रमाण'],'Input review':['உள்ளீட்டு வரி ஆய்வு','इनपुट कर जाँच'],'2B exceptions':['2B வேறுபாடுகள்','2B अंतर'],
+    'E-invoice':['மின் விலைப்பட்டியல்','ई-इनवॉइस'],'Transport':['போக்குவரத்து','परिवहन'],'Withholding':['வரி பிடித்தம்','कर कटौती'],'Withholding review':['வரி பிடித்த ஆய்வு','कर कटौती जाँच'],'Tax bridge':['வரி கணக்கீடு','कर गणना'],'Depreciation':['தேய்மானம்','मूल्यह्रास'],'AOC comparison':['AOC ஒப்பீடு','AOC तुलना'],
+    'Payroll':['ஊதியம்','वेतन'],'Payroll review':['ஊதிய ஆய்வு','वेतन समीक्षा'],'Bonus':['ஊக்கத்தொகை','बोनस'],'Salary tax':['ஊதிய வரி','वेतन कर'],'Leave today':['விடுப்பு நிலை','अवकाश शेष'],'Statements':['நிதி அறிக்கைகள்','वित्तीय विवरण'],'Trial balance':['இருப்பாய்வு','ट्रायल बैलेंस'],'Edit evidence':['மாற்றச் சான்றுகள்','बदलाव के प्रमाण'],'State coverage':['மாநில விதிகள்','राज्य नियम'],'Budget':['வரவு செலவுத் திட்டம்','बजट'],'Cash scenarios':['பணப்புழக்க மதிப்பீடுகள்','नकदी अनुमान'],'Sources':['ஆதாரங்கள்','स्रोत'],'Review':['ஆய்வு','समीक्षा'],'Scope':['வரம்பு','दायरा']
+  }[name];
+  return pair?rbYearText(name,pair[0],pair[1]):name;
+}
 async function rbRunYear(btn){
   const panel=btn.closest('.panel'),box=panel?.querySelector('[data-rbwork]'),select=panel?.querySelector('[data-rbyear]');
   if(!box||!select||!rbYearAllowed()||btn.dataset.company!==String(currentCompany.id)) return;
@@ -107291,9 +107353,10 @@ async function rbRunYear(btn){
       '<div class="cos-row">'+['csv',...(typeof XLSX==='undefined'?[]:['excel']),'print'].map(k=>'<button type="button" class="btn small secondary" data-rbpaper="'+k+'">'+(k==='print'?tr('Print / PDF','அச்சு / PDF','प्रिंट / PDF'):k.toUpperCase())+'</button>').join('')+'</div>'+
       `<details class="cos-det"><summary>${tr("Compare independent totals","தனித் தொகைகளை ஒப்பிடு","स्वतंत्र योग मिलाएँ")}</summary><p>${tr("Fill the final column from filed returns, bank statements or signed accounts. Use rupees without thousands separators. Leave unknown amounts blank. Keep the other columns unchanged.","தாக்கல் செய்த படிவங்கள், வங்கி அல்லது கணக்குகளிலிருந்து கடைசி நிரலில் ரூபாயை மட்டும் உள்ளிடவும். தெரியாத தொகையை காலியாக விடவும்.","अंतिम कॉलम में रिटर्न, बैंक या खातों से रुपये भरें। अज्ञात राशि खाली छोड़ें। बाकी कॉलम न बदलें।")}</p><button type="button" class="btn secondary small" data-rbblank>${tr("CSV template","CSV மாதிரி","CSV नमूना")}</button> <label>${tr("Compare CSV","CSV ஒப்பிடு","CSV मिलाएँ")} <input type="file" accept=".csv" data-rbcompare></label><div data-rbtie></div></details>`+
       `<details class="cos-det"><summary>${tr("Signed QR review","QR கையொப்ப ஆய்வு","QR हस्ताक्षर जाँच")}</summary><p>${tr("Use the trusted IRP public key for these documents. Checks RS256 signatures and invoice details locally. Key authenticity and current cancellation status require separate confirmation.","நம்பகமான IRP பொது விசையுடன் உள்ளூரில் சரிபார்க்கவும். ரத்து நிலையைத் தனியாக உறுதி செய்யவும்.","विश्वसनीय IRP सार्वजनिक कुंजी से स्थानीय जाँच करें। रद्द करने की स्थिति अलग से जाँचें।")}</p><label>RSA public key (SPKI PEM) <input data-rbkey type="file" accept=".pem,.txt"></label><div data-rbkeyresult></div></details>`+
-      inxTable(sheets.Review[0],checks.map(r=>r.map(rbWorkValue)),{cards:true})+
-      Object.entries(sheets).filter(([n])=>n!=='Review').map(([n,r])=>'<details class="cos-det"><summary>'+cosE(n)+' · '+(r.length-1)+'</summary>'+inxTable(r[0].map(cosE),r.slice(1,51).map(row=>row.map(rbWorkValue)))+(r.length>51?'<p>First 50 rows. Export for the full list.</p>':'')+'</details>').join('');
-    rbControlWire(box,data,valid); rbQrWire(box,data,valid);
+      `<details class="cos-det"><summary>${tr("GST, TDS and TCS rate comparison","GST, TDS, TCS விகித ஒப்பீடு","GST, TDS और TCS दर मिलान")}</summary><p>${tr("Enter a rate per code and date range, version, source URL and reviewer. Only rows marked APPROVED are compared. The app cannot confirm the reviewer’s identity. Check thresholds and exemptions separately. No settings change.","குறியீடு, தேதி, விகிதம், பதிப்பு, ஆதார இணைப்பு, மதிப்பாய்வாளர் ஆகியவற்றை நிரப்பவும். APPROVED வரிகள் மட்டும் ஒப்பிடப்படும். வரம்புகளைத் தனியாகச் சரிபார்க்கவும்.","कोड, तारीख, दर, संस्करण, स्रोत और समीक्षक भरें। सिर्फ APPROVED पंक्तियों का मिलान होगा। सीमाएँ अलग से जाँचें।")}</p><button type="button" class="btn secondary small" data-rbratetemplate>${tr("Rate template","விகித மாதிரி","दर नमूना")}</button> <label>${tr("Compare rates","விகிதங்களை ஒப்பிடு","दर मिलाएँ")} <input type="file" accept=".csv" data-rbrates></label><div data-rbratesout></div></details>`+
+      inxTable(tr(sheets.Review[0],['பிரிவு','அளவீடு','முடிவு','ஆய்வு வழிமுறை'],['क्षेत्र','माप','परिणाम','समीक्षा निर्देश']),checks.map(r=>r.map(rbWorkValue)),{cards:true})+
+      Object.entries(sheets).filter(([n])=>n!=='Review').map(([n,r])=>'<details class="cos-det"><summary>'+cosE(rbPaperName(n))+' · '+(r.length-1)+'</summary>'+inxTable(r[0].map(cosE),r.slice(1,51).map(row=>row.map(rbWorkValue)))+(r.length>51?'<p>First 50 rows. Export for the full list.</p>':'')+'</details>').join('');
+    rbControlWire(box,data,valid); rbQrWire(box,data,valid); rbRateWire(box,data,valid);
     box.querySelectorAll('[data-rbpaper]').forEach(el=>el.onclick=()=>{if(valid()) rbWorkExport(data,el.dataset.rbpaper);});
   }catch(e){box.textContent=tr('Could not prepare review','ஆய்வைத் தயாரிக்க முடியவில்லை','समीक्षा तैयार नहीं हुई');console.warn('Annual review',e.name);}
   finally{btn.disabled=false;}
