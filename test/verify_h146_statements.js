@@ -1,0 +1,45 @@
+// h146: statements, archived years, GST signs and the sentences beside them (Step 8: RB-69, 71, 108, 110, 111, 127, 128, 129). Run: node test/verify_h146_statements.js [html]
+const { kit } = require('./h145-kit');
+(async () => {
+  const { page, eq, done } = await kit(process.argv[2]);
+  await page.evaluate(() => {
+    rbAsk = async () => true;
+    window.LED2 = [{ id: 'l_loan', name: 'Bank loan', group: 'secloan', opening: 0 }, { id: 'l_int', name: 'Interest', group: 'iexp', opening: 0 }, { id: 'l_mach', name: 'Machine', group: 'fa', opening: 0 }];
+    window.qEmi = (ex = []) => shop([], [JV('2026-04-05', 'l_bank', 'l_loan', 200000, { type: 'Receipt' }), { id: 'emi', date: '2026-05-05', type: 'Payment', narration: 'EMI', entries: [{ ledgerId: 'l_loan', dr: 20000, cr: 0 }, { ledgerId: 'l_int', dr: 9000, cr: 0 }, { ledgerId: 'l_bank', dr: 0, cr: 29000 }] }, ...ex], { led: LED2 });
+    window.qTax = (type, date) => { const d = type === 'Sales' ? 'cr' : 'dr', o = d === 'cr' ? 'dr' : 'cr', E = (l, k, x) => ({ ledgerId: l, dr: 0, cr: 0, [k]: x }); return { id: 'q' + date, date, type, narration: type, entries: [E('l_cust', o, 1327.5), E('l_sale', d, 1125), E('l_ocgst', d, 101.25), E('l_osgst', d, 101.25)], items: [{ itemId: 'i1', qty: 15, rate: 75, gstRate: 18 }] }; };
+    window.qCf = () => { const c = cashFlowData(); return [r2(c.operating), r2(c.investing), r2(c.financing), r2(c.closingCash - c.actualCash)]; };
+    window.qBills = () => ['c', 's'].map(k => { const S = arpSide(k); return [r2(S.bal), r2(S.late), r2(S.old), S.open.map(i => [i.date, i.amt, i.due]).sort()]; });
+  });
+  // ---- cash flow (RB-108)
+  await eq('the interest in a loan instalment is an operating payment', [-9000, 0, 180000, 0], () => qEmi().then(qCf));
+  await eq('... the months say the same', [-9000, -20000, 29000], () => qEmi().then(() => { const m = cashFlowMonthlySeries(12).find(x => x.month === '2026-05'); return [r2(m.operating), r2(m.financing), r2(m.cashOut)]; }));
+  await eq('... cash in and cash out stay what the bank shows', [200000, 29000], () => qEmi().then(() => { const k = cashFlowKPITotals(cashFlowData()); return [r2(k.cashIn), r2(k.cashOut)]; }));
+  await eq('a sale of an asset with a gain stays in investing', [0, 150000, 0, 0], () => shop([], [{ id: 's', date: '2026-05-05', type: 'Receipt', narration: 'Sold', entries: [{ ledgerId: 'l_bank', dr: 150000, cr: 0 }, { ledgerId: 'l_mach', dr: 0, cr: 100000 }, { ledgerId: 'l_sale', dr: 0, cr: 50000 }] }], { led: LED2 }).then(qCf));
+  // ---- archiving (RB-71)
+  const co = `{ booksFrom: '2025-04-01', fyStart: '2025-04-01', closedFYs: ['2025-26'], lockDate: '2026-03-31' }`;
+  const arch = `await shop([], [JV('2025-05-10', 'l_cust', 'l_sale', 10000, { type: 'Sales' }), JV('2026-02-10', 'l_cust', 'l_sale', 7000, { type: 'Sales' }), REC('2026-03-01', 'l_bank', 'l_cust', 4000), JV('2025-09-01', 'l_purc', 'l_supp', 5000, { type: 'Purchase' }), JV('2026-06-01', 'l_cust', 'l_sale', 3000, { type: 'Sales' }), REC('2026-07-01', 'l_bank', 'l_cust', 1000)], { co: ${co}, op: { l_cash: 50000, l_bank: 500000, l_cap: -551500, l_cust: 1500 } }); window.nextArchivableFY = () => '2025-26'; try { nextArchivableFY = () => '2025-26'; } catch (e) {}`;
+  await eq('open bills keep their dates and amounts when a year is archived', [true, 3, 1], new Function(`return (async () => { ${arch} const a = JSON.stringify(qBills()); await archiveFY('2025-26'); rbDataVersion++; return [a === JSON.stringify(qBills()) || [a, qBills()], qBills()[0][3].length, state.vouchers.filter(v => v.date < '2026-04-01').length + 1]; })()`));
+  await eq('... and the opening balance is still the whole amount', 14500, new Function(`return (async () => { ${arch} await archiveFY('2025-26'); return ledgerOf('l_cust').opening; })()`));
+  await eq('... a changed opening balance is not hidden by them', [18500, 1000], new Function(`return (async () => { ${arch} await archiveFY('2025-26'); ledgerOf('l_cust').opening += 2000; rbDataVersion++; const p = arpParty(ledgerOf('l_cust'), 'c'); return [r2(p.bal), r2(p.old)]; })()`));
+  await eq('the statements say that last year is archived', [true, false], new Function(`return (async () => { ${arch} await archiveFY('2025-26'); activeFY = '2026-27'; rbDataVersion++; const t = show('reports', 'incomeStatement') || main().innerText; return [/archived/i.test(main().innerText), /first financial year on the books/.test(main().innerText)]; })()`));
+  // ---- GST signs (RB-69)
+  const note = `await shop([IT('i1', { openingQty: 100, openingRate: 5 })], [qTax('Credit Note', '2026-07-10')], { co: { gstin: '33AAACD1234F1Z5' } });`;
+  await eq('a month with only a credit note shows the minus', [true, true], new Function(`return (async () => { ${note} gstFilingPeriodKey = '2026-07'; view = 'gst'; render(); return [/−₹\\s?202\\.50/.test(document.getElementById('gstFilingPanel').textContent), /−₹\\s?101\\.25/.test(document.getElementById('gstcc3b').textContent)]; })()`));
+  await eq('the month filter knows a month with only a credit note', true, new Function(`return (async () => { ${note} state.vouchers.push(qTax('Sales', '2026-08-10'), qTax('Sales', '2026-06-10')); rbDataVersion++; view = 'gst'; render(); return !!document.querySelector('#gstMonthFilter option[value="2026-07"]'); })()`));
+  await eq('a credit note is not a payment of GST', [0, 1], new Function(`return (async () => { ${note} const a = gstccPaymentVouchers().length; state.vouchers.push({ id: 'pay', date: '2026-08-20', type: 'Payment', narration: 'GST paid', entries: [{ ledgerId: 'l_ocgst', dr: 500, cr: 0 }, { ledgerId: 'l_bank', dr: 0, cr: 500 }] }); rbDataVersion++; return [a, gstccPaymentVouchers().length]; })()`));
+  // ---- sentences (RB-110)
+  await eq('the tile of liabilities and capital agrees with the assets', true, () => shop([], [PAY('2026-05-05', 'l_rent', 'l_bank', 12345)]).then(async () => { dashboardVisibleSections = ['assets', 'liab', 'cash', 'profit']; view = 'dashboard'; render(); [...main().querySelectorAll('[role="tab"]')].find(b => /Insights/.test(b.textContent)).click(); await wait(200); const n = k => +document.querySelector(`[data-open-kpi="${k}"] .val`).dataset.count; return Math.abs(n('assets') - n('liab')) < 0.01 || [n('assets'), n('liab')]; }));
+  const S = (r, p, e) => ({ is: { revenue: r, profitForPeriod: p }, totalExpenses: e });
+  await eq('no "revenue growth" when revenue fell', [false, true], new Function(`const S = ${S}; const t = finPerfTrendInterpretation([{ fy: '2024-25', ...S(100, 30, 70) }, { fy: '2025-26', ...S(60, 5, 50) }]).join(' '); return [/revenue growth/.test(t), /less than revenue fell/.test(t)];`));
+  // ---- year end and customers (RB-127, 128)
+  await eq('a month that has not ended is not ticked', 'info', () => shop([], [PAY('2026-05-05', 'l_rent', 'l_bank', 100)]).then(() => aiYeChecklist('2026-27').items.find(i => i.key === 'acc').status));
+  await eq('... one that has ended is judged', 'ok', () => shop([], [PAY('2026-05-05', 'l_rent', 'l_bank', 100)], { co: { booksFrom: '2025-04-01' } }).then(() => aiYeChecklist('2025-26').items.find(i => i.key === 'acc').status));
+  const late = `await shop([], [JV('2026-05-01', 'l_cust', 'l_sale', 1000, { type: 'Sales' }), REC('2026-05-10', 'l_bank', 'l_cust', 1000), JV('2026-06-01', 'l_cust', 'l_sale', 1000, { type: 'Sales' }), REC('2026-06-10', 'l_bank', 'l_cust', 1000), JV('2026-09-01', 'l_cust', 'l_sale', 1000, { type: 'Sales' }), JV('2026-12-20', 'l_cust', 'l_sale', 1000, { type: 'Sales' })]);`;
+  await eq('a bill that is late and unpaid lowers "on time"', [67, 67], new Function(`return (async () => { ${late} const c = aiCreditScores().find(x => x.l.id === 'l_cust'); return [Math.round(c.onTime * 100), Math.round(customerPaymentReliability('l_cust').pctOnTime)]; })()`));
+  // ---- top lists (RB-129)
+  await eq('top customers are counted without tax', 1125, () => shop([IT('i1', { openingQty: 100, openingRate: 5 })], [qTax('Sales', '2026-07-10')], { co: { gstin: '33AAACD1234F1Z5' } }).then(() => r2(Object.values(abFlows('2026-04-01', '2027-03-31').cust)[0].amt)));
+  await eq('a share is never above 100%', true, () => shop([IT('i1', { openingQty: 0, openingRate: 50 })], [BUY('2026-05-10', 'i1', 100, 50), PAY('2026-06-01', 'l_rent', 'l_bank', 100)]).then(() => { const a = abAnswer('top 5 expenses this year', null), n = (a.text + ' ' + (a.facts || []).map(f => f.v).join(' ')).match(/[\d.]+(?=%)/g) || []; return n.length > 0 && n.every(x => +x <= 100) || a.text; }));
+  // ---- sample company (RB-111)
+  await eq('every sample invoice adds up', [0, true], () => { const V = skDemoVouchers(), bad = V.filter(v => v.items && (() => { const goods = r2(v.items.reduce((s, i) => s + i.qty * i.rate, 0)), g = v.entries.filter(e => ['sk_sales', 'sk_purch'].includes(e.ledgerId)).reduce((s, e) => s + e.dr + e.cr, 0), t = v.entries.filter(e => /^l_[io][csi]gst$/.test(e.ledgerId)).reduce((s, e) => s + e.dr + e.cr, 0); return Math.abs(goods - g) > 0.001 || Math.abs(t - goods * 0.18) > 0.006; })()); return [bad.length, V.every(v => Math.abs(v.entries.reduce((s, e) => s + e.dr - e.cr, 0)) < 0.001)]; });
+  await done();
+})();

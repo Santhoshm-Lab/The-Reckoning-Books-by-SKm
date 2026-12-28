@@ -18734,8 +18734,8 @@ function skDemoVouchers(){
       const creditorAName = debtorAlt ? 'Om Traders' : 'Prime Vendors';
 
       // ---- Sales (intra-state) ----
-      const goodsA = r100(400000*revGrowth);
-      const cgstA = r100(goodsA*0.09), sgstA = cgstA;
+      const qtyA = Math.round(400000*revGrowth/800), goodsA = qtyA*800; // amounts come from quantity and price, so every sample invoice adds up
+      const cgstA = r2(goodsA*0.09), sgstA = cgstA;
       const totalA = goodsA+cgstA+sgstA;
       outstanding[debtorA] += totalA;
       gstPayable.cgst += cgstA; gstPayable.sgst += sgstA;
@@ -18744,11 +18744,11 @@ function skDemoVouchers(){
         {ledgerId:'sk_sales', dr:0, cr:goodsA},
         {ledgerId:'l_ocgst', dr:0, cr:cgstA},
         {ledgerId:'l_osgst', dr:0, cr:sgstA},
-      ], [{itemId:'i_sk_widgetA', name:'Widget A', qty:Math.max(1,Math.round(goodsA/800)), rate:800}]);
+      ], [{itemId:'i_sk_widgetA', name:'Widget A', qty:qtyA, rate:800}]);
 
       // ---- Sales (interstate) ----
-      const goodsB = r100(300000*revGrowth);
-      const igstB = r100(goodsB*0.18);
+      const qtyB = Math.round(300000*revGrowth/1500), goodsB = qtyB*1500;
+      const igstB = r2(goodsB*0.18);
       const totalB = goodsB+igstB;
       outstanding[debtorB] += totalB;
       gstPayable.igst += igstB;
@@ -18756,11 +18756,11 @@ function skDemoVouchers(){
         {ledgerId:debtorB, dr:totalB, cr:0},
         {ledgerId:'sk_sales', dr:0, cr:goodsB},
         {ledgerId:'l_oigst', dr:0, cr:igstB},
-      ], [{itemId:'i_sk_widgetB', name:'Widget B', qty:Math.max(1,Math.round(goodsB/1500)), rate:1500}]);
+      ], [{itemId:'i_sk_widgetB', name:'Widget B', qty:qtyB, rate:1500}]);
 
       // ---- Purchase (intra-state) ----
-      const goodsP = r100(250000*revGrowth);
-      const icgstP = r100(goodsP*0.09), isgstP = icgstP;
+      const qtyP = Math.round(250000*revGrowth/200), goodsP = qtyP*200;
+      const icgstP = r2(goodsP*0.09), isgstP = icgstP;
       const totalP = goodsP+icgstP+isgstP;
       outstanding[creditorA] += totalP;
       gstCredit.cgst += icgstP; gstCredit.sgst += isgstP;
@@ -18769,7 +18769,7 @@ function skDemoVouchers(){
         {ledgerId:'l_icgst', dr:icgstP, cr:0},
         {ledgerId:'l_isgst', dr:isgstP, cr:0},
         {ledgerId:creditorA, dr:0, cr:totalP},
-      ], [{itemId:'i_sk_rawmat', name:'Raw Material Roll', qty:Math.max(1,Math.round(goodsP/200)), rate:200}]);
+      ], [{itemId:'i_sk_rawmat', name:'Raw Material Roll', qty:qtyP, rate:200}]);
 
       // ---- Cash float: withdraw from bank at the start of each month to fund the cash-paid
       //      overheads below (electricity, direct wages), sized with a small surplus so cash
@@ -21033,9 +21033,10 @@ function customerPaymentReliability(ledgerId){
   const daysToPay = settled.map(i=> Math.round((new Date(i.settledDate) - new Date(i.date)) / 86400000));
   const avgDaysToPay = r2(daysToPay.reduce((a,b)=>a+b,0)/daysToPay.length);
   const onTimeCount = daysToPay.filter(d=>d<=creditDays).length;
-  const pctOnTime = r2(100*onTimeCount/daysToPay.length);
+  const lateDay = addDays(new Date().toISOString().slice(0,10), -creditDays), lateOpen = invoices.filter(i=>i.date && !i.old && i.remaining>0.005 && i.date<lateDay).length; // h146: an unpaid bill past its date is not on time either
+  const pctOnTime = r2(100*onTimeCount/(daysToPay.length+lateOpen));
   const worstDelayDays = Math.max(0, ...daysToPay.map(d=>d-creditDays));
-  return { sampleSize: settled.length, avgDaysToPay, pctOnTime, worstDelayDays };
+  return { sampleSize: settled.length, avgDaysToPay, pctOnTime, worstDelayDays, lateOpen };
 }
 // The reliability → multiplier mapping is deliberately a simple, documented step function (not a
 // fitted model) so every number on the report can be explained in one sentence: a customer with no
@@ -21119,11 +21120,19 @@ function arpHold(txns, finos, field){
 }
 // h145: the opening balance is the oldest item, so payments are set against it first. An opening balance on the other side is an
 // advance, used up by the first bills. It is never given back as a bill; arpParty() shows what is left of it as the old balance.
+// h146: when a year is archived, the bills that are still open are kept with the ledger (oldBills), with their date. Only what they do not explain has no date.
 function rbOldFirst(l, isCustomer){
-  const o = r2((isCustomer ? 1 : -1)*(+l.opening || 0));
+  const o = r2((isCustomer ? 1 : -1)*(+l.opening || 0)), kept = o>0.005 && Array.isArray(l.oldBills) ? l.oldBills : [];
+  if(kept.length){
+    const invoices = kept.map(b=>({ voucherId:b.id||'', date:b.date, type:b.type||'', narration:b.text||'', amount:+b.amount||0, remaining:+b.open||0 })), rest = r2(o - invoices.reduce((a, i)=>a + i.remaining, 0));
+    if(rest>0.005) invoices.unshift({ old:true, voucherId:'', date:'', type:'', amount:rest, remaining:rest });
+    else{ let cut = -rest; for(const i of invoices){ const x = Math.min(cut, i.remaining); i.remaining = r2(i.remaining - x); cut = r2(cut - x); } }
+    return { invoices, pool:0 };
+  }
   return { invoices:o>0.005 ? [{ old:true, voucherId:'', date:'', type:'', amount:o, remaining:o }] : [], pool:o<-0.005 ? -o : 0 };
 }
-function partyOutstandingInvoices(ledgerId){
+// until: only what was booked up to that day (h146)
+function partyOutstandingInvoices(ledgerId, until){
   const l = ledgerOf(ledgerId);
   if(!l) return [];
   const isCustomer = rbIsCustomer(l);
@@ -21132,6 +21141,7 @@ function partyOutstandingInvoices(ledgerId){
 
   const txns = [];
   for(const v of (rbMemo ? rbVouchersForLedger(ledgerId) : state.vouchers)){
+    if(until && v.date>until) continue;
     for(const e of v.entries){
       if(e.ledgerId!==ledgerId) continue;
       if(!(e.dr||e.cr)) continue;
@@ -22753,6 +22763,15 @@ function ratioAnalysisData(is, bs, asOfDate){
     interestCoverage, inventoryTotal, inventoryTurnover, dio, cashConversionCycle };
 }
 
+// h146: which part of a cash entry belongs where, as shares of the whole. In an entry with a loan or capital, what is neither (the interest, a fee,
+// a tax that was held back) is operating. An entry with an asset or an investment stays together: a gain or loss is part of the sale price.
+function cashFlowParts(v){
+  const all = cashFlowClassify(v); if(all!=='financing') return [[all, 1]];
+  let fin = 0, op = 0; for(const e of v.entries){ const l = ledgerOf(e.ledgerId), b = l && bucketOf(l); if(!l || b==='cash' || b==='bank') continue; const x = (e.cr||0) - (e.dr||0); if(b==='cap' || b==='loan') fin += x; else op += x; }
+  const sum = fin + op; return Math.abs(op) < 0.005 || Math.abs(sum) < 0.005 ? [[all, 1]] : [['financing', fin/sum], ['operating', op/sum]];
+}
+// the parts of one cash line, to the smallest coin; they always add up to the line
+function cashFlowSplit(P, net){ let left = net; return P.map(([k, s], i) => { const a = i===P.length - 1 ? left : rbRd(net * s); left = P.length > 1 ? rbRd(left - a) : left; return [k, a]; }); }
 function cashFlowClassify(voucher){
   const others = voucher.entries.filter(e=>{
     const l = ledgerOf(e.ledgerId);
@@ -22778,16 +22797,18 @@ function cashFlowData(from, to){
   const detail = {operating:[], investing:[], financing:[]};
   for(const v of state.vouchers){
     if(v.type==='Contra' || (from && v.date<from) || (to && v.date>to)) continue;
+    let P = null;
     for(const e of v.entries){
       const l = ledgerOf(e.ledgerId);
       if(!l || (bucketOf(l)!=='cash' && bucketOf(l)!=='bank')) continue;
       const net = (e.dr||0)-(e.cr||0);
       if(Math.abs(net)<0.001) continue;
-      const cls = cashFlowClassify(v);
-      if(cls==='investing') investing+=net;
-      else if(cls==='financing') financing+=net;
-      else operating+=net;
-      detail[cls].push({date:v.date, type:v.type, narration:v.narration||v.type, ledger:l.name, ledgerId:l.id, amount:net});
+      cashFlowSplit(P = P || cashFlowParts(v), net).forEach(([cls, amount], i)=>{
+        if(cls==='investing') investing+=amount;
+        else if(cls==='financing') financing+=amount;
+        else operating+=amount;
+        detail[cls].push({date:v.date, type:v.type, narration:v.narration||v.type, ledger:l.name, ledgerId:l.id, amount, ...(P.length>1 ? { line:i ? 0 : net } : {})});
+      });
     }
   }
   const cashL = state.ledgers.filter(l=>bucketOf(l)==='cash'||bucketOf(l)==='bank'), before = from ? rbxDayBefore(from) : '';
@@ -22803,7 +22824,7 @@ function cashFlowData(from, to){
 function cashFlowKPITotals(cf){
   let cashIn=0, cashOut=0;
   ['operating','investing','financing'].forEach(k=>{
-    cf.detail[k].forEach(d=>{ if(d.amount>=0) cashIn+=d.amount; else cashOut+=-d.amount; });
+    cf.detail[k].forEach(d=>{ const x = d.line!=null ? d.line : d.amount; if(x>=0) cashIn+=x; else cashOut+=-x; }); // line: the whole bank line, when it is split over two parts
   });
   return { cashIn, cashOut, netChange: cashIn-cashOut };
 }
@@ -22816,6 +22837,7 @@ function cashFlowMonthlySeries(maxMonths, from, to){
   const byMonth = {};
   for(const v of state.vouchers){
     if(v.type==='Contra' || (from && v.date<from) || (to && v.date>to)) continue;
+    let P = null;
     for(const e of v.entries){
       const l = ledgerOf(e.ledgerId);
       if(!l || (bucketOf(l)!=='cash' && bucketOf(l)!=='bank')) continue;
@@ -22823,8 +22845,7 @@ function cashFlowMonthlySeries(maxMonths, from, to){
       if(Math.abs(net)<0.001) continue;
       const key = v.date.slice(0,7); // 'YYYY-MM'
       if(!byMonth[key]) byMonth[key] = { month:key, operating:0, investing:0, financing:0, cashIn:0, cashOut:0 };
-      const cls = cashFlowClassify(v);
-      byMonth[key][cls] += net;
+      cashFlowSplit(P = P || cashFlowParts(v), net).forEach(([cls, a])=>{ byMonth[key][cls] += a; });
       if(net>=0) byMonth[key].cashIn += net; else byMonth[key].cashOut += -net;
     }
   }
@@ -37651,7 +37672,7 @@ function renderPaint(){
     document.querySelectorAll('[data-archive-fy]').forEach(el=>{
       el.addEventListener('click', async ()=>{
         const fy = el.dataset.archiveFy;
-        if(!await rbAsk(`Archive FY ${fy}? Its vouchers move out of the live document into a read-only archive — ledger and stock balances carry forward automatically, nothing is lost, but it can no longer be edited. This can't be easily undone.`, { ok:'Archive the year', no:'Not now' })) return;
+        if(!await rbAsk(`Archive FY ${fy}? Its vouchers move out of the live document into a read-only archive — ledger and stock balances carry forward automatically, nothing is lost, but it can no longer be edited. Bills that are still open keep their dates. In the reports of the next year, the column of FY ${fy} is empty, because its entries are in the archive. This can't be easily undone.`, { ok:'Archive the year', no:'Not now' })) return;
         await archiveFY(fy);
       });
     });
@@ -48781,7 +48802,7 @@ function viewDashboard(insights){
   const cash = state.ledgers.filter(l=>bucketOf(l)==='cash'||bucketOf(l)==='bank')
     .reduce((s,l)=>s+ledgerBalance(l.id),0);
   const assets = totalsByCategory('Assets');
-  const liab = -totalsByCategory('Liabilities') - totalsByCategory('Capital');
+  const liab = balanceSheetIFRSData(incomeStatementData().profitForPeriod).totalEquityAndLiab; // h146: with the profit or loss so far, as in the breakdown behind it
   const profit = rbSpanIs().profitForPeriod;
   const overdue = overdueInvoices();
   let cashFc = null; try{ cashFc = cashFlowForecastData(); }catch(e){}
@@ -53837,6 +53858,7 @@ function nextArchivableFY(){
   }
   return null;
 }
+function rbNoPrevSay(){ return (currentCompany.archivedFYs||[]).length ? ' The year before is archived, so it is not shown here. You can open it under Year-End, Archived Years.' : " This is the company's first financial year on the books, so there is no prior year yet to compare against."; }
 async function archiveFY(fy){
   if(isReadOnlyMode()){ toast(readOnlyToastMessage()); return; }
   if(hpActive()){ toast('A year includes the salary entries, so someone who can see Payroll has to archive it.'); return; }
@@ -53866,7 +53888,10 @@ async function archiveFY(fy){
       ledgerDelta[e.ledgerId] = (ledgerDelta[e.ledgerId]||0) + ((e.dr||0)-(e.cr||0));
     }
   }
+  const stillOpen = new Map(state.ledgers.filter(l=>rbIsCustomer(l) || rbIsSupplier(l)).map(l=>[l.id, partyOutstandingInvoices(l.id, bounds.end)]));
   state.ledgers.forEach(l=>{ if(ledgerDelta[l.id]) l.opening = (l.opening||0) + ledgerDelta[l.id]; });
+  // the bills nobody has paid yet keep their date, so AR / AP and the ageing stay the same (h146)
+  stillOpen.forEach((B, id)=>{ const l = ledgerOf(id), was = new Map((l.oldBills||[]).map(b=>[b.id, b])); if(B.length) l.oldBills = B.map(i=>{ const v = toArchive.find(x=>x.id===i.voucherId), no = v ? arpNo({ vid:v.id, v }) : (was.get(i.voucherId)||{}).no; return { id:i.voucherId, date:i.date, type:i.type, amount:i.amount, open:i.remaining, ...(i.narration ? { text:String(i.narration).slice(0, 120) } : {}), ...(no ? { no } : {}) }; }); else delete l.oldBills; });
 
   // Fixed assets: the depreciation in the vouchers that leave stays with each asset.
   const faLed = new Set(state.ledgers.filter(l=>bucketOf(l)==='fa').map(l=>l.id));
@@ -58327,7 +58352,7 @@ function reportIncomeStatement(){
       </table>
     </div></div>
     </div>
-    <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021.${hasPrev?' Figures are for the current financial year to date, with the immediately preceding financial year shown alongside for comparison, as Schedule III requires.':" This is the company's first financial year on the books, so there is no prior year yet to compare against."} Click any line above to see the individual ledger accounts behind it (all-time, not just this year). Employee Benefits Expense / Depreciation &amp; Amortisation / Finance Costs are detected from ledger names; everything else in the Direct/Indirect Expenses groups falls under Other Expenses. Income tax is not tracked separately from GST in this system (see the GST tab), so Current Tax and Deferred Tax show as nil. Earnings Per Share is not shown, as share count and face value are not tracked.</p>
+    <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021.${hasPrev?' Figures are for the current financial year to date, with the immediately preceding financial year shown alongside for comparison, as Schedule III requires.':rbNoPrevSay()} Click any line above to see the individual ledger accounts behind it (all-time, not just this year). Employee Benefits Expense / Depreciation &amp; Amortisation / Finance Costs are detected from ledger names; everything else in the Direct/Indirect Expenses groups falls under Other Expenses. Income tax is not tracked separately from GST in this system (see the GST tab), so Current Tax and Deferred Tax show as nil. Earnings Per Share is not shown, as share count and face value are not tracked.</p>
     ${rbStockNote(fy.curBounds.start, fy.asOf)}
     ${narrativePanel(incomeStatementNarrative(fy))}
   `;
@@ -58438,7 +58463,7 @@ function reportBalanceSheet(){
     </div>
     <p class="muted" style="font-size:12px;">Total Assets ${Math.abs(bs.totalAssets-bs.totalEquityAndLiab)<0.01?'matches':'does NOT match'} Total Equity and Liabilities (${rbMoney(bs.totalAssets)} vs ${rbMoney(bs.totalEquityAndLiab)}). A mismatch usually means an opening balance or entry was recorded on the wrong side.</p>
     </div>
-    <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021 — including the Trade Payables MSME/Others split.${hasPrev?' The Previous Year column is as at the end of the preceding financial year, as Schedule III requires.':" This is the company's first financial year on the books, so there is no prior year yet to compare against."} Mark a Current Liabilities ledger as an MSME supplier from the Chart of Accounts to route it into (A) instead of (B). Ledgers under Investments, Provisions, Loans &amp; Advances, and Suspense Account now feed their own lines above; this system doesn't track loan tenure or deferred tax separately, so all borrowings are shown under Long-term and lines like Deferred Tax and Short-term Borrowings stay at ₹0.00 (a head this system doesn't track, not a confirmed nil balance) — review before filing. Note-level disclosures (ageing schedules, share reconciliation, promoter shareholding, Additional Regulatory Information) are not included.</p>
+    <p class="muted" style="font-size:12px;">Presented per Schedule III (Division I) to the Companies Act, 2013, as amended in 2021 — including the Trade Payables MSME/Others split.${hasPrev?' The Previous Year column is as at the end of the preceding financial year, as Schedule III requires.':rbNoPrevSay()} Mark a Current Liabilities ledger as an MSME supplier from the Chart of Accounts to route it into (A) instead of (B). Ledgers under Investments, Provisions, Loans &amp; Advances, and Suspense Account now feed their own lines above; this system doesn't track loan tenure or deferred tax separately, so all borrowings are shown under Long-term and lines like Deferred Tax and Short-term Borrowings stay at ₹0.00 (a head this system doesn't track, not a confirmed nil balance) — review before filing. Note-level disclosures (ageing schedules, share reconciliation, promoter shareholding, Additional Regulatory Information) are not included.</p>
     ${rbStockNote(fy.curBounds.start, fy.asOf)}
     ${narrativePanel(balanceSheetNarrative(fy))}
 
@@ -59505,11 +59530,13 @@ function finPerfTrendInterpretation(series){
   if(revChange!=null) notes.push(`Revenue moved from ₹${fmt(first.is.revenue)} in FY ${first.fy} to ₹${fmt(last.is.revenue)} in FY ${last.fy} — a ${revChange>=0?'growth':'decline'} of ${Math.abs(revChange).toFixed(1)}% over ${series.length-1} financial year${series.length-1===1?'':'s'}.`);
   if(profitChange!=null){
     let tail = '.';
-    if(revChange!=null) tail = profitChange>revChange ? ', outpacing revenue growth — a sign of improving cost control or operating leverage.' : (profitChange<revChange ? ', growing more slowly than revenue — worth checking whether costs are creeping up faster than sales.' : '.');
+    if(revChange!=null && revChange<0) tail = profitChange>=0 ? ', although revenue fell — costs came down faster than sales.' : profitChange<revChange ? ', more than revenue fell — costs did not come down with sales.' : '.';
+    else if(revChange!=null) tail = profitChange>revChange ? ', outpacing revenue growth — a sign of improving cost control or operating leverage.' : profitChange<0 ? ' while revenue grew — worth checking whether costs are creeping up faster than sales.' : (profitChange<revChange ? ', growing more slowly than revenue — worth checking whether costs are creeping up faster than sales.' : '.');
     notes.push(`Net Profit ${profitChange>=0?'grew':'fell'} ${Math.abs(profitChange).toFixed(1)}% over the same span (${rbMoney(first.is.profitForPeriod)} → ${rbMoney(last.is.profitForPeriod)})${tail}`);
   }
   if(expChange!=null){
-    const tail = revChange!=null ? (expChange>revChange ? ', a faster pace than revenue — margins are under pressure from the cost side.' : ' — a slower pace than revenue growth, which is generally a healthy sign.') : '.';
+    const tail = revChange!=null && revChange<0 ? (expChange>=0 ? ' while revenue fell — margins are under pressure from the cost side.' : expChange>revChange ? ', less than revenue fell — margins are under pressure from the cost side.' : ', at least as much as revenue fell.')
+      : revChange!=null && expChange<0 ? ' while revenue grew, which is generally a healthy sign.' : revChange!=null ? (expChange>revChange ? ', a faster pace than revenue — margins are under pressure from the cost side.' : ' — a slower pace than revenue growth, which is generally a healthy sign.') : '.';
     notes.push(`Total Expenses ${expChange>=0?'rose':'fell'} ${Math.abs(expChange).toFixed(1)}% over the period${tail}`);
   }
   let biggestMove = null;
@@ -62165,10 +62192,12 @@ function gstReadinessCard(){
     </div>
   `;
 }
+// h146: credit and debit notes stand in these lists too, as a minus
+const gstRowTotal = v => /^(Credit|Debit) Note$/.test(v.type) ? -voucherAmount(v) : voucherAmount(v);
 function gstSupplyRowHtml(v, g){
-  const invoice = voucherAmount(v);
+  const invoice = gstRowTotal(v);
   const taxable = invoice - g.totalTax;
-  return `<tr data-edit-voucher="${v.id}" style="cursor:pointer;"><td class="muted ccard-title" data-label="Date">${escapeHtml(rbDate(v.date))}</td><td class="ccard-title" data-label="Narration">${v.narration||'—'}</td><td class="num" data-label="Taxable">₹${fmt(taxable)}</td><td class="num" data-label="CGST">₹${fmt(g.cgst)}</td><td class="num" data-label="SGST">₹${fmt(g.sgst)}</td><td class="num" data-label="IGST">₹${fmt(g.igst)}</td><td class="num ccard-amount" data-label="Invoice Total">₹${fmt(invoice)}</td></tr>`;
+  return `<tr data-edit-voucher="${v.id}" style="cursor:pointer;"><td class="muted ccard-title" data-label="Date">${escapeHtml(rbDate(v.date))}</td><td class="ccard-title" data-label="Narration">${v.narration||'—'}</td><td class="num" data-label="Taxable">${rbMoney(taxable)}</td><td class="num" data-label="CGST">${rbMoney(g.cgst)}</td><td class="num" data-label="SGST">${rbMoney(g.sgst)}</td><td class="num" data-label="IGST">${rbMoney(g.igst)}</td><td class="num ccard-amount" data-label="Invoice Total">${rbMoney(invoice)}</td></tr>`;
 }
 // Module 12: filtered, totalled, paged supply table. Display only -- every figure still comes from
 // gstBreakdownForVoucher()/voucherAmount(); the totals row simply adds up the rows being shown.
@@ -62176,7 +62205,7 @@ function gstSupplySection(title, anchorId, rows, limit, moreId, emptyTitle, empt
   const q = gstSearchQuery.trim().toLowerCase();
   const filtered = rows.filter(({v})=> (gstMonthFilter==='all' || (v.date||'').slice(0,7)===gstMonthFilter) && (!q || `${v.narration||''} ${v.date||''}`.toLowerCase().includes(q)));
   const shown = filtered.slice(0, limit);
-  const sum = filtered.reduce((a,{v,g})=>{ const inv = voucherAmount(v); a.taxable += inv - g.totalTax; a.cgst += g.cgst; a.sgst += g.sgst; a.igst += g.igst; a.inv += inv; return a; }, {taxable:0,cgst:0,sgst:0,igst:0,inv:0});
+  const sum = filtered.reduce((a,{v,g})=>{ const inv = gstRowTotal(v); a.taxable += inv - g.totalTax; a.cgst += g.cgst; a.sgst += g.sgst; a.igst += g.igst; a.inv += inv; return a; }, {taxable:0,cgst:0,sgst:0,igst:0,inv:0});
   const remaining = filtered.length - shown.length;
   const filtersOn = gstMonthFilter!=='all' || !!q;
   let body;
@@ -62185,7 +62214,7 @@ function gstSupplySection(title, anchorId, rows, limit, moreId, emptyTitle, empt
   else body = `<div class="table-scroll"><table class="rb-card-table">
         <tr><th>Date</th><th>Narration</th><th class="num">Taxable</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">Invoice Total</th></tr>
         ${shown.map(({v,g})=>gstSupplyRowHtml(v,g)).join('')}
-        <tr class="totals-row"><td class="ccard-title" data-label="Date" colspan="2">Total · ${filtered.length} voucher${filtered.length===1?'':'s'}${filtersOn?' (filtered)':''}</td><td class="num" data-label="Taxable">₹${fmt(sum.taxable)}</td><td class="num" data-label="CGST">₹${fmt(sum.cgst)}</td><td class="num" data-label="SGST">₹${fmt(sum.sgst)}</td><td class="num" data-label="IGST">₹${fmt(sum.igst)}</td><td class="num ccard-amount" data-label="Invoice Total">₹${fmt(sum.inv)}</td></tr>
+        <tr class="totals-row"><td class="ccard-title" data-label="Date" colspan="2">Total · ${filtered.length} voucher${filtered.length===1?'':'s'}${filtersOn?' (filtered)':''}</td><td class="num" data-label="Taxable">${rbMoney(sum.taxable)}</td><td class="num" data-label="CGST">${rbMoney(sum.cgst)}</td><td class="num" data-label="SGST">${rbMoney(sum.sgst)}</td><td class="num" data-label="IGST">${rbMoney(sum.igst)}</td><td class="num ccard-amount" data-label="Invoice Total">${rbMoney(sum.inv)}</td></tr>
       </table></div>
       ${remaining>0 ? `<div class="table-more"><button class="btn secondary" id="${moreId}" type="button">Show ${Math.min(remaining, GST_PAGE)} more (${remaining} not shown — totals above already include them)</button></div>` : ''}`;
   return `
@@ -62715,7 +62744,7 @@ function downloadGstFilingWorkbook(){
 // ---- GST tab: "File GST Return" panel ----
 function gstFilingPanel(d, keys){
   const s = d.settings, p = d.period;
-  const money = n => '₹'+fmt(n);
+  const money = rbMoney; // h146: a month with only credit notes is a minus
   const b2cN = d.sec.b2cl.n + d.sec.b2cs.n, b2cV = d.sec.b2cl.txval + d.sec.b2cs.txval;
   const notesN = d.sec.cdnr.n + d.sec.cdnur.n + d.docs.filter(x=>x.section==='b2cs' && x.kind!=='INV').length;
   const itcTot = r2(d.g3b.itc.i+d.g3b.itc.c+d.g3b.itc.s);
@@ -63290,7 +63319,7 @@ function gstccReturnsPanel(){
 function gstcc3bPanel(){
   if(!(currentCompany && currentCompany.gstin)) return '';
   const gf = gstActiveFilingPeriod(), d = gstReturnData(gf.period), g = d.g3b, itc = gstccItcChecks();
-  const money = n => '₹'+fmt(n);
+  const money = rbMoney;
   const row = (lbl, o, locked) => `<tr><td>${lbl}${locked?' <span class="gstcc-lock" title="Fills from GSTR-1 / 1A / IFF and cannot be edited in GSTR-3B">🔒 from GSTR-1</span>':''}</td><td class="num">${money(o.txval||0)}</td><td class="num">${money(o.i||0)}</td><td class="num">${money(o.c||0)}</td><td class="num">${money(o.s||0)}</td></tr>`;
   const per = d.period;
   const inPer = x => x.date>=per.from && x.date<=per.to;
@@ -63456,7 +63485,7 @@ function gstccAutoAato(f){
 function gstccPaymentVouchers(){
   const out = [];
   for(const v of state.vouchers){
-    if(!v.date) continue;
+    if(!v.date || /^(Sales|Purchase|Credit Note|Debit Note)$/.test(v.type)) continue; // h146: a credit note lowers the tax too, but nothing is paid
     const t = gstVoucherTax(v); if(!(t.outTot < -0.004)) continue;          // output GST debited = liability discharged
     const cash = r2((v.entries||[]).filter(e=>(e.cr||0)>0 && !GST_LEDGER_IDS.has(e.ledgerId)).reduce((s,e)=>s+(e.cr||0),0));
     if(cash > 0.5) out.push({ v, date:v.date, amount:cash });
@@ -63730,8 +63759,8 @@ function wireGstAuto(){
 
 function viewGST(){
   const netGST = gstOutputTotal() - gstInputTotal();
-  const outward = state.vouchers.filter(v=>v.type==='Sales').map(v=>({v, g:gstBreakdownForVoucher(v)})).filter(r=>r.g.totalTax>0);
-  const inward = state.vouchers.filter(v=>v.type==='Purchase').map(v=>({v, g:gstBreakdownForVoucher(v)})).filter(r=>r.g.totalTax>0);
+  const outward = state.vouchers.filter(v=>v.type==='Sales'||v.type==='Credit Note').map(v=>({v, g:gstBreakdownForVoucher(v)})).filter(r=>Math.abs(r.g.totalTax)>0.004);
+  const inward = state.vouchers.filter(v=>v.type==='Purchase'||v.type==='Debit Note').map(v=>({v, g:gstBreakdownForVoucher(v)})).filter(r=>Math.abs(r.g.totalTax)>0.004);
   const gstMonths = Array.from(new Set([...outward, ...inward].map(r=>(r.v.date||'').slice(0,7)).filter(Boolean))).sort().reverse();
   if(gstMonthFilter!=='all' && !gstMonths.includes(gstMonthFilter)) gstMonthFilter = 'all';
   const monthLabel = m => rbWhen(new Date(m+'-01T00:00:00'), {month:'long',year:'numeric'});
@@ -63826,10 +63855,10 @@ function viewGST(){
       </div>
       <div class="results-line" aria-live="polite">Showing ${cntOut} of ${outward.length} outward and ${cntIn} of ${inward.length} inward vouchers${gstFiltersOn?' (filtered)':''}</div>
     </div></div>` : ''}
-    ${gstSupplySection('Outward Supplies (Sales)','gstOutwardSection',outward,gstOutLimit,'gstOutMoreBtn','No GST sales vouchers recorded yet','Apply GST to a Sales voucher to see it here.')}
-    ${gstSupplySection('Inward Supplies (Purchase)','gstInwardSection',inward,gstInLimit,'gstInMoreBtn','No GST purchase vouchers recorded yet','Apply GST to a Purchase voucher to see it here.')}
+    ${gstSupplySection('Outward supplies: sales and credit notes','gstOutwardSection',outward,gstOutLimit,'gstOutMoreBtn','No GST sales vouchers recorded yet','Apply GST to a Sales voucher to see it here.')}
+    ${gstSupplySection('Inward supplies: purchases and debit notes','gstInwardSection',inward,gstInLimit,'gstInMoreBtn','No GST purchase vouchers recorded yet','Apply GST to a Purchase voucher to see it here.')}
     ${gstccLawPanel()}
-    <p class="muted" style="font-size:12px;">Note: only Sales/Purchase vouchers where GST was applied via the GST Calculator appear here. Use the Voucher tab to record a taxable sale or purchase.</p>
+    <p class="muted" style="font-size:12px;">Note: only sales, purchases, credit notes and debit notes with GST appear here. A credit or debit note is shown as a minus.</p>
   `;
 }
 
@@ -74902,7 +74931,7 @@ function aiCreditScores(){
       const name = l.name.replace(/\s*\(debtor\)\s*$/i,'');
       const wsum = h.paid.reduce((s,p) => s+p.amt, 0);
       const avgDays = wsum ? h.paid.reduce((s,p) => s+p.days*p.amt, 0)/wsum : null;
-      const onTime = h.paid.length ? h.paid.filter(p => p.days <= h.terms + 3).length / h.paid.length : null;
+      const lateOpen = h.open.filter(i => i.date && aiDays(i.date, asOf) > h.terms + 3).length, onTime = h.paid.length ? h.paid.filter(p => p.days <= h.terms + 3).length / (h.paid.length + lateOpen) : null; // h146: a late bill that is still unpaid counts as late
       const pt = arpParty(l, 'c'), dated = pt.open.filter(i => !i.old), outstanding = r2(dated.reduce((s,i) => s+i.amt, 0)), overdue = pt.late; // h136: the same late amount as every other screen
       const maxLate = dated.reduce((m,i) => i.dsp ? m : Math.max(m, i.late), 0), scLate = h.open.reduce((m,i) => Math.max(m, aiDays(i.date, asOf) - h.terms), 0);
       const months = h.tx.length ? Math.max(1, aiDays(h.tx[0].date, asOf)/30) : 1;
@@ -76437,7 +76466,8 @@ function aiYeChecklist(fy){
   add('dep', 'Depreciation posted', dep.length ? 'todo' : 'ok', dep.length ? `${dep.length} asset${dep.length>1?'s':''} still to depreciate — ${aiMoney(dep.reduce((s,x) => s + x.amt, 0))}` : 'All fixed assets are depreciated for the year', dep.length ? { label:'Post depreciation', id:'dep' } : null);
   // 2 March accruals
   let acc = []; try{ acc = aiAccrualSuggestions(endMk) || []; }catch(e){}
-  add('acc', `${aiMonthLabel(endMk, true)} expenses accrued`, acc.length ? 'todo' : 'ok', acc.length ? `${acc.length} regular expense${acc.length>1?'s':''} not booked for the last month (${acc.slice(0,3).map(x => x.name).filter(Boolean).join(', ')})` : 'Every regular monthly expense is booked for the last month', acc.length ? { label:'Open Month-End Copilot', id:'acc' } : null);
+  if(end > aiToday()) add('acc', `${aiMonthLabel(endMk, true)} expenses accrued`, 'info', 'Not due yet: this month has not ended', null);
+  else add('acc', `${aiMonthLabel(endMk, true)} expenses accrued`, acc.length ? 'todo' : 'ok', acc.length ? `${acc.length} regular expense${acc.length>1?'s':''} not booked for the last month (${acc.slice(0,3).map(x => x.name).filter(Boolean).join(', ')})` : 'Every regular monthly expense is booked for the last month', acc.length ? { label:'Open Month-End Copilot', id:'acc' } : null);
   // 3 prepaid
   let pre = []; try{ pre = (duePrepaidAmortizations() || []).filter(x => !x.monthKey || x.monthKey <= endMk); }catch(e){}
   add('pre', 'Prepaid expenses amortised', pre.length ? 'todo' : 'ok', pre.length ? `${pre.length} prepaid slice${pre.length>1?'s':''} due up to year end` : 'Nothing pending', null);
@@ -110666,7 +110696,7 @@ rbWaOpen = (o => function(mode, vid){ if(mode==='reminder' && arpDspMap().has(vi
 /* ---------- open invoices and bills ---------- */
 // the supplier's own bill number, as typed in the note of the voucher
 function arpBillNo(text){ const m = /(?:\b(?:bill|invoice|inv|ref|challan)\b\.?\s*(?:no|num|number)?\.?\s*[:#-]?\s*)([A-Za-z0-9][\w\/.-]*)/i.exec(String(text || '')); return m && /\d/.test(m[1]) && !/^\d{4}-\d\d-\d\d$/.test(m[1]) ? m[1].replace(/[.\-\/]+$/, '') : ''; }
-function arpNo(r){ if(!r.vid) return ''; const v = r.v; if(!v) return ''; try{ if(v.type==='Sales') return ivlNo(v); }catch(e){} return arpBillNo(v.narration) || vxNoOf(v.id) || ''; }
+function arpNo(r){ if(!r.vid) return ''; const v = r.v; if(!v) return ((r.l && r.l.oldBills || []).find(b => b.id===r.vid) || {}).no || ''; try{ if(v.type==='Sales') return ivlNo(v); }catch(e){} return arpBillNo(v.narration) || vxNoOf(v.id) || ''; }
 function arpParty(l, k){ // one customer or supplier: what is open, oldest first
   const bal = r2(k==='c' ? ledgerBalance(l.id) : -ledgerBalance(l.id)); if(bal < 0.01) return { l, k, bal, open:[], late:0, dsp:0, old:0 };
   const D = arpDspMap(), t = aiToday(), L = partyOutstandingInvoices(l.id).map(i => ({ ...i }));
