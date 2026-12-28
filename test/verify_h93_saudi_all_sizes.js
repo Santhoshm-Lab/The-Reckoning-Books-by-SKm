@@ -101,7 +101,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
   t = await viewTxt('payroll', 'exit'); ok(/use balance/.test(t), 'Final dues: use the leave balance');
   const ef = await page.evaluate(() => { employeeDraft = JSON.parse(JSON.stringify(state.employees.find(e => e.id==='as_e2'))); const h = afEmpExtrasHtml(); employeeDraft = null; return h; });
   ok(/Nitaqat category/.test(ef) && /2027-01-15/.test(ef) && /Opening leave balance/.test(ef), 'Employee form: Nitaqat category, document dates, opening leave');
-  t = await viewTxt('afcorp', 'home'); ok(/Renew the iqama/.test(t) && /disclosure form/.test(t), 'Compliance calendar: iqama and transfer pricing items');
+  t = await viewTxt('afcorp', 'home'); ok(/Renew the iqama/.test(t) && await page.evaluate(() => { const a = afCorpObligations().find(o => /disclosure form/.test(o.title)), b = cosObligations().find(o => /disclosure form/.test(o.title)); return !!a && !!b && a.status === b.status; }), 'Compliance calendar: iqama and transfer pricing items, with the same status as Compliance OS');
   t = await viewTxt('afcorp', 'profile'); ok(/Freelance document number/.test(t) && /CR date \(Hijri/.test(t), 'Profile: freelance document and Hijri CR date');
   t = await viewTxt('afcorp', 'laws'); ok(/Transfer Pricing Bylaws/.test(t) && /Top-up Tax/.test(t), 'Laws: transfer pricing, minimum tax');
   const ai = await page.evaluate(() => ({ a:aiChatAnswer('leave balance').text, b:aiChatAnswer('transfer pricing').text, c:aiChatAnswer('iqama expiry').text }));

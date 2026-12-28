@@ -14,7 +14,7 @@ const ID = 'AbCdEfGhI_1';
     text:document.querySelector('.landing-page').textContent, who:document.getElementById('who').innerText, ctl:document.getElementById('control').innerText, h:document.documentElement.scrollHeight,
     dead:[...document.querySelectorAll('.landing-page a[href^="#"]')].map(a => a.getAttribute('href').slice(1)).filter(id => !document.getElementById(id)),
     ids:[...document.querySelectorAll('[id]')].map(e => e.id).filter((x, i, a) => a.indexOf(x) !== i), em:getComputedStyle(document.querySelector('#who h2 em')).fontStyle }));
-  ok(L.order === (await page.evaluate(() => LANDING_VIDEO ? 'video,' : '')) + 'who,features,control,ai,countries,modules,how-it-works,security,faq', 'page order: ' + L.order);
+  ok(L.order === (await page.evaluate(() => LANDING_VIDEO ? 'video,' : '')) + 'who,features,control,ai,countries,modules,how-it-works,security,price,faq', 'page order: ' + L.order);
   ok(L.h < 900 * 12, `the page stays short: ${(L.h / 900).toFixed(1)} computer screens`);
   ok(L.dead.length === 0 && L.ids.length === 0, 'every link has a place to go and no id is used twice: ' + L.dead.concat(L.ids).join(' '));
   ok(['Shops & traders','Factories & manufacturers','Services & consultants','Accountants & CA firms','Startups & small companies','Growing groups','Owner','Store keeper','Your CA or auditor'].every(t => L.who.includes(t)), 'it says which businesses and which people it is for');
