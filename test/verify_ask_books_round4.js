@@ -111,7 +111,7 @@ async function enter(page, id){
     return { add: add.kind + '|' + add.text.replace(/\*\*/g, ''), gpU: gp.understood, gpI: S.intent, noor: noor.text, about: about.title, rows: list.table ? list.table.rows.length : 0, bad: bad.title, forget: forget.text, after, teachQ };
   });
   ok(/^teach\|When you say “gp” I’ll read it as “gross profit”/.test(tw.add), 'Teach: “when I say GP I mean gross profit” is saved');
-  ok(tw.gpI === 'ratio' && /your word “gp”→“gross profit”/.test(tw.gpU), `Teach: “GP this year” is read as gross profit (${tw.gpU})`);
+  ok(tw.gpI === 'gross' && /your word “gp”→“gross profit”/.test(tw.gpU), `Teach: “GP this year” is read as gross profit (${tw.gpU})`);
   ok(/that’s your customer \*\*Al Noor Supermarket LLC\*\*/.test(tw.noor) && tw.about === 'Al Noor Supermarket LLC', 'Teach: a nickname for a customer works');
   ok(tw.rows === 2, '“Show my words” lists both');
   ok(tw.bad === 'Teach me a word', 'Common words like “the” cannot be taught');
