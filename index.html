@@ -17908,6 +17908,7 @@ function visibleCompanies(){
   return companies;
 }
 async function loadCompanies(){
+  const reader = currentUser;
   if(!currentUser){ companies = []; return; }
   try{
     if(isFullAdmin()){
@@ -17915,10 +17916,12 @@ async function loadCompanies(){
       // group, team and the shared sample companies) rather than showing no companies at all.
       try{
         const snap = await db.collection('companies').get();
+        if(currentUser!==reader) return;
         companies = snap.docs.map(d=>d.data());
         return;
       }catch(e){ console.error('Could not load the full company list', e); toast('Some companies could not be loaded — showing the ones that could. Refresh to try again.'); }
     }
+    if(currentUser!==reader) return;
     if(isTeamAccessOnlyUser()){
       // An account that exists solely because it was invited via Company Team Access sees ONLY the
       // company/companies explicitly shared with it -- never the shared sample company (that's for
@@ -17926,39 +17929,24 @@ async function loadCompanies(){
       // group's companies. See isTeamAccessOnlyUser()'s comment for why this is checked on the
       // profile rather than per-company.
       try{
-        companies = (await db.collection('companies').where('teamMemberIds','array-contains',currentUser.id).get()).docs.map(d=>d.data());
-      }catch(e){ console.error('Could not load team-access companies', e); companies = []; }
+        const team = await db.collection('companies').where('teamMemberIds','array-contains',reader.id).get();
+        if(currentUser===reader) companies = team.docs.map(d=>d.data());
+      }catch(e){ if(currentUser!==reader) return; console.error('Could not load team-access companies', e); companies = []; }
     }else{
-      const mineSnap = await db.collection('companies').where('ownerId','==',currentUser.id).get();
-      const mine = mineSnap.docs.map(d=>d.data());
-      // A company created by any member of a Support user's group -- or by that Support user
-      // themselves -- is shared across the whole group, not just visible to whoever clicked
-      // "Create Company". myGroupId is that shared id: the Support user's own uid, whether this
-      // account IS that Support user or was created BY them.
-      const myGroupId = currentUser.groupOwnerId || (currentUser.role==='support' ? currentUser.id : null);
-      const groupShared = myGroupId
-        ? (await db.collection('companies').where('groupId','==',myGroupId).get()).docs.map(d=>d.data())
-        : [];
-      // Each shared/demo company is fetched independently and best-effort with allSettled — a
-      // permissions problem or outage affecting just ONE shared company (e.g. a newly added one
-      // whose Firestore security rules haven't been opened up for it yet) must never take down the
-      // whole company list. A hard Promise.all here would reject entirely and hide even the user's
-      // own companies the moment a single shared id can't be read.
-      const sharedResults = await Promise.allSettled(
-        SHARED_DEMO_COMPANY_IDS.map(id=>db.collection('companies').doc(id).get())
-      );
+      // Keep the same owner, group, invitation and demo scopes, but avoid serial round trips.
+      const myGroupId = reader.groupOwnerId || (reader.role==='support' ? reader.id : null);
+      const list = async (key, op, value) => (await db.collection('companies').where(key,op,value).get()).docs.map(d=>d.data());
+      const [mine, groupShared, teamShared, sharedResults] = await Promise.all([
+        list('ownerId','==',reader.id),
+        myGroupId ? list('groupId','==',myGroupId) : [],
+        list('teamMemberIds','array-contains',reader.id).catch(e=>{ console.error('Could not load team-access companies',e); return []; }),
+        Promise.allSettled(SHARED_DEMO_COMPANY_IDS.map(async id=>db.collection('companies').doc(id).get()))
+      ]);
+      if(currentUser!==reader) return;
       const shared = sharedResults
         .filter(r=>r.status==='fulfilled' && r.value.exists)
         .map(r=>r.value.data());
       sharedResults.forEach((r,i)=>{ if(r.status==='rejected') console.error('Could not load shared company', SHARED_DEMO_COMPANY_IDS[i], r.reason); });
-      // Company Team Access (any owner, not just a Support group): a teammate sees ONLY the specific
-      // company/companies they were explicitly invited to, via that company's own teamMemberIds array
-      // -- deliberately a narrower, per-company allow-list rather than the whole-group blanket sharing
-      // groupShared above uses, so inviting someone to one company never exposes an owner's others.
-      let teamShared = [];
-      try{
-        teamShared = (await db.collection('companies').where('teamMemberIds','array-contains',currentUser.id).get()).docs.map(d=>d.data());
-      }catch(e){ console.error('Could not load team-access companies', e); }
       // Dedupe: a company the current user personally created inside their own group would
       // otherwise appear twice (once from `mine`, once from `groupShared`).
       const byId = new Map();
@@ -17968,6 +17956,7 @@ async function loadCompanies(){
     }
   }catch(e){
     console.error(e);
+    if(currentUser!==reader) return;
     companies = [];
     toast('Could not load companies');
   }
@@ -18025,10 +18014,11 @@ function updateSyncStatusDom(){
   const cls = SYNC_WORDS[syncShown()][0], justSaved = syncPrevShown==='saving' && cls==='saved';
   syncPrevShown = cls;
   el.className = 'sidebar-sync-status ' + cls + (justSaved ? ' just-saved' : '');
+  el.setAttribute('role',cls==='error' ? 'button' : 'status');
   if(cls==='error') el.tabIndex = 0; else el.removeAttribute('tabindex');
   if(justSaved){ clearTimeout(syncFlashTimer); syncFlashTimer = setTimeout(()=>{ const e2 = document.getElementById('sidebarSyncStatus'); if(e2) e2.classList.remove('just-saved'); }, 1400); }
   const label = el.querySelector('.sidebar-sync-label');
-  if(label) label.textContent = syncStatusLabel();
+  if(label && rbEn(label)!==syncStatusLabel()) label.textContent = syncStatusLabel();
 }
 function markSyncReset(){ syncRun++; syncStatus = 'saved'; syncPendingCount = 0; }
 function markSyncSaving(){
@@ -18085,11 +18075,16 @@ async function rbSaveList(fields, msg, quiet, make){
   if(currentCompany && currentCompany.id!==cid) throw rbSaveErr('Another company was opened meanwhile', { moved:true });
   return true;
 }
-let rbRetrying = null;
+const rbRetryByBook = new Map();
 function rbRetryUnsaved(){
-  if(rbRetrying) return rbRetrying;
-  const jobs = [...new Set(rbUnsavedOf().values())].filter(f => !f.form); if(!jobs.length) return Promise.resolve();
-  return rbRetrying = Promise.allSettled(jobs.map(f => f())).then(() => { rbRetrying = null; });
+  const id = currentCompany && currentCompany.id;
+  if(!id) return Promise.resolve();
+  if(rbRetryByBook.has(id)) return rbRetryByBook.get(id);
+  const jobs = [...new Set(rbUnsavedOf(id).values())].filter(f => !f.form);
+  if(!jobs.length) return Promise.resolve();
+  const run = Promise.allSettled(jobs.map(async f => f())).then(()=>{ rbRetryByBook.delete(id); });
+  rbRetryByBook.set(id,run);
+  return run;
 }
 
 /* ---------- h142: storing vouchers ----------
@@ -21307,7 +21302,7 @@ function partyOutstandingInvoices(ledgerId, until){
   const held = arpHold(txns, state.finos, invoiceField);
   txns.sort((a,b)=> a.date===b.date ? (a.createdAt||'').localeCompare(b.createdAt||'') : (a.date<b.date?-1:1));
 
-  const { invoices, pool } = rbOldFirst(l, isCustomer); let paymentPool = pool;
+  const { invoices, pool } = rbOldFirst(l, isCustomer); let paymentPool = pool, firstOpen = 0;
   for(const t of txns){
     const invAmt = t[invoiceField];
     const payAmt = t[paymentField];
@@ -21322,9 +21317,10 @@ function partyOutstandingInvoices(ledgerId, until){
     }
     if(payAmt>0){
       let remainingPayment = payAmt;
-      for(const inv of invoices){
-        if(remainingPayment<=0) break;
-        if(inv.remaining<=0) continue;
+      // Never rescan fully settled bills. Preserve the exact allocation and rounding order.
+      for(let j=firstOpen; j<invoices.length && remainingPayment>0; j++){
+        const inv = invoices[j];
+        if(inv.remaining<=0){ firstOpen=j+1; continue; }
         const applied = Math.min(inv.remaining, remainingPayment);
         inv.remaining = r2(inv.remaining - applied);
         remainingPayment = r2(remainingPayment - applied);
@@ -21381,7 +21377,7 @@ function companyOutstandingInvoices(company, ledgerId){
   }
   const held = arpHold(txns, company.finos, invoiceField);
   txns.sort((a,b)=> a.date===b.date ? (a.createdAt||'').localeCompare(b.createdAt||'') : (a.date<b.date?-1:1));
-  const { invoices, pool } = rbOldFirst(l, isCustomer); let paymentPool = pool;
+  const { invoices, pool } = rbOldFirst(l, isCustomer); let paymentPool = pool, firstOpen = 0;
   for(const t of txns){
     const invAmt = t[invoiceField];
     const payAmt = t[paymentField];
@@ -21396,9 +21392,10 @@ function companyOutstandingInvoices(company, ledgerId){
     }
     if(payAmt>0){
       let remainingPayment = payAmt;
-      for(const inv of invoices){
-        if(remainingPayment<=0) break;
-        if(inv.remaining<=0) continue;
+      // Never rescan fully settled bills. Preserve the exact allocation and rounding order.
+      for(let j=firstOpen; j<invoices.length && remainingPayment>0; j++){
+        const inv = invoices[j];
+        if(inv.remaining<=0){ firstOpen=j+1; continue; }
         const applied = Math.min(inv.remaining, remainingPayment);
         inv.remaining = r2(inv.remaining - applied);
         remainingPayment = r2(remainingPayment - applied);
@@ -26233,7 +26230,7 @@ function stockMovementForItem(itemId){
   const moves = [];
   if(rbMemo ? rbMemoGet('__noStock', ()=>new Set((state.items||[]).filter(rbNoStock).map(i=>i.id))).has(itemId) : rbNoStock((state.items||[]).find(i=>i.id===itemId))) return moves;
   const sorted = rbMemo
-    ? (rbMemoGet('__itemVouchers', ()=>{ const m = new Map(); for(const v of state.vouchers.slice().sort((a,b)=> a.date.localeCompare(b.date))){ if(!v.items) continue; const seen = new Set(); for(const it of v.items){ if(!it || seen.has(it.itemId)) continue; seen.add(it.itemId); if(!m.has(it.itemId)) m.set(it.itemId, []); m.get(it.itemId).push(v); } } return m; }).get(itemId) || [])
+    ? (rbMemoGet('__itemVouchers', ()=>{ const m = new Map(); for(const v of state.vouchers.filter(v=>v.items && v.items.length).sort((a,b)=> a.date.localeCompare(b.date))){ const seen = new Set(); for(const it of v.items){ if(!it || seen.has(it.itemId)) continue; seen.add(it.itemId); if(!m.has(it.itemId)) m.set(it.itemId, []); m.get(it.itemId).push(v); } } return m; }).get(itemId) || [])
     : state.vouchers.slice().sort((a,b)=> a.date.localeCompare(b.date));
   for(const v of sorted){
     if(!v.items) continue;
@@ -26254,7 +26251,15 @@ function stockMovementForItem(itemId){
       }
     }
   }
-  for(const adj of state.stockAdjustments){
+  const adjustments = rbMemo ? rbMemoGet('__adjustmentsByItem', ()=>{
+    const m = new Map();
+    for(const a of state.stockAdjustments){
+      if(!m.has(a.itemId)) m.set(a.itemId, []);
+      m.get(a.itemId).push(a);
+    }
+    return m;
+  }).get(itemId) || [] : state.stockAdjustments;
+  for(const adj of adjustments){
     if(adj.itemId===itemId){
       const dir = adj.qty>=0?1:-1;
       // adj.rate (round: Inventory Advanced Update) is an optional cost basis typed on the Stock
@@ -38953,7 +38958,7 @@ function sidebarNotificationBell(){
 function sidebarSyncStatusIndicator(){
   if(!currentCompany) return '';
   const cls = SYNC_WORDS[syncShown()][0];
-  return `<div class="sidebar-sync-status ${cls}" id="sidebarSyncStatus" role="status" aria-live="polite" ${cls==='error' ? 'tabindex="0"' : ''}>
+  return `<div class="sidebar-sync-status ${cls}" id="sidebarSyncStatus" role="${cls==='error'?'button':'status'}" aria-atomic="true" aria-live="polite" ${cls==='error' ? 'tabindex="0"' : ''}>
     <span class="sidebar-sync-dot" aria-hidden="true"></span>
     <span class="sidebar-sync-label">${escapeHtml(syncStatusLabel())}</span>
   </div>`;
@@ -56705,6 +56710,9 @@ let daybookDateFilter = null, daybookPeriodCo = null;
 const daybookOpened = new Set();   // vouchers whose debit and credit lines are shown under them
 // The Day Book starts with this month, or with the last month that has entries. A search or filter set by another screen looks at all dates.
 function daybookMonths(){
+  return rbMemoGet('daybookMonths|'+activeFY, daybookMonthCounts);
+}
+function daybookMonthCounts(){
   const b = activeFY ? fyBoundsForLabel(activeFY) : null, m = {};
   for(const v of state.vouchers) if(!b || (v.date >= b.start && v.date <= b.end)){ const k = (v.date || '').slice(0, 7); m[k] = (m[k] || 0) + 1; }
   return m;
@@ -56819,17 +56827,19 @@ function viewDaybook(){
   const voucherTypes = Array.from(new Set(rows.map(v=>v.type))).sort((a, b) => typeAt(a) - typeAt(b) || a.localeCompare(b));
   const period = daybookPeriod(), inPeriod = daybookApplyDateFilter(rows), perTag = /^m:/.test(period) ? ` <i class="rb-per">${daybookMonthName(period.slice(2))}</i>` : period ? ` <i class="rb-per">${({ today:'Today', week:'Last 7 days', month:'This month' })[period] || ''}</i>` : '';
   const monthStr = new Date().toISOString().slice(0,7);
-  const thisMonthCount = rows.filter(v=>v.date.startsWith(monthStr)).length;
+  const thisMonthCount = period ? 0 : (daybookMonths()[monthStr] || 0);
 
-  let filtered = rows;
-  if(daybookTypeFilter) filtered = filtered.filter(v=>v.type===daybookTypeFilter);
-  filtered = daybookApplyDateFilter(filtered);
+  let filtered = daybookTypeFilter ? inPeriod.filter(v=>v.type===daybookTypeFilter) : inPeriod;
   if(daybookSearchQuery.trim()){
-    const q = daybookSearchQuery.trim().toLowerCase();
+    const q = daybookSearchQuery.trim().toLowerCase(), hits = new Map();
+    const matchesLedger = id => {
+      if(!hits.has(id)){ const l = ledgerOf(id); hits.set(id, !!l && l.name.toLowerCase().includes(q)); }
+      return hits.get(id);
+    };
     filtered = filtered.filter(v=>{
       if((v.narration||'').toLowerCase().includes(q)) return true;
       if((v.date||'').includes(q)) return true;
-      return v.entries.some(e=>{ const l=ledgerOf(e.ledgerId); return l && l.name.toLowerCase().includes(q); });
+      return v.entries.some(e=>matchesLedger(e.ledgerId));
     });
   }
   const filteredDr = filtered.reduce((s,v)=>s+(voucherAmount(v)||0),0);
@@ -56859,8 +56869,8 @@ function viewDaybook(){
           <button class="btn secondary small" id="openPrepaidDueBtn" type="button">🗓 Prepaid Amortization${duePrepaidCount?` — ${duePrepaidCount} due`:''}</button>
         </div>
         <div class="filter-chips">
-          <button type="button" class="filter-chip ${daybookTypeFilter===''?'active':''}" data-daybook-type-chip="">All types</button>
-          ${voucherTypes.map(t=>`<button type="button" class="filter-chip ${daybookTypeFilter===t?'active':''}" data-daybook-type-chip="${escapeAttr(t)}">${escapeHtml(t)}</button>`).join('')}
+          <button type="button" class="filter-chip ${daybookTypeFilter===''?'active':''}" data-daybook-type-chip="" aria-pressed="${daybookTypeFilter===''}">All types</button>
+          ${voucherTypes.map(t=>`<button type="button" class="filter-chip ${daybookTypeFilter===t?'active':''}" data-daybook-type-chip="${escapeAttr(t)}" aria-pressed="${daybookTypeFilter===t}">${escapeHtml(t)}</button>`).join('')}
           <span class="chip-divider" aria-hidden="true"></span>
           ${daybookDateChipHtml()}
         </div>
@@ -58848,14 +58858,14 @@ function reportsLanding(){
       <button class="btn secondary small" id="exportPptxBtn" type="button">📊 Presentation (PowerPoint)</button>
     </div>
     <div class="rb-rep-filter">
-      <select id="rbReportGroup" aria-label="Report category">
+      <select id="rbReportGroup" aria-label="Report category" aria-controls="reportsFindLine">
         <option value="">All reports</option>
         <option value="star">Favourites</option>
         ${groups.filter(g=>cards.some(c=>c.group===g)).map(g=>`<option value="${groups.indexOf(g)}">${escapeHtml(g)}</option>`).join('')}
       </select>
       <button type="button" id="rbReportReset" hidden>Clear filters</button>
     </div>
-    <div class="results-line" id="reportsFindLine" aria-live="polite" style="margin:-4px 0 12px;"></div>
+    <div class="results-line" id="reportsFindLine" role="status" aria-atomic="true" aria-live="polite" style="margin:-4px 0 12px;"></div>
     ${groups.map(g=>{
       const inGroup = cards.filter(c=>c.group===g);
       if(!inGroup.length) return '';
@@ -74831,7 +74841,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h153 · 29 Dec 2026';
+const RB_BUILD = 'h154 · 29 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -111756,7 +111766,12 @@ function lmDraw(c, o){
   x.textAlign = 'center'; x.textBaseline = 'middle'; const fs = wide ? Math.max(9, r * .0335) : 6.5, h = wide ? H : o.floor; let lf = '', lc = '';
   for(const p of lmPoints()){
     const q = pr(p.v), z = Math.max(0, q[2]); if(u === 1 && q[2] <= 0) continue;
-    const fx = (p.lo + 180) / 360 * W * 1.04 - W * .02, fy = h * .52 - (p.la - 14) / 90 * h * .46 + Math.sin(fx * .008 + t * 1.7) * h * .045 + Math.sin(fx * .017 - t * 1.1 + p.la * .05) * h * .02, X = fx + (q[0] - fx) * u, Y = fy + (q[1] - fy) * u;
+    let X=q[0], Y=q[1];
+    if(u!==1){
+      const fx=(p.lo+180)/360*W*1.04-W*.02;
+      const fy=h*.52-(p.la-14)/90*h*.46+Math.sin(fx*.008+t*1.7)*h*.045+Math.sin(fx*.017-t*1.1+p.la*.05)*h*.02;
+      X=fx+(X-fx)*u; Y=fy+(Y-fy)*u;
+    }
     if(X < -8 || Y < -8 || X > W + 8 || Y > H + 8) continue; const a = ((1 - u) * .75 + u * (q[2] > 0 ? .25 + .75 * z : 0)) * free(X, Y); if(a < .03 || hid(X, Y)) continue;
     const s = Math.round(fs * (u * (.55 + .5 * z) + (1 - u) * .85) * 2) / 2, f = `${p.g ? 800 : 600} ${s}px Inter,system-ui,sans-serif`, k = p.g ? gold : pal[lim(Math.floor((u * z + (1 - u) * .7) * 4), 0, 3)]; if(f !== lf) x.font = lf = f; if(k !== lc) x.fillStyle = lc = k;
     x.globalAlpha = Math.min(1, a); x.fillText(Math.floor(p.h * 17 + t * (p.h > .8 ? 2.2 : .12)) % 10, X, Y);
@@ -111787,7 +111802,10 @@ function lmStart(){
   function loop(q){
     lmS.raf = 0; if(dead) return; if(!c.isConnected || screen !== 'login'){ lmS.stop(); return; }
     if(performance.now() - lmS.used > 180000) return; // nobody is here: rest until someone comes back
-    lmS.raf = requestAnimationFrame(loop); const moves = drag || lmS.vel || lmS.roll < 1; if(q - last < (slow > 12 ? 80 : moves ? 14 : 32)) return; const dt = Math.min(.1, last ? (q - last) / 1000 : 0); last = q; lmS.t += dt;
+    lmS.raf = requestAnimationFrame(loop);
+    const moving = drag || lmS.vel || lmS.roll < 1 || lmS.nm < 1;
+    const interval = drag ? 16 : slow > 12 ? 84 : moving ? 32 : m.wide ? 50 : 80;
+    if(q-last < interval) return; const dt = Math.min(.1, last ? (q - last) / 1000 : 0); last = q; lmS.t += dt;
     if(card.querySelector('.btn-busy')) lmS.roll = Math.max(0, lmS.roll - dt / 1.5); else if(lmS.wait > 0) lmS.wait -= dt; else lmS.roll = Math.min(1, lmS.roll + dt / 1.7); // the login is on its way: waves
     lmS.nm = Math.max(0, Math.min(1, lmS.nm + (lmS.roll === 1 ? dt * 3 : -dt * 5)));
     if(!drag){ if(Math.abs(lmS.vel) > .5){ lmS.lon += lmS.vel * dt; lmS.vel *= Math.pow(.04, dt); } else { lmS.vel = 0; const w = ((lmS.lon + 180) % 360 + 360) % 360 - 180; lmS.lon = w + dt * (w > 110 || w < -160 ? 20 : 4); } } // quickly over the Pacific
@@ -111797,12 +111815,15 @@ function lmStart(){
   c.addEventListener('pointermove', e => { if(!drag || !lmS.at) return; const k = 57 / lmS.at.r, dx = (e.clientX - drag[0]) * k; lmS.lon -= dx; lmS.lat = Math.max(-50, Math.min(65, lmS.lat + (e.clientY - drag[1]) * k)); lmS.vel = off ? 0 : -dx * 30; drag = [e.clientX, e.clientY]; if(off) paint(0); });
   ['pointerup', 'pointercancel'].forEach(k => c.addEventListener(k, () => { drag = null; c.classList.remove('is-held'); }));
   // Suspend map work when switching apps, without changing the user's motion choice.
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const restart = () => { if(!dead && root.isConnected) lmStart(); };
+  motion.addEventListener?.('change', restart);
   const visible = () => {
     if(document.hidden){ cancelAnimationFrame(lmS.raf); lmS.raf = 0; }
     else { last = 0; touch(); }
   };
   document.addEventListener('visibilitychange', visible);
-  lmS.stop = () => { document.removeEventListener('visibilitychange', visible); dead = true; if(lmS.raf) cancelAnimationFrame(lmS.raf); lmS.raf = 0; ['pointermove', 'pointerdown', 'keydown'].forEach(e => window.removeEventListener(e, touch, true)); window.removeEventListener('resize', size); if(c.className.startsWith('lm-cv')) c.remove(); if(btn.className === 'lm-pause') btn.remove(); /* otherwise the next page is using them already */ lmS.stop = null; };
+  lmS.stop = () => { motion.removeEventListener?.('change', restart); document.removeEventListener('visibilitychange', visible); dead = true; if(lmS.raf) cancelAnimationFrame(lmS.raf); lmS.raf = 0; ['pointermove', 'pointerdown', 'keydown'].forEach(e => window.removeEventListener(e, touch, true)); window.removeEventListener('resize', size); if(c.className.startsWith('lm-cv')) c.remove(); if(btn.className === 'lm-pause') btn.remove(); /* otherwise the next page is using them already */ lmS.stop = null; };
   ['pointermove', 'pointerdown', 'keydown'].forEach(e => window.addEventListener(e, touch, { capture:true, passive:true })); window.addEventListener('resize', size);
   look(); paint(off || !lmS.at ? 0 : .001); touch(); if(document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(size);
 }
@@ -111942,7 +111963,7 @@ function arpBtn(label, act, a, cls, dis){ return `<button type="button" class="b
 function arpFresh(){ if(arpUi.co!==(currentCompany || {}).id) Object.assign(arpUi, { co:(currentCompany || {}).id, tab:'over', inv:'', more:false, dsp:'', pick:{}, bank:'', date:'', bd:'', chqNew:false, chqF:'wait', st:{ l:'', text:'', file:'', rows:null, err:'', close:'' } }); }
 const arpIsC = rbIsCustomer, arpIsS = rbIsSupplier;
 const arpDue = (l, d) => addDays(d, l.isMSME && rbIsIndia() && arpIsS(l) ? Math.min(45, fosTerms(l)) : fosTerms(l));
-function arpDspMap(){ return new Map(fosS().dsp.map(x => [x.id, x])); }
+function arpDspMap(){ return rbMemoGet('arpDisputes',()=>new Map(fosS().dsp.map(x => [x.id, x]))); }
 
 /* a disputed invoice is not chased anywhere: Dashboard, Financial OS, Ask Your Books, Day Book flags and reminders all read these */
 overdueInvoices = (o => function(){ const L = o.apply(this, arguments), D = arpDspMap(); return D.size ? L.filter(r => !D.has(r.invoice.voucherId)) : L; })(overdueInvoices);
@@ -111957,7 +111978,14 @@ function arpParty(l, k){ // one customer or supplier: what is open, oldest first
   const bal = r2(k==='c' ? ledgerBalance(l.id) : -ledgerBalance(l.id)); if(bal < 0.01) return { l, k, bal, open:[], late:0, dsp:0, old:0 };
   const D = arpDspMap(), t = aiToday(), L = partyOutstandingInvoices(l.id).map(i => ({ ...i }));
   let sum = r2(L.reduce((a, i) => a + i.remaining, 0)), cut = r2(sum - bal); if(cut > 0.005) for(const i of L){ const x = Math.min(cut, i.remaining); i.remaining = r2(i.remaining - x); cut = r2(cut - x); if(cut < 0.005) break; } // an old advance is used up first
-  const open = L.filter(i => i.remaining > 0.004).map(i => { const due = arpDue(l, i.date), d = -uaeDaysTo(due); return { k, l, vid:i.voucherId, type:i.type, narr:i.narration || '', date:i.date, due, late:Math.max(0, d), amt:i.remaining, full:i.amount, dsp:D.get(i.voucherId) || null, get v(){ return state.vouchers.find(v => v.id===i.voucherId); } }; });
+  const open = L.filter(i => i.remaining > 0.004).map(i => { const due = arpDue(l, i.date), d = -uaeDaysTo(due); return { k, l, vid:i.voucherId, type:i.type, narr:i.narration || '', date:i.date, due, late:Math.max(0, d), amt:i.remaining, full:i.amount, dsp:D.get(i.voucherId) || null, get v(){
+    if(!rbMemo) return state.vouchers.find(v=>v.id===i.voucherId);
+    return rbMemoGet('arpVoucherIndex',()=>{
+      const byId = new Map();
+      for(const v of state.vouchers) if(!byId.has(v.id)) byId.set(v.id,v);
+      return byId;
+    }).get(i.voucherId);
+  } }; });
   const old = r2(bal - open.reduce((a, i) => a + i.amt, 0)); if(old > 1) open.unshift({ k, l, vid:'', type:'', narr:'', date:'', due:'', late:0, amt:old, full:old, dsp:null, old:true, v:null });
   return { l, k, bal, open, old:old > 1 ? old : 0, late:r2(open.reduce((a, i) => a + (!i.dsp && !i.old && i.late ? i.amt : 0), 0)), dsp:r2(open.reduce((a, i) => a + (i.dsp ? i.amt : 0), 0)) };
 }
@@ -112899,7 +112927,7 @@ function rbYearStrip(L, o){
 }
 document.addEventListener('click', ev => { const b = ev.target.closest && ev.target.closest('[data-rb-mo]'); if(!b) return; const same = rbUi.mo===b.dataset.rbMo && view==='cos'; rbUi.mo = same ? '' : b.dataset.rbMo; cosUi.tab = 'cc'; cosUi.f = same ? 'open' : 'all'; if(view==='cos') render(); else goToTab('cos'); });
 /* ---------- the Dashboard: Today answers "am I fine, and what do I do now?", Insights keeps the charts ---------- */
-const rbTabsHtml = (id, L, cur, name) => `<div class="uae-tabs" role="tablist" aria-label="${name}">${L.map(([k, l]) => `<button type="button" role="tab" class="filter-chip ${cur===k ? 'active' : ''}" data-rb-tab="${id}:${k}" aria-selected="${cur===k}">${l}</button>`).join('')}</div>`;
+const rbTabsHtml = (id, L, cur, name) => `<div class="uae-tabs" role="tablist" aria-label="${name}">${L.map(([k, l]) => `<button type="button" role="tab" class="filter-chip ${cur===k ? 'active' : ''}" data-rb-tab="${id}:${k}" tabindex="${cur===k?0:-1}" aria-selected="${cur===k}">${l}</button>`).join('')}</div>`;
 document.addEventListener('keydown', ev => {
   if(ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey || !ev.target.matches?.('[data-rb-tab]')) return;
   const tabs = [...ev.target.closest('[role="tablist"]').querySelectorAll('[data-rb-tab]:not(:disabled)')];
