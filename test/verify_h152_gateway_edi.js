@@ -19,6 +19,10 @@ const look = page => page.evaluate(() => {
     for (const who of ['admin', 'free']) for (const lang of ['en', 'ta', 'hi']) { await show(page, who, lang, lang === 'en' ? 3 : 0); await page.waitForTimeout(150); const r = await look(page), m = `${width} ${who} ${lang}: `, s = ' ' + JSON.stringify(r);
       ok(r.solid && r.stands >= 7 && r.text >= 7, m + 'the button stands out from the bar and is easy to read' + s); ok(width < 700 ? !r.name && r.label.length > 5 : r.name === { en:'EDI', ta:'பரிமாற்றம்', hi:'विनिमय' }[lang], m + 'it has its name' + s);
       ok(!r.cut.length && !r.over && r.scroll <= 1, m + 'nothing in the bar is cut off or covered' + s); ok(r.badge === (lang === 'en' ? '3' : '') && r.badgeIn, m + 'the number of new messages is complete' + s); if (who === 'free') ok(r.pill, m + 'checked together with Get Pro'); }
+    if (width < 700) { // the page's own fonts did not arrive: a wide backup font still has to fit
+      const st = await page.addStyleTag({ content:".fx-gw-top,.fx-gw-top *{font-family:'DejaVu Sans',Verdana,sans-serif !important}" });
+      for (const who of ['admin', 'free']) for (const lang of ['en', 'ta', 'hi']) { await show(page, who, lang, 3); await page.waitForTimeout(100); const r = await look(page); ok(!r.cut.length && !r.over && r.scroll <= 1 && r.badgeIn, `${width} ${who} ${lang}: a wide backup font fits too ` + JSON.stringify([r.cut, r.over, r.scroll, r.badgeIn])); }
+      await st.evaluate(e => e.remove()); }
     await show(page, 'admin', 'en', 0); await page.click('.fx-gw-top [data-edi-entry]'); await page.waitForSelector('#dxExchangeOpen', { timeout:8000 }).catch(() => {}); ok(await page.evaluate(() => diOpen && !!document.querySelector('#dxExchangeOpen')), width + ': it opens the EDI centre');
     const e = errors.filter(x => !/Blocked script execution|net::ERR|Failed to load resource/.test(x)); ok(!e.length, width + ': no errors ' + e.slice(0, 2)); await browser.close();
   }));
