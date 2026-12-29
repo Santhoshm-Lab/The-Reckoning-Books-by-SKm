@@ -5459,6 +5459,14 @@ html[data-theme="dark"] .roc-av{color:#c7d2cb;}
 .gstcc-filenow a.btn{text-decoration:none;}
 </style>
 <style id="dx3-css">
+.rb-top .edi-entry{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;min-width:40px;padding:0 8px;color:var(--accent1);font-weight:600}
+.edi-entry [data-edi-count]:not(:empty){position:absolute;top:0;inset-inline-end:0;border-radius:var(--radius);min-width:18px;padding:0 4px;font-size:12px;font-weight:700;line-height:18px;background:var(--debit);color:var(--on-fill)}
+.edi-entry .edi-name{font-size:13px}
+.gw-msg.edi-entry .edi-name{display:none}
+@media(max-width:980px){.rb-top .edi-entry .edi-name{display:none}.rb-top .edi-entry{width:40px;padding:0}}
+@media(max-width:420px){.rb-top .edi-entry,.rb-top .tp-ib,.rb-top .tp-find{width:40px;flex-basis:40px;min-width:40px}}
+#rbTrade .trCheck{color:var(--debit);font-weight:600}
+
 #dxExchangeOpen{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;background:var(--dx-ac-soft);color:var(--dx-ink);border:0;border-bottom:1px solid var(--dx-line);font-size:13px;font-weight:600;cursor:pointer}
 #rbTrade{width:min(820px,96vw);max-height:89dvh;border:1px solid var(--border);padding:0;border-radius:var(--radius);color:var(--ink);background:var(--surface);font:14px/1.5 system-ui;overflow-wrap:anywhere;box-shadow:none}
 #rbTrade[open]{display:flex;flex-direction:column}
@@ -16983,6 +16991,98 @@ async function markMyTicketsSeen(){
    account's own users/{uid} doc, synced via a narrow self-update rule (see diGetLastSeen()/
    diMarkSeen() and RECOMMENDED_FIRESTORE_RULES) -- not localStorage, so two devices signed into the
    same account agree on what's unread. */
+// Each sender increments their own counter in the existing scoped summary.
+// This also accounts for bursts delivered together by the realtime listener.
+const ediRecent=new Map(), ediPending=new Map();
+function ediNotice(id,t,primed){
+  const me=currentUser.id, old=ediRecent.get(id), seq=t.ediSequence||{};
+  ediRecent.set(id,{seq,last:t.ediMessageId,time:t.updatedAt});
+  if(!primed)return;
+  let n=0;
+  for(const [sender,total] of Object.entries(seq)){
+    if(sender===me||!Number.isSafeInteger(total))continue;
+    const prev=old?.seq?.[sender]||0;
+    if(Number.isSafeInteger(prev)&&total>prev)n+=total-prev;
+  }
+  const other=t.lastSenderId&&t.lastSenderId!==me;
+  if(!n&&other&&t.updatedAt&&(old?.time!==t.updatedAt||old?.last!==t.ediMessageId))n=1;
+  if(!n)return;
+  const p=diLiveParts(),visible=p?.threadId===id&&!document.hidden&&
+    (p.threadType!=='group'||(t.lastTopic||'general')===dxTopic)&&!document.querySelector('#rbTrade[open]')&&
+    (dxExpanded||dxPane==='chat');
+  if(!visible)ediPending.set(id,(ediPending.get(id)||0)+n);
+  if(n===1&&other)diNotifyNewMessage(t);
+  else diNotifyNewMessage({id,updatedAt:t.updatedAt,ediMessageId:t.ediMessageId,lastSenderName:'EDI',lastMessageText:n+(n===1?' new message':' new messages')});
+  ediPaint();
+}
+function ediCount(){
+  const ids=new Set([...Object.keys(diThreadDocs),...ediPending.keys()]);
+  let n=0;
+  for(const id of ids){
+    const t=diThreadDocs[id];
+    n+=ediPending.get(id)||(t?.lastSenderId&&t.lastSenderId!==currentUser?.id&&t.updatedAt>diGetLastSeen(id)?1:0);
+  }
+  return n;
+}
+function ediPaint(){
+  if(!currentUser)return;
+  const n=ediCount();
+  for(const b of document.querySelectorAll('[data-edi-entry]')){
+    const label=rekoT('EDI')+' · '+rekoT('Electronic Data Interchange Centre · Messages')+(n||diUnreadBadge?' · '+rekoT('Unread messages')+(n?' ('+n+')':''):'');
+    if(b.title!==label){b.title=label;b.setAttribute('aria-label',label);}
+    b.setAttribute('aria-expanded',String(diOpen));
+    const badge=b.querySelector('[data-edi-count]'), text=n>99?'99+':n?String(n):diUnreadBadge?'•':'';
+    if(badge&&badge.textContent!==text)badge.textContent=text;
+  }
+}
+function ediButton(gateway=false){
+  const n=ediCount();
+  return '<button type="button" class="'+(gateway?'gw-msg':'tp-ib')+' edi-entry" data-edi-entry data-tp-click="diFab" aria-label="'+escapeAttr(rekoT('EDI')+' · '+rekoT('Electronic Data Interchange Centre · Messages'))+'" title="'+escapeAttr(rekoT('EDI')+' · '+rekoT('Electronic Data Interchange Centre · Messages'))+'" aria-expanded="'+!!diOpen+'">'+
+    (TP_IC.msg||rbIc('msg'))+'<span class="edi-name">'+escapeHtml(rekoT('EDI'))+'</span><span data-edi-count aria-live="polite">'+(n>99?'99+':n|| (diUnreadBadge?'•':''))+'</span></button>';
+}
+// Delete for me only. Store a per-admin cutoff, never mutate the shared thread or its receipts.
+function ediCut(id){
+  return currentUser?.role==='admin'&&id.startsWith('admin_')?currentUser.ediCleared?.[id]||'':'';
+}
+function ediInInbox(t){const cut=ediCut(t.id);return !cut||String(t.updatedAt||'')>cut;}
+function ediOwnChat(id,rows=diMessages[id]||[]){
+  if(!currentUser||currentUser.role!=='admin'||!id||!id.startsWith('admin_')||rows.some(m=>m._status))return false;
+  const first=rows.find(m=>!m.ev&&!m._status);
+  return !!first&&first.senderId===currentUser.id&&first.senderRole==='admin'&&
+    rows.some(m=>!m.ev&&m.createdAt>ediCut(id));
+}
+async function ediDeleteMine(phone=false){
+  const active=()=>phone?rbaParts():dxActiveParts(),id=active()?.threadId,me=currentUser?.id;
+  const allowed=()=>currentUser?.id===me&&active()?.threadId===id&&ediOwnChat(id);
+  if(!allowed())return;
+  const owner=active().groupOwnerId,cut=diMessages[id].filter(m=>!m.ev).at(-1).createdAt;
+  if(!await rbAsk('Delete this chat from your inbox? The other participant keeps their copy. New messages will reopen the chat.',{ok:'Delete for me',no:'Cancel',danger:true})||!allowed())return;
+  try{
+    const snap=await db.collection('interchangeMessages').where('groupOwnerId','==',owner).where('threadType','==','admin').get({source:'server'});
+    const rows=[];snap.forEach(d=>rows.push(d.data()));
+    rows.sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
+    if(!allowed()||!ediOwnChat(id,rows)||rows.some(r=>!r.ev&&r.createdAt>cut))return toast('Conversation changed. Review it before deleting.');
+    await db.collection('users').doc(me).set({ediCleared:{[id]:cut}},{merge:true});
+    if(currentUser?.id!==me)return;
+    currentUser.ediCleared={...currentUser.ediCleared,[id]:cut};
+    delete dxViewCache[id];ediPending.delete(id);
+    if(active()?.threadId===id){
+      if(phone){document.querySelector('[data-rba="closeChat"]')?.click();rbaRepaint();}
+      else{diActiveAdminThreadId=null;dxMore=false;diSearchOpen=false;diReplyTo=null;diPendingAttachments=[];diInputDraft='';diRerender();}
+    }
+    toast('Chat removed from your inbox.');
+  }catch(e){toast('Could not delete this chat. Check your connection and retry.');}
+}
+document.addEventListener('click',e=>{
+  const btn=e.target.closest?.('[data-edi-delete]');
+  if(btn)ediDeleteMine(btn.dataset.ediDelete==='phone');
+});
+function ediMismatch(r){
+  if(!r.items?.length||!r.amount)return false;
+  const units=s=>{const [a,b='']=s.replace(/^-/,'').split('.');return BigInt(a+b.padEnd(6,'0'))*(s.startsWith('-')?-1n:1n);};
+  return r.items.reduce((n,x)=>n+units(x.total),0n)!==units(r.amount);
+}
+
 function diMyGroupOwnerId(){
   if(!currentUser) return null;
   return currentUser.role==='support' ? currentUser.id : (currentUser.groupOwnerId || null);
@@ -16995,6 +17095,7 @@ function diAdminThreadId(supportUid){
   return supportUid ? `admin_${supportUid}` : null;
 }
 function diRerender(){
+  ediPaint();
   if(diRefreshWidgetOnly()){ try{ diLiveSync(); }catch(e){} return; }
   const a = document.activeElement, fid = a && a.id && a.closest && a.closest('#diPanelEl') ? a.id : '';
   let s0 = null, s1 = null; try{ if(fid){ s0 = a.selectionStart; s1 = a.selectionEnd; } }catch(e){}
@@ -17086,17 +17187,19 @@ async function diSendMessage(threadId, threadType, groupOwnerId, text, attachmen
   diRerender();
   let added = false;
   try{
-    await db.collection('interchangeMessages').add(doc);
+    const sentRef = await db.collection('interchangeMessages').add(doc);
     added = true;
     const attachmentSummary = atts.length ? `📎 ${atts.length>1 ? `${atts.length} files` : atts[0].name}` : '';
     const threadUpdate = {
       id: threadId, type: threadType, groupOwnerId,
+      ediMessageId: sentRef?.id||now,
       updatedAt: now, lastSenderId: currentUser.id, lastSenderName: senderName,
       lastMessageText: trimmed || (ex.card ? `${(typeof DX_CARD_ICONS!=='undefined' && DX_CARD_ICONS[ex.card.kind]) || '🧾'} ${ex.card.title}` : ex.task ? `✅ Task: ${ex.task.title}` : ex.docreq ? `📥 Request: ${ex.docreq.title}` : attachmentSummary),
       lastMessageBroadcast: isBroadcast,
       lastTopic: ex.topic || 'general', lastTopicName: ex.topicName || '',
       lastMentions: Array.isArray(ex.mentions) ? ex.mentions.slice(0,20) : [],
     };
+    if(typeof firebase.firestore.FieldValue.increment==='function') threadUpdate.ediSequence={[currentUser.id]:firebase.firestore.FieldValue.increment(1)};
     // Only the side that knows these values writes them (an Admin's reply never overwrites them).
     threadUpdate.typing = { [currentUser.id]: firebase.firestore.FieldValue.delete() }; diTypingSentAt[threadId] = 0;
     if(currentUser.role==='support'){
@@ -17284,7 +17387,9 @@ function diMarkSeen(threadId, ts){
   if(!currentUser || !threadId) return;
   const when = ts || new Date().toISOString();
   currentUser.diLastSeen = currentUser.diLastSeen || {};
+  if(!document.hidden&&!document.querySelector('#rbTrade[open]'))ediPending.delete(threadId);
   currentUser.diLastSeen[threadId] = when; // reflect locally first -- every caller reads this synchronously
+  ediPaint();
   if(currentUser.id){
     // A dot-path update() merges just this one nested key server-side (never clobbers another
     // device's concurrent write to a different threadId the way re-sending the whole map could).
@@ -17396,7 +17501,7 @@ function diNotifyNewMessage(t){
   // (it can be revoked in browser settings after the toggle was turned on).
   if(diDesktopNotifsEnabled() && typeof document!=='undefined' && document.hidden && typeof Notification!=='undefined' && Notification.permission==='granted'){
     try{
-      const n = new Notification(title, { body: preview, tag: 'di-'+(t.id || who) });
+      const n = new Notification(title, { body: preview, tag: 'di-'+(t.id || who)+'-'+(t.ediMessageId||t.updatedAt||Date.now()) });
       n.onclick = ()=>{ try{ window.focus(); }catch(e){} };
     }catch(e){ /* best-effort -- never let a notification failure interrupt anything */ }
   }
@@ -17414,6 +17519,7 @@ function diReactToThreadDoc(id, t, primed){
     if(primed && fromOther && diOpen){ const p = (typeof dxActiveParts==='function' ? dxActiveParts() : diOpenThreadParts()); if(p && p.threadId===id && diLiveTid!==id) diLoadThread(p.threadId, p.threadType, p.groupOwnerId); }
     diLastKnownEventAt[id] = t.lastEventAt;
   }
+  ediNotice(id,t,primed);
   const fromOthers = t.lastSenderId && t.lastSenderId!==currentUser.id;
   const isNewUpdate = t.updatedAt && t.updatedAt!==diLastKnownUpdatedAt[id];
   if(primed && fromOthers && isNewUpdate){
@@ -17424,7 +17530,6 @@ function diReactToThreadDoc(id, t, primed){
       if(diLiveTid===id) diLiveMarkSeen(open);
       else diLoadThread(open.threadId, open.threadType, open.groupOwnerId).then(()=> diMarkSeen(id));
     } else {
-      diNotifyNewMessage(t);
       if(currentUser.role==='admin' && diOpen && !diActiveAdminThreadId) diLoadAdminThreads();
     }
   }
@@ -17536,13 +17641,14 @@ function startInterchangePoll(){
     if(isAdm) diAdminThreads = rows.slice().sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
     diUnreadBadge = diBadgeFromDocs();
     // redraw only when something people can see changed (a new message, a read, someone starting/stopping typing)
-    const sig = JSON.stringify([diUnreadBadge, rows.map(t=>[t.id, t.updatedAt||'', t.lastEventAt||'', t.lastMessageText||''])]) + diTypingSignature();
+    const sig = JSON.stringify([diUnreadBadge, rows.map(t=>[t.id, t.ediMessageId||'',t.updatedAt||'', t.lastEventAt||'', t.lastMessageText||''])]) + diTypingSignature();
     if(sig!==lastSig){ lastSig = sig; diRerender(); }
   }, retry));
 }
 function stopInterchangePoll(){
   diBadgeUnsubs.forEach(unsub=>{ try{ unsub(); }catch(e){} });
   diBadgeUnsubs = [];
+  ediRecent.clear();ediPending.clear();
   diLastKnownUpdatedAt = {};
   clearTimeout(diPollRetry); diPollRetry = null;
   diThreadDocs = {}; diTypingSeen = {}; diTypingSentAt = {}; diLiveSeenUpTo = {};
@@ -17646,6 +17752,7 @@ function diRecomputeSearchMatches(msgs){
   const q = diSearchQuery.trim().toLowerCase();
   if(!q){ diSearchMatchIds = []; diSearchActiveIdx = -1; return; }
   diSearchMatchIds = (msgs||[]).filter(m=>{
+    if(m.threadId&&ediCut(m.threadId)&&m.createdAt<=ediCut(m.threadId))return false;
     const inText = (m.text||'').toLowerCase().includes(q);
     const atts = Array.isArray(m.attachments) && m.attachments.length ? m.attachments : (m.attachment ? [m.attachment] : []);
     const inAttachment = atts.some(a=>(a.name||'').toLowerCase().includes(q));
@@ -27345,7 +27452,7 @@ function diWidget(){
 }
 function diWidgetInner(){
   return `
-    <div id="diFab" title="Data Interchange — send messages and files" role="button" tabindex="0" aria-label="Data Interchange — message your group${currentUser.role==='support'?' or Admin':''}" style="position:fixed;right:86px;bottom:22px;width:52px;height:52px;border-radius:50%;background:${DI_COLOR};color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25);z-index:90;">
+    <div id="diFab" title="Electronic Data Interchange Centre — send messages and files" role="button" tabindex="0" aria-label="Electronic Data Interchange Centre — message your group${currentUser.role==='support'?' or Admin':''}" style="position:fixed;right:86px;bottom:22px;width:52px;height:52px;border-radius:50%;background:${DI_COLOR};color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25);z-index:90;">
       <span style="position:relative;line-height:0;">${diFabIconSvg()}${diUnreadBadge ? `<span style="position:absolute;top:-6px;right:-9px;width:11px;height:11px;border-radius:50%;background:#D64545;border:2px solid var(--surface,#fff);"></span>` : ''}</span>
     </div>
     ${diOpen ? diPanel() : ''}
@@ -27707,6 +27814,7 @@ function dxMoreHtml(threadId){
   const notifs = diDesktopNotifsEnabled();
   return `<div class="dx-more" role="menu" aria-label="More">
     ${threadId && !dxExpanded ? `<button type="button" role="menuitem" data-dx-pane="pinned">📌 Pinned messages</button><button type="button" role="menuitem" id="diFilesToggle" data-dx-pane="files">📁 Shared files</button>` : ''}
+    ${ediOwnChat(threadId) ? `<button type="button" role="menuitem" data-edi-delete="app">Delete chat for me</button>` : ''}
     ${threadId ? `<button type="button" role="menuitem" id="dxExportBtn">⭳ Export conversation (CSV)</button>` : ''}
     <button type="button" role="menuitem" id="diNotifsToggle" class="${notifs?'is-on':''}">🔔 Desktop alerts: ${notifs?'on':'off'}</button>
   </div>`;
@@ -27845,9 +27953,10 @@ function dxTopicId(m){ return (m && m.topic) || 'general'; }
 // Folds raw rows (messages + events) into a view model. Memoised per thread on the row count.
 const dxViewCache = {};
 function dxView(threadId){
-  const rows = diMessages[threadId] || [];
+  const cut=ediCut(threadId), all=diMessages[threadId]||[];
+  const rows=cut?all.filter(m=>m._status||m.createdAt>cut):all;
   const cached = dxViewCache[threadId];
-  if(cached && cached.n===rows.length && cached.last===(rows.length?rows[rows.length-1].id:'')) return cached.v;
+  if(cached && cached.cut===cut && cached.n===rows.length && cached.last===(rows.length?rows[rows.length-1].id:'')) return cached.v;
   const msgs = [], byId = {}, topics = {}, pins = {}, taskStatus = {}, digests = new Set();
   for(const r of rows){
     if(r.ev && r.ev.type){
@@ -27875,7 +27984,7 @@ function dxView(threadId){
     msgs.push(m); byId[m.id] = m;
   }
   const v = { msgs, byId, topics, pins };
-  dxViewCache[threadId] = { n: rows.length, last: rows.length?rows[rows.length-1].id:'', v };
+  dxViewCache[threadId] = { cut, n: rows.length, last: rows.length?rows[rows.length-1].id:'', v };
   return v;
 }
 function dxVNo(v){ try{ return v.type==='Sales' ? String(salesVoucherInvoiceNumber(v)||'') : ''; }catch(e){ return ''; } }
@@ -28243,7 +28352,7 @@ function rbTradeOpen(){
   const audience=tid?(group?'Entire group · #'+dxTopicName(tid,topic):'Support / admin conversation'):'Local workspace';
   const box=document.createElement('dialog'), esc=v=>escapeHtml(String(v??'')), attr=v=>escapeAttr(String(v??''));
   box.id='rbTrade';box.setAttribute('aria-labelledby','rbTradeTitle');
-  box.innerHTML='<header><div><small>MESSAGES / '+esc(audience)+'</small><h2 id="rbTradeTitle">Data Interchange Centre</h2></div><button id="trClose" aria-label="Close centre">✕</button></header><main></main><footer role="status"></footer>';
+  box.innerHTML='<header><div><small>MESSAGES / '+esc(audience)+'</small><h2 id="rbTradeTitle">Electronic Data Interchange Centre</h2></div><button id="trClose" aria-label="Close centre">✕</button></header><main></main><footer role="status"></footer>';
   document.body.append(box);
   const $=s=>box.querySelector(s), main=$('main'), status=s=>{$('footer').textContent=s;};
   const valid=()=>{if(!box.open||scope()!==initial){box.close();return false;}return true;};
@@ -28255,7 +28364,7 @@ function rbTradeOpen(){
   $('#trClose').onclick=()=>box.close();
   box.showModal();obs.observe(document.body,{childList:true,subtree:true});
   const entries=[], decoder=new TextDecoder('utf-8',{fatal:true});
-  let filter='',query='',partner='',shown=[],busy=false;
+  let itemType='',filter='',query='',partner='',shown=[],busy=false;
   function parse(file,bytes,side,by='',stamp=''){
     const r={file,side,by,stamp};
     try{
@@ -28286,13 +28395,20 @@ function rbTradeOpen(){
   }
   const duplicate=r=>!r.error&&counts.get(key(r))>1;
   const partners=()=>[...new Set(entries.flatMap(r=>[r.from,r.to]).filter(Boolean))].sort();
-  const label=r=>r.error?'Check file':duplicate(r)?'Duplicate reference':r.response||r.format;
+  function receipt(r){
+    if(!r.from||!r.to||r.kind==='ack'||r.side==='Local'||!r.stamp)return '';
+    const match=entries.find(x=>x.kind==='ack'&&x.response&&x.reference===r.number&&x.to===r.from&&x.from===r.to&&
+      x.side===(r.side==='Sent'?'Inbox':'Sent')&&x.stamp>=r.stamp);
+    return match?.response||'Awaiting response';
+  }
+  const label=r=>r.error?'Check file':duplicate(r)?'Duplicate reference':ediMismatch(r)?'Check totals':r.response||receipt(r)||r.format;
   const opts=arr=>arr.map(x=>'<option value="'+attr(x)+'">'+esc(x)+'</option>').join('');
   function home(){
     recount();
     main.innerHTML='<div class="trBar"><button id="trNew" class="trGo">＋ New document</button><button id="trImport">Import files</button><input type="file" multiple hidden id="trPick" accept=".json,.xml,.x12,.edi,.edifact,.dat"><button id="trCSV">Export register</button></div>'+
-      '<div class="trStats">'+['Inbox','Sent','Local','Review'].map(s=>'<button data-stat="'+s+'">'+s+' <b>'+entries.filter(r=>s==='Review'?r.error||duplicate(r):s===r.side).length+'</b></button>').join('')+'</div>'+
-      '<div class="trBar"><input id="trFind" type="search" placeholder="Search documents" aria-label="Search documents"><select id="trSide" aria-label="Direction"><option value="">All documents</option>'+opts(['Inbox','Sent','Local','Review'])+'</select><select id="trParty" aria-label="Trading partner"><option value="">All partners ('+partners().length+')</option>'+opts(partners())+'</select></div><div id="trList"></div>';
+      '<div class="trStats">'+['Inbox','Sent','Local','Review'].map(s=>'<button data-stat="'+s+'">'+s+' <b>'+entries.filter(r=>s==='Review'?r.error||duplicate(r)||ediMismatch(r):s===r.side).length+'</b></button>').join('')+'</div>'+
+      '<div class="trBar"><input id="trFind" type="search" placeholder="Search documents" aria-label="Search documents"><select id="trSide" aria-label="Direction"><option value="">All documents</option>'+opts(['Inbox','Sent','Local','Review'])+'</select><select id="trKind" aria-label="Document type"><option value="">All types</option>'+opts(Object.values(rbTradeTypes))+'</select><select id="trParty" aria-label="Trading partner"><option value="">All partners ('+partners().length+')</option>'+opts(partners())+'</select></div><div id="trList"></div>';
+    $('#trKind').value=itemType;
     $('#trFind').value=query;$('#trParty').value=partner;$('#trSide').value=filter;
     main.querySelectorAll('[data-stat]').forEach(b=>b.onclick=()=>{$('#trSide').value=filter===b.dataset.stat?'':b.dataset.stat;list();});
     $('#trNew').onclick=()=>edit();
@@ -28303,20 +28419,21 @@ function rbTradeOpen(){
       try{
         const items=await Promise.all(files.map(async f=>{const b=new Uint8Array(await f.arrayBuffer());return parse(f,()=>b,'Local');}));
         if(!valid()||!e.target.isConnected) return;
-        entries.unshift(...items);query=partner='';filter='Local';home();
+        entries.unshift(...items);itemType=query=partner='';filter='Local';home();
         if(items.length===1) detail(items[0]);
       }catch(e){status('Could not read this selection. Try again.');}
     };
     $('#trCSV').onclick=()=>downloadCSV(['Direction','Sender','Message time','File','Format','Type','Number','Date','From','To','Currency','Amount','Related','Review'],shown.map(r=>[r.side,r.by,r.stamp,r.file.name,r.format,rbTradeTypes[r.kind],r.number,r.date,r.from,r.to,r.currency,r.amount,r.reference,r.error||label(r)].map(v=>String(v??''))),'interchange-register.csv');
-    for(const id of ['#trFind','#trSide','#trParty']) $(id).oninput=list;
+    for(const id of ['#trFind','#trKind','#trSide','#trParty']) $(id).oninput=list;
     list();
   }
   function list(){
+    itemType=$('#trKind').value;
     query=$('#trFind').value;partner=$('#trParty').value;filter=$('#trSide').value;
     main.querySelectorAll('[data-stat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stat===filter)));
-    shown=entries.filter(r=>(!filter||(filter==='Review'?(r.error||duplicate(r)):filter===r.side))&&(!partner||[r.from,r.to].includes(partner))&&[r.file.name,r.number,r.reference,r.from,r.to,r.by,r.format,rbTradeTypes[r.kind],r.response].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    shown=entries.filter(r=>(!itemType||rbTradeTypes[r.kind]===itemType)&&(!filter||(filter==='Review'?(r.error||duplicate(r)||ediMismatch(r)):filter===r.side))&&(!partner||[r.from,r.to].includes(partner))&&[r.file.name,r.number,r.reference,r.from,r.to,r.by,r.format,rbTradeTypes[r.kind],r.response].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
     $('#trCSV').disabled=!shown.length;
-    $('#trList').innerHTML=shown.map((r,i)=>'<button class="trRow" data-row="'+i+'"><span><small>'+esc(r.side)+' · '+esc(r.date||String(r.stamp||'').slice(0,10)||'')+'</small><strong>'+esc(r.kind?rbTradeTypes[r.kind]+' · '+r.number:r.file.name)+'</strong>'+esc([r.from,r.to].filter(Boolean).join(' → ')||r.by||r.file.name)+'</span><span>'+esc([r.currency,r.amount].filter(Boolean).join(' '))+'<small>'+esc(label(r))+' ›</small></span></button>').join('')||
+    $('#trList').innerHTML=shown.map((r,i)=>'<button class="trRow" data-row="'+i+'"><span><small>'+esc(r.side)+' · '+esc(r.date||String(r.stamp||'').slice(0,10)||'')+'</small><strong>'+esc(r.kind?rbTradeTypes[r.kind]+' · '+r.number:r.file.name)+'</strong>'+esc([r.from,r.to].filter(Boolean).join(' → ')||r.by||r.file.name)+'</span><span>'+esc([r.currency,r.amount].filter(Boolean).join(' '))+'<small>'+esc([r.format,label(r)].filter((v,i,a)=>v&&a.indexOf(v)===i).join(' · '))+' ›</small></span></button>').join('')||
       '<div class="trEmpty"><b>'+(entries.length?'No matching documents':'Exchange business documents')+'</b><p>'+(entries.length?'Change the search or filters.':'Create orders, invoices, delivery notes, adjustments and payment advice. Import TRB JSON or preview UBL XML, X12 and EDIFACT headers.')+'</p></div>';
     $('#trList').onclick=e=>{const row=e.target.closest('[data-row]');if(row)detail(shown[+row.dataset.row]);};
     status(shown.length+' shown · Loaded conversation only. Download local files before closing the centre. Nothing posts to your books.');
@@ -28354,7 +28471,7 @@ function rbTradeOpen(){
       const file=new File([bytes],'TRB-'+data.kind+'-'+data.number.replace(/[^a-z0-9_-]/gi,'_')+'.json',{type:'application/json'});
       const r=parse(file,()=>bytes,'Local');
       if(r.error)return status(r.error);
-      entries.unshift(r);query=partner=filter='';detail(r);
+      entries.unshift(r);itemType=query=partner=filter='';detail(r);
     };
     status('Create a local summary. Preview before attaching. Partner names do not control access.');
   }
@@ -28363,10 +28480,11 @@ function rbTradeOpen(){
     if(r.error){screen('File needs review','<p>'+esc(r.file.name)+'</p><p>'+esc(r.error)+'</p>');status('No document created. Check the original file.');return;}
     const related=entries.filter(x=>x!==r&&!x.error&&((r.reference&&x.number===r.reference)||(x.reference&&x.reference===r.number))&&r.from&&r.to&&[x.from,x.to].sort().join('\0')===[r.from,r.to].sort().join('\0'));
     const dup=duplicate(r);
-    screen(rbTradeTypes[r.kind]+' · '+r.number,'<small>'+esc(r.side+' / '+r.format+' / '+r.file.name)+'</small><dl>'+Object.entries({'From':r.from,'To':r.to,'Issue date':r.date,'Amount':[r.currency,r.amount].filter(Boolean).join(' '),'Reference':r.reference,'Response':r.response,'Message sender':r.by,'Message time':r.stamp,'Details':r.note}).filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
+    screen(rbTradeTypes[r.kind]+' · '+r.number,'<small>'+esc(r.side+' / '+r.format+' / '+r.file.name)+'</small><dl>'+Object.entries({'From':r.from,'To':r.to,'Issue date':r.date,'Amount':[r.currency,r.amount].filter(Boolean).join(' '),'Reference':r.reference,'Response':r.response,'Linked response':receipt(r),'Message sender':r.by,'Message time':r.stamp,'Details':r.note}).filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
       (r.items?.length?'<h4>Line items · '+esc(r.currency)+'</h4>'+r.items.map(i=>'<p>'+esc(i.quantity)+' × '+esc(i.description)+' · '+esc(i.total)+'</p>').join('')+'<p>Check totals, taxes and discounts against the source.</p>':'')+
+      (ediMismatch(r)?'<p class="trCheck" role="alert">Line totals differ from the document amount. Verify tax and discounts before attaching.</p>':'')+
       (dup?'<p>Duplicate reference for these partners. Check the register before sharing.</p>':'')+
-      '<div class="trBar"><button id="trDownload">Download original</button>'+(r.kind!=='ack'?'<button id="trAck">Acknowledge</button>':'')+(r.side==='Local'?'<button id="trDrop">Remove local</button>'+(tid&&!diBroadcastDraft&&!dup?'<button id="trStage" class="trGo">Attach to draft</button>':''):'')+'</div>'+
+      '<div class="trBar"><button id="trDownload">Download original</button>'+(r.kind!=='ack'?'<button id="trAck">Acknowledge</button>':'')+(r.side==='Local'?'<button id="trDrop">Remove local</button>'+(tid&&!diBroadcastDraft&&!dup&&!ediMismatch(r)?'<button id="trStage" class="trGo">Attach to draft</button>':''):'')+'</div>'+
       (related.length?'<h4>Matching references</h4>'+related.map((x,i)=>'<button class="trRow" data-link="'+i+'">'+esc([x.side,rbTradeTypes[x.kind],x.number,x.response].filter(Boolean).join(' · '))+'</button>').join(''):''));
     main.querySelectorAll('[data-link]').forEach(b=>b.onclick=()=>detail(related[+b.dataset.link]));
     if($('#trAck'))$('#trAck').onclick=()=>edit(r);
@@ -28403,7 +28521,7 @@ function diPanel(){
   const parts = diOpen ? dxActiveParts() : null;
   const showingInbox = role==='admin' && !diActiveAdminThreadId;
   const threadId = parts && parts.threadId;
-  let title = 'Data Interchange', sub = 'Messages, files and work — next to your books';
+  let title = 'Electronic Data Interchange Centre', sub = 'Messages, files and work — next to your books';
   if(role==='admin' && diActiveAdminThreadId){ const t = diAdminThreads.find(x=>x.id===threadId); title = (t && t.supportName) || 'Support account'; sub = (t && t.groupName) || 'Support line'; }
   else if(parts && parts.threadType==='admin'){ title = 'Admin support line'; sub = 'Private between you and the Administrator'; }
   else if(parts && parts.threadType==='group'){ title = '#'+dxTopicName(threadId, dxTopic); sub = (currentUser.groupName || 'My group') + ' · ' + dxMembers(threadId).length + ' people'; }
@@ -28415,7 +28533,7 @@ function diPanel(){
   const compactPane = !dxExpanded && dxPane!=='chat' && threadId;
   const noGroup = !threadId && !showingInbox;
   return `
-  <div id="diPanelEl" class="dx-panel${dxExpanded?' is-expanded':''}" role="dialog" aria-label="Data Interchange">
+  <div id="diPanelEl" class="dx-panel${dxExpanded?' is-expanded':''}" role="dialog" aria-label="Electronic Data Interchange Centre">
     <header class="dx-top">
       <div class="dx-top-t"><span class="dx-logo" aria-hidden="true">${diFabIconSvg()}</span><div><b>${escapeHtml(title)}</b><span>${escapeHtml(sub)}</span></div></div>
       <div class="dx-top-acts">
@@ -28434,7 +28552,7 @@ function diPanel(){
     <div class="dx-grid">
       ${dxExpanded ? `<aside class="dx-channels" aria-label="Channels">${dxChannelsHtml(parts)}</aside>` : ''}
       <section class="dx-center">
-        <button type="button" id="dxExchangeOpen" aria-haspopup="dialog">Data Interchange Centre <span aria-hidden="true">⇄</span></button>
+        <button type="button" id="dxExchangeOpen" aria-haspopup="dialog">Electronic Data Interchange Centre <span aria-hidden="true">⇄</span></button>
         ${showingInbox && !dxExpanded ? `<div id="diMessagesEl" class="dx-list">${dxChannelsHtml(parts)}</div>` :
           showingInbox ? `<div class="dx-empty"><div class="dx-empty-ic" aria-hidden="true">🛡️</div><b>Pick a Support conversation</b><span>Every Support account's private line appears on the left.</span></div>` :
           noGroup ? `<div class="dx-empty dx-nogroup"><div class="dx-empty-ic" aria-hidden="true">👥</div><b>Data Interchange works inside a team</b><span>Once your Support administrator adds you to a group, you can chat by company, share vouchers and ledgers, assign tasks and swap files here — all next to your books.</span><span class="dx-muted">Your messages stay inside your group. Nothing is shared outside it.</span></div>` :
@@ -34577,8 +34695,8 @@ function rbvListen(take){
   if(rbv.off){ rbvSet({ st: 'idle', interim: '', note: 'Your browser needs the internet to turn speech into text. Connect and tap the orb again, or turn on private listening in the settings.' }); return; }
   rbvSet({ st: 'listening', interim: '' });
   const done = (text, alts) => { if(g !== rbv.gen || !rbv.on) return; rbv.rec = null; rbv.mic = null; text = String(text || '').trim();
-    if(rbv.hold){ rbv.hold = false; if(!text){ rbvSet({ st: 'idle', interim: '' }); return; } } // one utterance per hold
-    if(!text){ rbv.empty++; if(rbv.empty >= 2){ rbvSet({ st: 'idle', interim: '' }); return; } rbvListen(); return; }
+    if(rbv.hold){ rbv.hold = false; if(!text){ rbvSet({ st: 'idle', interim: '', note:'I didn’t hear a request. Tap the microphone to retry or type your question.' }); return; } } // one utterance per hold
+    if(!text){ rbv.empty++; if(rbv.empty >= 2){ rbvSet({ st: 'idle', interim: '',note:'' }); return; } rbvListen(); return; }
     rbv.empty = 0; rbvHandle(text, alts); };
   const m = rbvMode();
   if(m === 'device') rbvListenDevice(g, done, take); else if(m === 'native') rbvListenNative(g, done); else rbvListenBrowser(g, done);
@@ -34593,15 +34711,27 @@ function rbvListenBrowser(g, done){
   if(!SR){ rbvSet({ st: 'idle', note: 'This browser can’t turn speech into text.' }); return; }
   let finalText = '', alts = [], ended = false;
   const r = new SR(); rbv.rec = r; r.lang = rbvSrLang(); r.interimResults = true; r.maxAlternatives = rbvAiOn() ? 5 : 3; r.continuous = !!rbv.hold;
-  r.onresult = e => { if(g !== rbv.gen) return; let txt = ''; finalText = ''; alts = [];
-    for(let i = 0; i < e.results.length; i++){ const res = e.results[i]; txt += res[0].transcript; if(res.isFinal){ finalText += res[0].transcript; if(res.length > 1) for(let j = 1; j < res.length; j++) alts.push({ text: res[j].transcript, conf: res[j].confidence }); } }
+  r.onresult = e => { if(ended || g !== rbv.gen) return; let txt = ''; finalText = ''; alts = [];
+    for(let i = 0; i < e.results.length; i++){ const res = e.results[i]; const segment=String(res[0].transcript||'').trim();txt=[txt,segment].filter(Boolean).join(' '); if(res.isFinal){ finalText=[finalText,segment].filter(Boolean).join(' '); if(res.length > 1) for(let j = 1; j < res.length; j++) alts.push({ text: res[j].transcript, conf: res[j].confidence }); } }
     if(rbv.cut) rbvLevel(.6); rbvShowInterim(txt); };
   r.onspeechstart = () => { if(g===rbv.gen) rbvLevel(.6); }; r.onspeechend = r.onaudioend = () => { if(g===rbv.gen) rbvLevel(0); };
   r.onerror = ev => { if(g !== rbv.gen) return; const er = ev && ev.error;
+    if(['audio-capture','language-not-supported','aborted'].includes(er)&&!window.RBNative){
+      ended=true;rbv.rec=null;rbv.hold=false;rbvLevel(0);
+      rbvSet({st:'idle',interim:'',note:er==='audio-capture'?'No microphone detected. Check your input device and tap the microphone to retry.':er==='language-not-supported'?'Choose a supported speech language in voice settings.':'Listening stopped. Tap the microphone to try again.'});return;
+    }
     if(er === 'not-allowed' || er === 'service-not-allowed' || ((er === 'network' || er === 'audio-capture') && window.RBNative)){ ended = true; rbv.rec = null; rbv.hold = false;
       rbvSet({ st: 'idle', note: window.RBNative ? 'Listening isn’t available in this version of the app yet. Turn on private listening in ⚙️ settings.' : 'The microphone is blocked for this site. Allow it in the browser’s site settings, then tap the orb.' }); }
     else if(er === 'network'){ ended = true; rbv.rec = null; rbv.hold = false; rbvSet({ st: 'idle', note: 'The speech service could not be reached. Check the internet connection, then tap the orb.' }); } };
-  r.onend = () => { if(ended) return; ended = true; done(finalText || rbv.interim, alts); };
+  r.onend=()=>{
+    if(ended||g!==rbv.gen||!rbv.on)return;
+    ended=true;rbvLevel(0);
+    if(rbv.interim&&rbv.interim.trim()!==finalText.trim()){
+      rbv.rec=null;rbv.hold=false;
+      rbvSet({st:'idle',note:'Speech was incomplete. Tap the microphone and repeat the full request.'});return;
+    }
+    done(finalText,alts);
+  };
   if(rbvMicBlocked()) return;
   try{ r.start(); }catch(e){ rbv.rec = null; rbvSet({ st: 'idle', note: 'Could not start the microphone.' }); }
 }
@@ -36924,6 +37054,8 @@ function rbvInner(){
         <button type="button" class="rbv-orb ${st}" data-stage="${stage}" style="--lv:${(st==='listening' && rbv.lv || 0).toFixed(2)}" data-rbv="tap" aria-label="${abEsc(lab)}">${rbvWave}${stage==='done' ? '<svg class="rbv-tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : /^(failed|offline|unavailable)$/.test(stage) ? '<svg class="rbv-bang" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v7M12 17.5v.1"/></svg>' : ''}</button>
         <div class="rbv-lines"><div class="rbv-st" aria-live="polite">${abEsc(lab)}</div>
           ${rbv.interim || rbv.heard ? `<div class="rbv-you-w"><span>You</span><div class="rbv-you">${abEsc(rbv.interim || rbv.heard)}</div></div>` : ''}
+          ${rbv.st==='idle' && rbv.interim && !rbv.draft && !rbv.confirm ? '<button type="button" class="ab-btn" data-edi-correct>Correct as text</button>' : ''}
+          ${rbv.st==='idle' && rbv.note ? '<button type="button" class="ab-btn" data-rbv="tap">Try speaking again</button>' : ''}
           ${rbv.aiAs && rbv.heard && !rbv.interim ? `<div class="rbv-ai-as">✨ Understood: ${abEsc(rbv.aiAs)}</div>` : ''}
           ${rbv.said ? `<div class="rbv-me" aria-live="${p.sr ? 'assertive' : 'polite'}" tabindex="0">${abEsc(rbv.said)}</div>` : ''}
           ${rbv.note ? `<div class="rbv-note">${abEsc(rbv.note)}</div>` : ''}
@@ -43412,7 +43544,7 @@ function renderGateway(){
       <span style="margin-left:auto;position:relative;display:flex;align-items:center;">
         ${subTopPillHtml()}
         ${uxAdminEntryBtn()}
-        <button class="gw-msg" type="button" data-tp-click="diFab" title="Messages" aria-label="Messages">${TP_IC.msg||rbIc('msg')}${typeof diUnreadBadge!=='undefined' && diUnreadBadge ? '<i></i>' : ''}</button>
+        ${ediButton(true)}
         <button class="gw-user-avatar-btn" id="gwUserAvatarBtn" type="button" title="${escapeAttr(currentUser.name||'Account')}" aria-haspopup="true" aria-expanded="${userProfileMenuOpen}">${escapeHtml(userInitials(currentUser.name))}</button>
         ${userProfileMenuOpen?userProfileDropdown():''}
       </span>` : ''}
@@ -74716,7 +74848,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h149 · 28 Dec 2026';
+const RB_BUILD = 'h150 · 28 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -82823,7 +82955,7 @@ function rbaTicks(m, tid){
 }
 function rbaChatsHtml(){
   const q = rbaChatQ.trim().toLowerCase();
-  const list = (diAdminThreads||[]).map(t=>({ t, u: rbaUser(t.groupOwnerId) }))
+  const list = (diAdminThreads||[]).filter(ediInInbox).map(t=>({ t, u: rbaUser(t.groupOwnerId) }))
     .filter(x=>!q || [rbaChatName(x.t, x.u), x.t.groupName, x.t.lastMessageText].some(v=>String(v||'').toLowerCase().includes(q)));
   return `<div class="ra-searchbar">${RBA_ICON.search}<input type="search" id="rbaChatQ" placeholder="Search chats" value="${escapeAttr(rbaChatQ)}" aria-label="Search chats" autocomplete="off"></div>
     ${list.length ? `<div class="ra-chatlist">${list.map(({t,u})=>{ const n = rbaUnreadCount(t), mine = t.lastSenderId===currentUser.id, name = rbaChatName(t, u);
@@ -83702,6 +83834,7 @@ function rbaChatHtml(){
   return `<div class="ra-chat" role="dialog" aria-label="Chat with ${escapeAttr(name)}">
     <header class="ra-top ra-chat-top"><button class="ra-ib" data-rba="closeChat" aria-label="Back">${RBA_ICON.back}</button>
       <button type="button" class="ra-chat-who" data-rba="user" data-v="${escapeAttr(sid)}">${rbaAvatar(name)}${pres.online?'<i class="ra-online-dot" aria-hidden="true"></i>':''}<span class="ra-grow"><b>${escapeHtml(name)}</b><small class="${typers.length?'is-typing':pres.online?'is-online':''}">${typers.length ? 'typing…' : escapeHtml(pres.text || (t&&t.groupName) || (u&&u.groupName) || 'Support administrator')}</small></span></button>
+      ${ediOwnChat(tid)?`<button type="button" class="ra-ib" data-edi-delete="phone" aria-label="Delete chat for me">🗑</button>`:''}
       <button class="ra-ib" data-rba="chatSearch" aria-label="Search this chat">${RBA_ICON.search}</button>
       ${u && u.mobile ? `<a class="ra-ib" href="tel:${escapeAttr(String(u.mobile).replace(/[^+0-9]/g,''))}" aria-label="Call ${escapeAttr(name)}">${RBA_ICON.phone}</a>` : ''}</header>
     ${rbaChatSearch!==null ? `<div class="ra-chatsearch"><input type="search" id="rbaChatFind" placeholder="Search messages" value="${escapeAttr(rbaChatSearch)}" aria-label="Search messages" autocomplete="off"><span>${q ? `${list.length} found` : ''}</span></div>` : ''}
@@ -102704,13 +102837,17 @@ dxChannelsHtml = (o => function(parts){
 /* ---- the Administrator's side: names, “＋ New chat”, the person picker ---- */
 let rbDlPick = null;   // desktop picker: { q, f }
 function rbDlUsers(){ return (Array.isArray(users) ? users : []).filter(u => u && u.id && u.role!=='admin' && u.id!==(currentUser && currentUser.id)); }
-let rbDlUsersLoading = false;
+let rbDlUsersLoading = false, rbDlPaintingUsers = false;
 async function rbDlEnsureUsers(){
-  if(rbDlUsersLoading || rbDlUsers().length) return;
+  if(rbDlPaintingUsers || rbDlUsersLoading || rbDlUsers().length) return;
   rbDlUsersLoading = true;
   try{ const s = await db.collection('users').get(); users = s.docs.map(d => ({ ...d.data(), id: d.data().id || d.id })); }catch(e){}
   rbDlUsersLoading = false;
-  try{ diRerender(); }catch(e){} try{ rbaRepaint(); }catch(e){}
+  // An empty directory or a denied read must not recursively schedule another query during repaint.
+  rbDlPaintingUsers = true;
+  try{
+    try{ diRerender(); }catch(e){} try{ rbaRepaint(); }catch(e){}
+  }finally{ rbDlPaintingUsers = false; }
 }
 function rbDlName(uid){ const u = rbDlUsers().find(x => x.id===uid) || (Array.isArray(users) ? users.find(x => x.id===uid) : null); return u ? (u.name || u.username || 'User') : ''; }
 function rbDlThreadName(t){ return (t && t.supportName) || rbDlName(t && t.groupOwnerId) || 'User'; }
@@ -102735,7 +102872,7 @@ function rbDlAdminChannelsHtml(){
       ${list.length ? list.slice(0, 200).map(({ u, chatted }) => `<button type="button" class="dx-ch rbdl-row" data-rbdl="start" data-v="${escapeAttr(u.id)}">${dxAvatar(u.name || u.username || '?', u.id)}<span class="dx-ch-t"><b>${escapeHtml(u.name || u.username || 'User')}</b><em>${escapeHtml([u.username ? '@' + u.username : '', u.email && !/reckoningbooks\.local$/.test(u.email) ? u.email : ''].filter(Boolean).join(' · '))}</em><span class="rbdl-tags"><span>${rbDlRoleLabel(u)}</span>${u.createdAt ? `<span>Joined ${escapeHtml(rbDlJoined(u.createdAt))}</span>` : ''}<span class="${chatted ? 'is-old' : 'is-new'}">${chatted ? 'Chatted before' : 'No chat yet'}</span></span></span></button>`).join('')
         : `<div class="dx-side-empty">${rbDlUsersLoading ? 'Loading people…' : 'Nobody matches.'}</div>`}`;
   }
-  const rows = (diAdminThreads || []).filter(t => t.lastSenderId || t.id===diAdminThreadId(diActiveAdminThreadId));
+  const rows = (diAdminThreads || []).filter(ediInInbox).filter(t => t.lastSenderId || t.id===diAdminThreadId(diActiveAdminThreadId));
   const extra = diActiveAdminThreadId && !rows.some(t => t.groupOwnerId===diActiveAdminThreadId) ? [{ id: diAdminThreadId(diActiveAdminThreadId), groupOwnerId: diActiveAdminThreadId, lastMessageText:'New conversation' }] : [];
   return `<div class="dx-ch-sec">Conversations<button type="button" class="dx-ch-add" data-rbdl="open" title="New chat — message anyone" aria-label="New chat">＋</button></div>
     <button type="button" class="dx-ch rbdl-newbtn" data-rbdl="open"><span class="dx-ch-ic" aria-hidden="true">✉️</span><span class="dx-ch-t"><b>New chat</b><em>Message any user — new or old, even if they never wrote to you</em></span></button>`
@@ -102821,7 +102958,7 @@ startInterchangePoll = (o => function(){
       rows.forEach(t => { const prev = diThreadDocs[t.id]; diTypingNote(t.id, prev, t); diThreadDocs[t.id] = t; diReactToThreadDoc(t.id, t, primed); });
       primed = true;
       diUnreadBadge = diBadgeFromDocs();
-      const sig = JSON.stringify([diUnreadBadge, rows.map(t => [t.id, t.updatedAt || '', t.lastEventAt || '', t.lastMessageText || ''])]) + diTypingSignature();
+      const sig = JSON.stringify([diUnreadBadge, rows.map(t => [t.id, t.ediMessageId||'',t.updatedAt || '', t.lastEventAt || '', t.lastMessageText || ''])]) + diTypingSignature();
       if(sig!==lastSig){ lastSig = sig; diRerender(); }
     }, () => {}));
   }catch(e){}
@@ -112439,6 +112576,7 @@ function rbTopBar(){
       ${ro && isDemoUser ? '<button class="tp-cta" id="demoBannerSignupBtn" type="button"><span class="tp-lg">Create your free account</span><span class="tp-sm">Sign up</span></button>' : ''}
       ${ro || isModuleHidden('voucher') ? '' : `<button type="button" class="tp-ib tp-new" data-tp-new aria-label="New voucher" title="New voucher">${TP_IC.plus}</button>`}
       <button type="button" class="tp-reko" id="rekoBtn" data-reko data-rbv="fab" aria-haspopup="dialog" aria-expanded="false" title="Ask Reko, or press and hold to speak">${TP_IC.reko}<span>Ask Reko</span></button>
+      ${ediButton()}
       ${sidebarNotificationBell()}
       ${sidebarUserMenu()}
     </header>`;
@@ -112490,13 +112628,11 @@ function rekoHtml(){
     <form class="reko-f" id="rekoForm"><input id="rekoInput" type="text" autocomplete="off" placeholder="${escapeAttr(rekoT('Ask about your numbers'))}" aria-label="${escapeAttr(rekoT('Ask about your numbers'))}"><button type="submit" aria-label="${escapeAttr(rekoT('Ask'))}">${TP_IC.send}</button></form>
     <div class="reko-q">${q.map(x => `<button type="button" data-reko-q="${escapeAttr(x)}">${escapeHtml(rekoT(x))}</button>`).join('')}</div>
     <div class="reko-l">${rbvShown() ? row('id="rekoTalk" data-rbv="fab"', 'mic', 'Talk', 'Say an entry or a question. Hold to speak.') : ''}
-      ${qaMessages.length ? row('data-reko-go="qa"', 'list', 'Your questions', 'Open the last answers again') : ''}
-      ${document.getElementById('diFab') ? row('data-reko-go="di"', 'msg', 'Messages', 'Write to your group', typeof diUnreadBadge!=='undefined' && diUnreadBadge ? '<i class="reko-dot"></i>' : '') : ''}
-      ${!isReadOnlyMode() ? row('data-reko-go="file"', 'file', 'Import a file', 'Bank statement or a list from Excel') : ''}</div>`;
+    </div>`;
 }
 function rekoPaint(){
   let d = document.getElementById('rekoDock'); const on = rekoOpen && !modal && screen==='app';
-  document.querySelectorAll('[data-reko]').forEach(b => { const v = String(on); if(b.getAttribute('aria-expanded')!==v) b.setAttribute('aria-expanded', v); const live = typeof rbv!=='undefined' && rbv.on && screen==='app'; b.classList.toggle('is-live', !!live); const vf = document.getElementById('rbvFab'), wake = !!vf && vf.classList.contains('wake'); b.classList.toggle('is-wake', wake); if(b.id==='rekoBtn'){ const tt = wake ? vf.title : rekoT('Ask Reko, or press and hold to speak'); if(b.title!==tt) b.title = tt; } b.classList.toggle('has-dot', typeof diUnreadBadge!=='undefined' && !!diUnreadBadge); });
+  document.querySelectorAll('[data-reko]').forEach(b => { const v = String(on); if(b.getAttribute('aria-expanded')!==v) b.setAttribute('aria-expanded', v); const live = typeof rbv!=='undefined' && rbv.on && screen==='app'; b.classList.toggle('is-live', !!live); const vf = document.getElementById('rbvFab'), wake = !!vf && vf.classList.contains('wake'); b.classList.toggle('is-wake', wake); if(b.id==='rekoBtn'){ const tt = wake ? vf.title : rekoT('Ask Reko, or press and hold to speak'); if(b.title!==tt) b.title = tt; } b.classList.remove('has-dot'); });
   if(!on){ if(d) d.remove(); rekoOpen = false; return; }
   if(!d){ d = document.createElement('div'); d.id = 'rekoDock'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Reko'); document.body.appendChild(d); }
   const h = rekoHtml(); if(d.__h!==h){ const i = document.getElementById('rekoInput'), t = i && i.value, f = i && document.activeElement===i; d.innerHTML = h; d.__h = h; const n = document.getElementById('rekoInput'); if(n && t){ n.value = t; if(f) n.focus(); } }
@@ -112507,6 +112643,11 @@ function rekoToggle(on, back){
 }
 function rekoFocus(){ [...document.querySelectorAll('[data-reko]')].find(b => b.offsetParent)?.focus(); }
 function rekoAsk(q){ q = String(q || '').trim(); if(!q) return; rekoToggle(false); qaOpen = true; abRestore(); render(); askQA(q); }
+document.addEventListener('click',e=>{
+  if(!e.target.closest?.('[data-edi-correct]')||!rbv.on||rbv.draft||rbv.confirm||screen!=='app')return;
+  const words=rbv.interim;rbvEnd();rekoToggle(true);
+  const input=document.getElementById('rekoInput');if(input){input.value=words;input.focus();}
+});
 // on the window, before the voice code: a short press opens the panel, a long press speaks, and while Reko is listening the button talks to it
 window.addEventListener('click', ev => {
   const t = ev.target; if(!t || !t.closest) return; const b = t.closest('[data-reko]');
@@ -112515,7 +112656,6 @@ window.addEventListener('click', ev => {
   if(t.closest('#rekoTalk')){ if(qaOpen){ qaOpen = false; render(); } setTimeout(() => rekoToggle(false), 0); return; }
   if(t.closest('[data-reko-x]')){ rekoToggle(false, true); return; }
   const q = t.closest('[data-reko-q]'); if(q){ rekoAsk(q.dataset.rekoQ); return; }
-  const g = t.closest('[data-reko-go]'); if(g){ const k = g.dataset.rekoGo; rekoToggle(false); if(k==='qa'){ qaOpen = true; abRestore(); render(); abScrollEnd(); document.getElementById('qaInputBox')?.focus({ preventScroll:true }); } else if(k==='di') document.getElementById('diFab')?.click(); else openDataImport(); }
 }, true);
 document.addEventListener('submit', ev => { if(ev.target && ev.target.id==='rekoForm'){ ev.preventDefault(); rekoAsk(document.getElementById('rekoInput').value); } });
 document.addEventListener('keydown', ev => { if(ev.key==='Escape' && rekoOpen){ ev.preventDefault(); ev.stopPropagation(); rekoToggle(false, true); } }, true);
@@ -112557,7 +112697,7 @@ const RB_FRAME_TR = [ // h138: the bar, the side menu and the Reko panel
  ['New voucher','புதிய வவுச்சர்','नया वाउचर','قيد جديد','Новая проводка'],['Create your free account','உங்கள் இலவச கணக்கை உருவாக்குங்கள்','अपना मुफ़्त खाता बनाएँ','أنشئ حسابك المجاني','Создать бесплатный аккаунт'],['Sign up','பதிவு செய்','साइन अप','تسجيل','Регистрация'],['Switch to','இதற்கு மாறு','इस पर जाएँ','التبديل إلى','Перейти в'],
  ['Company details and settings','நிறுவன விவரங்களும் அமைப்புகளும்','कंपनी का विवरण और सेटिंग्स','بيانات الشركة والإعدادات','Данные и настройки компании'],['Refresh the data','தரவைப் புதுப்பி','डेटा ताज़ा करें','تحديث البيانات','Обновить данные'],['Team Access','குழு அணுகல்','टीम एक्सेस','وصول الفريق','Доступ команды'],['Backup and restore','காப்பும் மீட்பும்','बैकअप और रीस्टोर','النسخ الاحتياطي والاستعادة','Резервная копия и восстановление'],['All companies ({x})','அனைத்து நிறுவனங்கள் ({x})','सभी कंपनियाँ ({x})','كل الشركات ({x})','Все компании ({x})'],
  ['Invoice settings','விலைப்பட்டியல் அமைப்புகள்','इनवॉइस सेटिंग्स','إعدادات الفاتورة','Настройки счетов'],['Switch to dark mode','இருண்ட தோற்றத்திற்கு மாறு','डार्क मोड चालू करें','التبديل إلى الوضع الداكن','Тёмная тема'],['Switch to light mode','வெளிச்சத் தோற்றத்திற்கு மாறு','लाइट मोड चालू करें','التبديل إلى الوضع الفاتح','Светлая тема'],['Your devices','உங்கள் சாதனங்கள்','आपके डिवाइस','أجهزتك','Ваши устройства'],['Help and support','உதவியும் ஆதரவும்','मदद और सहायता','المساعدة والدعم','Помощь и поддержка'],['Delete my account','என் கணக்கை நீக்கு','मेरा खाता हटाएँ','حذف حسابي','Удалить мой аккаунт'],['Log out','வெளியேறு','लॉग आउट','تسجيل الخروج','Выйти'],
- ['Import a file','ஒரு கோப்பை இறக்குமதி செய்','फ़ाइल इंपोर्ट करें','استيراد ملف','Импорт файла'],['Bank statement or a list from Excel','வங்கி அறிக்கை அல்லது Excel பட்டியல்','बैंक स्टेटमेंट या Excel की सूची','كشف حساب بنكي أو قائمة من Excel','Банковская выписка или список из Excel'],['Say an entry or a question. Hold to speak.','ஒரு பதிவையோ கேள்வியையோ சொல்லுங்கள். பேச அழுத்திப் பிடியுங்கள்.','एंट्री या सवाल बोलें। बोलने के लिए दबाकर रखें।','قل قيدًا أو سؤالًا. اضغط مطولًا للتحدث.','Скажите проводку или вопрос. Удерживайте, чтобы говорить.'],['Write to your group','உங்கள் குழுவுக்கு எழுதுங்கள்','अपने ग्रुप को लिखें','اكتب إلى مجموعتك','Напишите своей группе'],
+ ['EDI','பரிமாற்றம்','विनिमय','تبادل','ЭДО'],['Electronic Data Interchange Centre · Messages','மின்னணுத் தரவுப் பரிமாற்ற மையம் · செய்திகள்','इलेक्ट्रॉनिक डेटा विनिमय केंद्र · संदेश','مركز تبادل البيانات الإلكتروني · الرسائل','Центр электронного обмена данными · Сообщения'],['Electronic Data Interchange Centre','மின்னணுத் தரவுப் பரிமாற்ற மையம்','इलेक्ट्रॉनिक डेटा विनिमय केंद्र','مركز تبادل البيانات الإلكتروني','Центр электронного обмена данными'],['Unread messages','படிக்காத செய்திகள்','अपठित संदेश','رسائل غير مقروءة','Непрочитанные сообщения'],['Import a file','ஒரு கோப்பை இறக்குமதி செய்','फ़ाइल इंपोर्ट करें','استيراد ملف','Импорт файла'],['Bank statement or a list from Excel','வங்கி அறிக்கை அல்லது Excel பட்டியல்','बैंक स्टेटमेंट या Excel की सूची','كشف حساب بنكي أو قائمة من Excel','Банковская выписка или список из Excel'],['Say an entry or a question. Hold to speak.','ஒரு பதிவையோ கேள்வியையோ சொல்லுங்கள். பேச அழுத்திப் பிடியுங்கள்.','एंट्री या सवाल बोलें। बोलने के लिए दबाकर रखें।','قل قيدًا أو سؤالًا. اضغط مطولًا للتحدث.','Скажите проводку или вопрос. Удерживайте, чтобы говорить.'],['Write to your group','உங்கள் குழுவுக்கு எழுதுங்கள்','अपने ग्रुप को लिखें','اكتب إلى مجموعتك','Напишите своей группе'],
  ['Ask about your numbers','உங்கள் எண்களைப் பற்றிக் கேளுங்கள்','अपने आँकड़ों के बारे में पूछें','اسأل عن أرقامك','Спросите о своих цифрах'],['Your questions','உங்கள் கேள்விகள்','आपके सवाल','أسئلتك','Ваши вопросы'],['Open the last answers again','கடைசி பதில்களை மீண்டும் திற','पिछले जवाब फिर खोलें','افتح آخر الإجابات مرة أخرى','Открыть последние ответы'],
  ['How much tax do I owe this period?','இந்தக் காலத்தில் நான் எவ்வளவு வரி செலுத்த வேண்டும்?','इस अवधि में मुझे कितना टैक्स देना है?','كم الضريبة المستحقة عليّ هذه الفترة؟','Сколько налога я должен за этот период?'],['How do I file GSTR-1?','GSTR-1-ஐ எப்படித் தாக்கல் செய்வது?','GSTR-1 कैसे फ़ाइल करूँ?','كيف أقدّم GSTR-1؟','Как подать GSTR-1?'],['Who owes me the most?','எனக்கு அதிகம் தர வேண்டியவர் யார்?','मेरा सबसे ज़्यादा बकाया किस पर है?','من يدين لي بأكبر مبلغ؟','Кто должен мне больше всех?'],['Which bills should I pay this week?','இந்த வாரம் எந்த பில்களைக் கட்ட வேண்டும்?','इस हफ़्ते कौन से बिल चुकाने हैं?','ما الفواتير التي يجب أن أدفعها هذا الأسبوع؟','Какие счета оплатить на этой неделе?'],['What bills are due this week?','இந்த வாரம் எந்த பில்கள் கட்ட வேண்டியவை?','इस हफ़्ते कौन से बिल देय हैं?','ما الفواتير المستحقة هذا الأسبوع؟','Какие счета к оплате на этой неделе?'],
  ['Anything unusual this month?','இந்த மாதம் வழக்கத்திற்கு மாறாக ஏதாவது உண்டா?','इस महीने कुछ असामान्य है?','هل من شيء غير معتاد هذا الشهر؟','Есть ли что-то необычное в этом месяце?'],['Who paid me last week?','கடந்த வாரம் எனக்குப் பணம் தந்தவர் யார்?','पिछले हफ़्ते मुझे किसने भुगतान किया?','من دفع لي الأسبوع الماضي؟','Кто заплатил мне на прошлой неделе?'],['What should I reorder?','எதை மீண்டும் வாங்க வேண்டும்?','मुझे क्या दोबारा मँगाना चाहिए?','ما الذي يجب أن أعيد طلبه؟','Что нужно дозаказать?'],['Which items lose money?','எந்தப் பொருட்கள் நஷ்டம் தருகின்றன?','किन आइटम में नुकसान हो रहा है?','ما الأصناف التي تخسر؟','Какие товары приносят убыток?'],['Why did profit change?','லாபம் ஏன் மாறியது?','मुनाफ़ा क्यों बदला?','لماذا تغيّر الربح؟','Почему изменилась прибыль?'],['Show all my ratios','என் எல்லா விகிதங்களையும் காட்டு','मेरे सभी अनुपात दिखाएँ','اعرض كل النسب المالية','Показать все коэффициенты'],['Are my books ready to close?','என் கணக்குகளை முடிக்கத் தயாரா?','क्या मेरी बुक्स बंद करने को तैयार हैं?','هل دفاتري جاهزة للإقفال؟','Готовы ли книги к закрытию?'],['How much did I pay in salaries this year?','இந்த ஆண்டு சம்பளமாக எவ்வளவு கொடுத்தேன்?','इस साल मैंने कितना वेतन दिया?','كم دفعت من رواتب هذا العام؟','Сколько я выплатил зарплаты в этом году?'],['How is my business doing?','என் தொழில் எப்படி நடக்கிறது?','मेरा कारोबार कैसा चल रहा है?','كيف حال عملي؟','Как идут мои дела?'],['Will I run out of cash?','என் பணம் தீர்ந்துவிடுமா?','क्या मेरा कैश ख़त्म हो जाएगा?','هل سينفد النقد لدي؟','Не закончатся ли у меня деньги?']
