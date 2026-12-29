@@ -5,6 +5,8 @@ const OUT = (process.env.RB_OUT || '/home/claude/rb') + '/out62'; fs.mkdirSync(O
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  FAIL', m); } };
 (async () => {
   const { browser, page, errors } = await open((process.env.RB_FILE || '/home/claude/rb/index.html'), { viewport:{ width:1366, height:900 } });
+  // The demo ID and visa expire on 28 December 2026. Test the advance warning before that day.
+  await page.clock.setFixedTime(new Date('2026-12-21T09:00:00Z'));
   page.on('dialog', d => d.accept().catch(()=>{}));
   await page.evaluate(async () => {
     __fsStore.users = { u1:{ id:'u1', name:'Santhosh Kumar', username:'santhosh', role:'user', plan:'paid', planExpiry:'2027-12-01' } }; currentUser = { ...__fsStore.users.u1, isAdmin:false };
