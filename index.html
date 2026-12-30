@@ -53970,23 +53970,34 @@ function alterLedgerModal(){
     </div>
   `;
 }
+// The one check behind both boxes below. The password belongs to the email address of the signed-in account: that is the made-up
+// username address only for old accounts, so it is never built from the username. An account without a password confirms with Google.
+const pwByGoogle = () => { const p = gpwProviders(fbAuth.currentUser); return p.includes('google.com') && !p.includes('password'); };
+async function pwAgain(pw){
+  const u = fbAuth.currentUser; if(!u || !currentUser || u.uid!==currentUser.id) throw Object.assign(new Error('Please sign in again first.'), { code:'rb/sign-in-first' });
+  await ts2Run(() => pwByGoogle() ? u.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider()) : u.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(u.email || usernameToEmail(currentUser.username), pw)));
+}
+function pwAgainError(e){
+  const c = String((e && e.code) || ''); if(c==='auth/two-step-cancelled') return 'The 6-digit code is needed too — try again.';
+  if(/popup|user-mismatch/.test(c)) return gpwLinkErrorText(e); return !c || /wrong-password|invalid-credential|invalid-login-credentials|user-not-found/.test(c) ? 'Incorrect password — try again.' : authErrorMessage(e, false);
+}
 // Confirms a ledger deletion by re-checking the signed-in Admin/Support user's own login password
 // against Firebase Auth (reauthenticateWithCredential) before the delete actually runs -- this is
 // the one irreversible action on the Ledgers tab, so it gets its own step-up-auth prompt rather
 // than a plain window.confirm().
 function deleteLedgerPasswordModal(){
-  const l = ledgerOf(ledgerDeleteConfirmId);
+  const l = ledgerOf(ledgerDeleteConfirmId), g = pwByGoogle();
   if(!l) return '';
   return `
     <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
       <div class="modal-card" style="width:420px;">
         <div class="panel-head"><h2>Confirm Deletion</h2><button class="btn secondary small" id="modalClose" type="button" aria-label="Close">✕</button></div>
         <div class="panel-body">
-          <p style="margin-top:0;">You're about to permanently delete <strong>${escapeHtml(l.name)}</strong>. Enter your login password to confirm — this action is limited to Admin/Support accounts.</p>
-          <div class="field"><label>Your Password</label><input type="password" id="deleteLedgerPasswordInput" autocomplete="current-password" placeholder="Login password" autofocus></div>
+          <p style="margin-top:0;">You're about to permanently delete <strong>${escapeHtml(l.name)}</strong>.${g ? '' : ' Enter your login password to confirm — this action is limited to Admin/Support accounts.'}</p>
+          ${g ? '' : `<div class="field"><label for="deleteLedgerPasswordInput">Your Password</label><input type="password" id="deleteLedgerPasswordInput" autocomplete="current-password" placeholder="Login password" autofocus></div>`}
           ${ledgerDeletePasswordError ? `<p style="color:var(--debit,#B3261E);font-size:13px;margin:2px 0 8px;">${escapeHtml(ledgerDeletePasswordError)}</p>` : ''}
           <div style="display:flex;gap:8px;">
-            <button class="btn danger" id="deleteLedgerPasswordSubmit" type="button" ${ledgerDeletePasswordBusy?'disabled':''}>${ledgerDeletePasswordBusy?'Checking…':'Delete Ledger'}</button>
+            <button class="btn danger" id="deleteLedgerPasswordSubmit" type="button" ${ledgerDeletePasswordBusy?'disabled':''}>${ledgerDeletePasswordBusy?'Checking…':g?'Continue with Google':'Delete Ledger'}</button>
             <button class="btn secondary" id="deleteLedgerPasswordCancel" type="button">Cancel</button>
           </div>
         </div>
@@ -54011,7 +54022,7 @@ function requireStepUp(actionLabel, onConfirmed){
 }
 function stepUpVerifyModal(){
   if(!stepUpPending) return '';
-  const hasPasskey = webauthnSupported() && !!getStoredPasskey(currentUser.id);
+  const g = pwByGoogle(), hasPasskey = webauthnSupported() && !!(getStoredPasskey(currentUser.id) || !g && getStoredPasskeyLogin(currentUser.id));
   return `
     <div class="modal-overlay" id="modalOverlayBg" role="dialog" aria-modal="true">
       <div class="modal-card" style="width:420px;">
@@ -54020,12 +54031,12 @@ function stepUpVerifyModal(){
           <p style="margin-top:0;">This is a sensitive action — <strong>${escapeHtml(stepUpPending.actionLabel)}</strong>. Verify your identity to continue.</p>
           ${hasPasskey ? `
           <button class="btn" id="stepUpPasskeyBtn" type="button" style="width:100%;margin-bottom:10px;" ${stepUpBusy?'disabled':''}>🔒 Verify with Passkey</button>
-          <p class="muted" style="font-size:12px;text-align:center;margin:-4px 0 12px;">or verify with your password instead</p>
+          ${g ? '' : '<p class="muted" style="font-size:12px;text-align:center;margin:-4px 0 12px;">or verify with your password instead</p>'}
           ` : ''}
-          <div class="field"><label>Your Password</label><input type="password" id="stepUpPasswordInput" autocomplete="current-password" placeholder="Login password" ${hasPasskey?'':'autofocus'}></div>
+          ${g ? '' : `<div class="field"><label for="stepUpPasswordInput">Your Password</label><input type="password" id="stepUpPasswordInput" autocomplete="current-password" placeholder="Login password" ${hasPasskey?'':'autofocus'}></div>`}
           ${stepUpPasswordError ? `<p style="color:var(--debit,#B3261E);font-size:13px;margin:2px 0 8px;">${escapeHtml(stepUpPasswordError)}</p>` : ''}
           <div style="display:flex;gap:8px;margin-top:4px;">
-            <button class="btn" id="stepUpPasswordSubmit" type="button" ${stepUpBusy?'disabled':''}>${stepUpBusy?'Checking…':'Verify with Password'}</button>
+            <button class="btn" id="stepUpPasswordSubmit" type="button" ${stepUpBusy?'disabled':''}>${stepUpBusy?'Checking…':g?'Continue with Google':'Verify with Password'}</button>
             <button class="btn secondary" id="stepUpCancelBtn" type="button">Cancel</button>
           </div>
         </div>
@@ -54060,7 +54071,9 @@ function wireStepUpVerifyModal(){
     stepUpBusy = true;
     stepUpPasswordError = '';
     renderCurrentScreen();
-    const ok = await verifyQuickUnlockPasskey(currentUser.id);
+    let ok = false; const p = stepUpPending; // an account that signs in with a passkey never saw its password: the passkey gives it
+    if(getStoredPasskey(currentUser.id)) ok = await verifyQuickUnlockPasskey(currentUser.id); else try{ const pw = await unwrapPasskeyLoginPassword(getStoredPasskeyLogin(currentUser.id)); if(pw){ await pwAgain(pw); ok = true; } }catch(e){ console.warn(e); }
+    if(stepUpPending!==p) return;
     if(ok){ finishStepUp(); return; }
     stepUpBusy = false;
     stepUpPasswordError = 'Passkey verification failed — try again, or verify with your password instead.';
@@ -54069,21 +54082,21 @@ function wireStepUpVerifyModal(){
   const submitPassword = async ()=>{
     const pwInput = document.getElementById('stepUpPasswordInput');
     const pw = pwInput ? pwInput.value : '';
-    if(!pw){ stepUpPasswordError = 'Enter your login password'; renderCurrentScreen(); return; }
+    if(!pw && !pwByGoogle()){ stepUpPasswordError = 'Enter your login password'; renderCurrentScreen(); return; }
+    const p = stepUpPending;
     stepUpBusy = true;
     stepUpPasswordError = '';
     renderCurrentScreen();
     try{
-      const email = usernameToEmail(currentUser.username);
-      const credential = firebase.auth.EmailAuthProvider.credential(email, pw);
-      await ts2Run(() => fbAuth.currentUser.reauthenticateWithCredential(credential));
+      await pwAgain(pw);
     }catch(e){
+      if(stepUpPending!==p) return;
       stepUpBusy = false;
-      stepUpPasswordError = e && e.code==='auth/two-step-cancelled' ? 'The 6-digit code is needed too — try again.' : 'Incorrect password — try again.';
+      stepUpPasswordError = pwAgainError(e);
       renderCurrentScreen();
       return;
     }
-    finishStepUp();
+    if(stepUpPending===p) finishStepUp(); // closed while it was checking: the action does not run
   };
   document.getElementById('stepUpPasswordSubmit')?.addEventListener('click', submitPassword);
   document.getElementById('stepUpPasswordInput')?.addEventListener('keydown', (e)=>{ if(e.key==='Enter') submitPassword(); });
@@ -71184,9 +71197,10 @@ function attachHandlers(){
       const id = ledgerDeleteConfirmId;
       const l = ledgerOf(id);
       if(!l){ modal = null; render(); return; }
+      const cid = (currentCompany || {}).id, gone = () => modal!=='deleteLedgerPassword' || ledgerDeleteConfirmId!==id || (currentCompany || {}).id!==cid;
       const pwInput = document.getElementById('deleteLedgerPasswordInput');
       const pw = pwInput ? pwInput.value : '';
-      if(!pw){ ledgerDeletePasswordError = 'Enter your login password'; render(); return; }
+      if(!pw && !pwByGoogle()){ ledgerDeletePasswordError = 'Enter your login password'; render(); return; }
       if(!currentUser || !currentUser.isAdmin){
         toast('Deleting a ledger is limited to Admin/Support accounts.');
         modal = null; render(); return;
@@ -71195,15 +71209,15 @@ function attachHandlers(){
       ledgerDeletePasswordError = '';
       render();
       try{
-        const email = usernameToEmail(currentUser.username);
-        const credential = firebase.auth.EmailAuthProvider.credential(email, pw);
-        await ts2Run(() => fbAuth.currentUser.reauthenticateWithCredential(credential));
+        await pwAgain(pw);
       }catch(e){
+        if(gone()) return;
         ledgerDeletePasswordBusy = false;
-        ledgerDeletePasswordError = e && e.code==='auth/two-step-cancelled' ? 'The 6-digit code is needed too — try again.' : 'Incorrect password — try again.';
+        ledgerDeletePasswordError = pwAgainError(e);
         render();
         return;
       }
+      if(gone()) return; // closed while it was checking: nothing is deleted
       const idx = state.ledgers.findIndex(x=>x.id===id);
       state.ledgers = state.ledgers.filter(x=>x.id!==id);
       if(window._selectedLedger===id) window._selectedLedger = state.ledgers[0] && state.ledgers[0].id;
@@ -75078,7 +75092,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h159 · 30 Dec 2026';
+const RB_BUILD = 'h160 · 30 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -122858,6 +122872,11 @@ The new company is still empty; you can restore into it again or delete it.|ப�
 The books as they are now could not be copied, so nothing was changed.|இப்போதைய கணக்குகளை நகலெடுக்க முடியவில்லை; எனவே எதுவும் மாறவில்லை.|अभी के बही-खातों की प्रति नहीं बन सकी, इसलिए कुछ नहीं बदला।
 Name of the new company|புதிய நிறுவனத்தின் பெயர்|नई कंपनी का नाम
 Everyone|அனைவரும்|सभी
+Google confirmation was closed — please try again.|Google உறுதிப்படுத்தல் மூடப்பட்டது — மீண்டும் முயற்சிக்கவும்.|Google की पुष्टि बंद हो गई — फिर कोशिश करें।
+Please choose the same Google account you signed in with.|நீங்கள் உள்நுழைந்த அதே Google கணக்கைத் தேர்ந்தெடுக்கவும்.|वही Google खाता चुनें जिससे आपने साइन इन किया था।
+Your browser blocked the Google window — allow pop-ups for this site and try again.|உங்கள் உலாவி Google சாளரத்தைத் தடுத்தது — இந்தத் தளத்திற்குப் பாப்-அப்களை அனுமதித்து மீண்டும் முயற்சிக்கவும்.|ब्राउज़र ने Google की विंडो रोक दी — इस साइट के लिए पॉप-अप की अनुमति दें और फिर कोशिश करें।
+Too many attempts — please wait a moment and try again.|பல முறை முயன்றுள்ளீர்கள் — சிறிது நேரம் காத்திருந்து மீண்டும் முயற்சிக்கவும்.|बहुत बार कोशिश हुई — थोड़ा रुककर फिर कोशिश करें।
+Could not reach the server — check your internet connection.|சேவையகத்தை அடைய முடியவில்லை — இணைய இணைப்பைச் சரிபார்க்கவும்.|सर्वर तक नहीं पहुँच सके — इंटरनेट कनेक्शन जाँचें।
 Enter your password.|உங்கள் கடவுச்சொல்லை உள்ளிடுங்கள்.|अपना पासवर्ड डालें।
 {a} minutes|{a} நிமிடங்கள்|{a} मिनट
 Company sign-out time, password checks and shorter numbers|நிறுவன வெளியேறும் நேரம், கடவுச்சொல் சரிபார்ப்பு, சுருக்கிய எண்கள்|कंपनी का साइन-आउट समय, पासवर्ड की जाँच और छोटे दिखने वाले नंबर
@@ -123763,6 +123782,11 @@ buildFullCompanyBackup = (o => async function(){ const d = await o.apply(this, a
 
 (() => { // h159 words
   const T = [
+    ['Google confirmation was closed — please try again.','أُغلق تأكيد Google. حاول مرة أخرى.','Окно подтверждения Google закрыто. Попробуйте ещё раз.'],
+    ['Please choose the same Google account you signed in with.','اختر حساب Google نفسه الذي سجّلت الدخول به.','Выберите тот же аккаунт Google, с которым вы вошли.'],
+    ['Your browser blocked the Google window — allow pop-ups for this site and try again.','حظر المتصفح نافذة Google. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مرة أخرى.','Браузер заблокировал окно Google. Разрешите всплывающие окна для этого сайта и попробуйте ещё раз.'],
+    ['Too many attempts — please wait a moment and try again.','محاولات كثيرة. انتظر قليلًا ثم حاول مرة أخرى.','Слишком много попыток. Подождите немного и попробуйте снова.'],
+    ['Could not reach the server — check your internet connection.','تعذر الوصول إلى الخادم. تحقق من اتصال الإنترنت.','Не удалось связаться с сервером. Проверьте интернет-соединение.'],
     ['Company sign-out time, password checks and shorter numbers','وقت الخروج لكل شركة، والتحقق بكلمة المرور، وأرقام مختصرة','Время выхода для компании, проверка пароля и сокращённые номера'],
     ['You can set how long your company stays open without activity, from 5 to 60 minutes, in the company details. Before a restore or a backup without a lock, the app asks for your password again. People you invite see only the last digits of bank and tax numbers.','يمكنك تحديد مدة بقاء شركتك مفتوحة دون نشاط، من 5 إلى 60 دقيقة، في بيانات الشركة. وقبل الاستعادة أو نسخة بلا قفل يطلب التطبيق كلمة مرورك مجددًا. ومن تدعوهم يرون الأرقام الأخيرة فقط من أرقام البنوك والضرائب.','В данных компании можно задать, сколько она остаётся открытой без действий: от 5 до 60 минут. Перед восстановлением или копией без защиты приложение снова спрашивает пароль. Приглашённые люди видят только последние цифры банковских и налоговых номеров.'],
     ['Sign out after','الخروج بعد','Выходить через'],
