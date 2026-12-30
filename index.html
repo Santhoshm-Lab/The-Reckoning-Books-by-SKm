@@ -17981,13 +17981,28 @@ function historySnapshot(){
     isRoot: false,
     screen,
     view: screen==='app' ? view : null,
+    report: screen==='app' && view==='reports' ? reportsSelected : null, // h166: which report, not only "Reports"
     authMode: screen==='login' ? authMode : null,
     companyId: currentCompany ? currentCompany.id : null
   };
 }
+// h166: the same place is never kept twice (Back would seem to do nothing), and while Back itself is at work the
+// entry it arrived at is corrected, not followed by a new one.
+let rbGoingBack = 0;
+const rbSamePlace = (a, b) => !!a && !!b && ['screen', 'view', 'report', 'authMode', 'companyId'].every(k => (a[k] || null)===(b[k] || null));
+function keepHistory(){ const s = history.state; try{ history.replaceState(Object.assign(historySnapshot(), { isRoot:!!(s && s.isRoot) }), '', rbPlaceUrl()); }catch(e){} }
 function pushHistory(){
-  try{ history.pushState(historySnapshot(), '', rbPlaceUrl()); }catch(e){}
+  const s = history.state;
+  if(rbGoingBack || (s && !s.isRoot && rbSamePlace(s, historySnapshot()))){ keepHistory(); return; }
+  try{
+    if(s && s.screen==='app' && rbLastY!==null) history.replaceState(Object.assign({}, s, { y:rbLastY }), '', location.href); // Back returns to the same spot
+    history.pushState(historySnapshot(), '', rbPlaceUrl()); rbLastY = null;
+    history.scrollRestoration = screen==='app' ? 'manual' : 'auto';
+  }catch(e){}
 }
+// how far down the screen was read; the next screen, drawn before its step is kept, does not count
+let rbLastY = null;
+window.addEventListener('scroll', () => { if(screen==='app' && !rbGoingBack && rbSamePlace(history.state, historySnapshot())) rbLastY = Math.round(window.scrollY); }, { passive:true });
 async function restoreHistorySnapshot(snap){
   if(!snap){ const p = rbPlaceOf(location.hash); if(p && screen==='app' && currentCompany){ rbGoPlace(p); return; } pushHistory(); return; }
   if(snap.isRoot){
@@ -18015,8 +18030,10 @@ async function restoreHistorySnapshot(snap){
     }
     screen = 'app';
     view = snap.view || 'dashboard';
+    if(view==='reports') reportsSelected = typeof snap.report==='string' ? snap.report : null;
     modal = null;
     render();
+    rbLastY = null; window.scrollTo({ top:snap.y || 0, behavior:'instant' });
   } else if(snap.screen==='gateway'){
     screen = 'gateway';
     modal = null;
@@ -37386,7 +37403,7 @@ function abRunAction(a, x){
   if(typeof abR7Act === 'function' && abR7Act(a, x)) return;
   const small = window.innerWidth < 700;
   if(x.act === 'tab'){ if(small) qaOpen = false; modal = null; goToTab(x.arg); render(); }
-  else if(x.act === 'report'){ if(small) qaOpen = false; modal = null; if(view !== 'reports') goToTab('reports'); reportsSelected = x.arg; render(); window.scrollTo(0, 0); }
+  else if(x.act === 'report'){ if(small) qaOpen = false; modal = null; const from = view; if(view !== 'reports') goToTab('reports'); reportsSelected = x.arg; render(); if(from !== 'reports' && view==='reports') keepHistory(); window.scrollTo(0, 0); }
   else if(x.act === 'party'){ partyDetailLedgerId = x.arg; modal = 'partyDetail'; render(); }
   else if(x.act === 'ledger'){ ledgerDetailId = x.arg; modal = 'ledgerDetail'; render(); }
   else if(x.act === 'modal'){ modal = x.arg; render(); }
@@ -75069,7 +75086,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h165 · 30 Dec 2026';
+const RB_BUILD = 'h166 · 30 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -113384,10 +113401,17 @@ function rbPlaceHash(){ return screen==='app' && currentCompany ? '#/' + view + 
 function rbPlaceUrl(){ const h = rbPlaceHash(); return h ? location.pathname + location.search + h : /^#\//.test(location.hash) ? location.pathname + location.search : location.href; }
 // '#/daybook' or '#/reports/<report>'; anything else is not one of ours
 function rbPlaceOf(h){ const m = /^#\/([a-z]+)(?:\/([\w-]+))?$/.exec(h || ''); return m && SIDEBAR_MODULE_LABELS[m[1]] ? { v:m[1], r:m[1]==='reports' && m[2] && REPORT_CARDS.some(c => c.id===m[2]) ? m[2] : null } : null; }
-function rbGoPlace(p){ if(view!==p.v) goToTab(p.v); if(p.r && view==='reports'){ reportsSelected = p.r; render(); } }
+function rbGoPlace(p){ if(view!==p.v) goToTab(p.v); if(p.v==='reports' && view==='reports' && reportsSelected!==p.r){ reportsSelected = p.r; render(); keepHistory(); } }
+// h166: every change of screen or report is a step for Back, whichever button made it. Most buttons only draw the new screen.
+restoreHistorySnapshot = (o => async function(){
+  rbGoingBack++;
+  try{ return await o.apply(this, arguments); }
+  finally{ rbGoingBack--; if(!rbGoingBack && screen==='app' && currentCompany && !rbSamePlace(history.state, historySnapshot())) keepHistory(); } // the screen may lead elsewhere, for example without access
+})(restoreHistorySnapshot);
+function rbStepKeep(){ const s = history.state; if(!rbGoingBack && screen==='app' && currentCompany && s && s.screen==='app' && s.companyId===currentCompany.id && !rbSamePlace(s, historySnapshot())) pushHistory(); }
 let rbStartPlace = rbPlaceOf(location.hash), rbTitleT = 0;
 function rbTitlePaint(){
-  rbTitleT = 0; const n = 'The Reckoning Books'; let t = RB_TITLE;
+  rbTitleT = 0; rbStepKeep(); const n = 'The Reckoning Books'; let t = RB_TITLE;
   if(screen==='app' && currentCompany) t = `${rekoT(rbPlaceName())} · ${currentCompany.name} · ${n}`; else if(screen==='gateway') t = `${rekoT('Companies')} · ${n}`; else if(screen==='login') t = `${authMode==='signup' ? 'Create your account' : 'Log in'} · ${n}`;
   if(!/^✓ /.test(document.title) && document.title!==t) document.title = t;
   if(screen==='app' || screen==='gateway'){ const u = rbPlaceUrl(), at = location.pathname + location.search + location.hash; if(u!==at && u!==location.href) try{ history.replaceState(history.state, '', u); }catch(e){} }
