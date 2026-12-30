@@ -41,6 +41,9 @@ async function open(file, opts = {}) {
   if (opts.realJs) { await page.waitForLoadState('load'); await page.evaluate(() => typeof rbLibs === 'function' ? rbLibs(true) : 0); } // these libraries load in the background
   // the released form comes in parts (tools/split.js): tests start with the shared ones here; verify_h121_parts.js (opts.parts) checks how they arrive
   if (!opts.parts) await page.evaluate(() => typeof __rbWant === 'function' ? Promise.all([__rbWant('rest'), __rbWant('words'), __rbWant('tahi')]).then(() => {}) : undefined).catch(() => {});
+  // Before a restore or a copy without a lock the app asks for the password again. The tests' stand-in for Google knows no passwords, so the answer is yes
+  // here; verify_h159_sign_in_privacy.js (opts.prove) checks the question itself.
+  if (!opts.prove) await page.evaluate(() => { try { rbProve = async () => true; } catch (e) {} }).catch(() => {});
   if (opts.waitFor) { await page.waitForFunction(opts.waitFor, null, { timeout: 30000 }); return { browser, ctx, page, errors }; }
   try { await page.waitForFunction(() => typeof renderGateway === 'function' && typeof screen !== 'undefined' && screen !== 'loading', null, { timeout: 30000 }); } catch (e) { console.log('LOAD FAIL', errors.slice(0, 8), await page.evaluate(() => [typeof renderGateway, String(typeof screen === 'string' ? screen : 'obj')]).catch(x => x.message)); throw e; }
   return { browser, ctx, page, errors };
