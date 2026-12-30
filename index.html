@@ -75055,7 +75055,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h162 · 30 Dec 2026';
+const RB_BUILD = 'h163 · 30 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -107536,8 +107536,16 @@ function rbWorkSources(){
     ['GST','GSTN taxpayer welcome kit','https://tutorial.gst.gov.in/downloads/news/welcome_kit_for_new_taxpyers.pdf']
   ];
 }
+// h163: the official link answers only a question about the official source. "Deducted at source", "reference number" and
+// "source of the GST figure" are questions about the books. Without the word official, no other word may be left over.
+const RB_REF_FILL = new Set('source sources reference references official guidance link links rule rules law laws act for of on to in the a an and is are what which where who can i find show me give tell please india indian gst gstr gstr2b 2b 2 b tds tcs roc mca msme irn e invoice invoices invoicing einvoice einvoicing'.split(' '));
+function rbAsksSource(q){
+  const t=String(q).toLowerCase();
+  if(!/\b(sources?|references?|official (guidance|links?))\b/.test(t) || /\b(source|reference)s? (no|nos|number|numbers|id|code)\b/.test(t) || /\bat source\b/.test(t)) return false;
+  return /\bofficial\b/.test(t) || (t.match(/[a-z0-9]+/g)||[]).every(w=>RB_REF_FILL.has(w));
+}
 function rbIndiaQuestion(q){
-  if(!/\b(source|reference|official guidance|official link)\b/i.test(q)) return null;
+  if(!rbAsksSource(q)) return null;
   const k = /2[ -]?b\b/i.test(q)?0:/e[ -]?invoic|\birn\b/i.test(q)?1:/\btds\b/i.test(q)?2:/\b(roc|mca)\b/i.test(q)?3:/msme/i.test(q)?4:/\bgst\b/i.test(q)?5:-1;
   if(k<0) return null;
   const [title,ref,url]=rbWorkSources()[k];
@@ -107581,13 +107589,28 @@ function rbYearLedger(vs,ledgers){
   }
   return {debit:debit/100,credit:credit/100,exceptions};
 }
+// h163: output tax paid from the bank or set off against input credit is settled, not a difference between the books and
+// the returns. A voucher counts as settled only when all it credits is cash, bank, a tax ledger or an advance paid.
+function rbGstSettled(x,ledgers){
+  if(!x.setoff) return false;
+  return (x.v.entries||[]).every(e=>{
+    if(!((Number(e.cr)||0)>(Number(e.dr)||0)) || GST_LEDGER_IDS.has(e.ledgerId)) return true;
+    let g=groupOf(ledgers.get(e.ledgerId)?.group);
+    for(let i=0;g && i<20;i++){
+      if(['bank','bankod','cash','duties','loanadv','ca'].includes(g.id)) return true;
+      if(GROUPS.some(b=>b.id===g.id && !['cap','curl','loan'].includes(b.id))) return false;
+      g=groupOf(g.parent);
+    }
+    return false;
+  });
+}
 function rbYearBook(y){
   if(!rbYearAllowed() || !Number.isInteger(y) || y<2017 || y>9998) throw new Error('Check company and year');
   const co=currentCompany,fy=inxTyLabel(y), B=inxB(fy), today=cosToday(), at=B.end<today?B.end:today;
   const inYear=d=>d>=B.start && d<=B.end, vs=state.vouchers.filter(v=>inYear(v.date));
   const lines=[], sheets={}, failures=[], checks=[], sheet=(name,headers,rows)=>sheets[name]=[headers,...rows];
   function run(name,fn){ try{fn();}catch(err){failures.push(name);console.warn('Annual review',name,err.name);} }
-  const result=(area,test,value,note)=>checks.push([area,test,value,note]);
+  const result=(area,test,value,note)=>checks.push([RB_WORK_AREA[area]||area,test,value,note]);
   const months=Array.from({length:12},(_,i)=>aiAddMonths(y+'-04',i));
   const led=rbYearLedger(vs,state.ledgers);
   result('9H','Debit less credit',r2(led.debit-led.credit),'Voucher movements only');
@@ -107595,21 +107618,22 @@ function rbYearBook(y){
   sheet('Voucher review',['Date','Type','ID','Debit','Credit','Next step'],led.exceptions);
   const settings=gstccSettings();
   run('GST',()=>{
-    const periods=[], issues=[],hsn=[], codes=new Set();
+    const periods=[], issues=[],hsn=[], codes=new Set(), byId=new Map(state.ledgers.map(l=>[l.id,l]));
     for(const m of months){
       const d=gstReturnData(gstPeriodFromKey(m)), g=d.g3b;
       const out=r2(g.t31a.i+g.t31a.c+g.t31a.s+g.t31b.i);
-      periods.push([m,d.books.ledgerTax,d.totals.tax,out,d.books.excludedTax,r2(d.totals.tax-out),r2(g.itc.i+g.itc.c+g.itc.s),r2(g.t31d.i+g.t31d.c+g.t31d.s),g.cashTotal,d.fixCount]);
+      const tax=x=>x.out.c+x.out.s+x.out.i, paid=r2(d.excluded.filter(x=>rbGstSettled(x,byId)).reduce((a,x)=>a+tax(x),0)), rcm=r2(d.rcmRows.reduce((a,x)=>a+x.c+x.s+x.i,0));
+      periods.push([m,d.books.ledgerTax,d.totals.tax,out,d.books.excludedTax,r2(d.totals.tax-out),r2(g.itc.i+g.itc.c+g.itc.s),r2(g.t31d.i+g.t31d.c+g.t31d.s),g.cashTotal,d.fixCount,paid,r2(d.books.excludedTax-paid-rcm)]);
       for(const doc of d.docs) for(const h of doc.hsn||[]) lines.push(['GST',doc.num||doc.id,doc.date,String(h.hsn||''),h.rt]);
       for(const issue of d.issues) issues.push([m,issue.level,issue.title,issue.help]);
       for(const h of d.hsnB2B.concat(d.hsnB2C)){
         hsn.push([m,h.hsn,h.rt,h.txval,h.i,h.c,h.s]);codes.add(h.hsn);
       }
     }
-    sheet('GST monthly',['Month','Ledger output','GSTR-1 draft','3B outward draft','Ledger less 1','1 less 3B','Input','RCM','Cash estimate','Fixes'],periods);
+    sheet('GST monthly',['Month','Ledger output','GSTR-1 draft','3B outward draft','Ledger less 1','1 less 3B','Input','RCM','Cash estimate','Fixes','Paid or set off','Left to check'],periods);
     sheet('GST findings',['Month','Priority','Item','Next step'],issues);
     sheet('HSN and SAC',['Month','Code','Rate','Taxable','IGST','CGST','SGST'],hsn);
-    result('9A','Output differences',periods.filter(r=>r[4]||r[5]).length,'Months. Drafts from books, compare with actual filed returns');
+    result('9A','Output differences',periods.filter(r=>r[11]||r[5]).length,'Months. GST payments, set-offs and reverse charge are left out. Drafts from books, compare with actual filed returns');
     result('9A','HSN and SAC codes',codes.size,'Check rates by supply date, including exports and SEZ');
     const flagged=vs.filter(v=>v.type==='Sales' && gstVoucherTax(v).outTot>0);
     result('9J','Sales with output tax',flagged.length,settings.regType==='composition'||!co.gstin?'Check registration history and bill of supply':'Review changes in registration');
@@ -107770,18 +107794,32 @@ function rbYearBook(y){
   sheet('Scope',['Company','Tax year','Prepared','Build','Limitations'],[[co.name,fy,today,RB_BUILD,'Loaded books only. Estimates, no portal confirmation or professional certification.'],['Incomplete sections',failures.join(', ')||'None reported']]);
   return {checks,sheets,failures,fy,lines};
 }
-function rbWorkValue(x){
-  if(typeof x==='number') return cosE(Number.isFinite(x)?fmt(x):'—');
+// h163: areas in words, and which figures are plain numbers (counts, days, rates, years). Every other number is money.
+const RB_WORK_AREA = { '9A':'GST','9B':'E-invoice','9C':'TDS and TCS','9D':'Income tax','9E':'Payroll','9F':'Company filings','9G':'MSME','9H':'Accounts','9I':'Controls','9J':'GST','9K':'State rules','Finance':'Planning' };
+const RB_WORK_PLAIN = {
+  'GST monthly':['Fixes'],'HSN and SAC':['Rate'],'ISD':['Invoices'],'Withholding':['Quarter','Rows','Flags'],'Withholding review':['Quarter'],'Depreciation':['Rate'],'Payroll':['Slips'],
+  'Bonus':['Days'],'Leave today':['Opening','Accrued','Taken','Balance'],'MSME':['Age'],'Statements':['Start year'],'Rate review':['Recorded %','Reference %']
+};
+const RB_WORK_COUNT = new Set(['Voucher exceptions','Output differences','HSN and SAC codes','Sales with output tax','Input review','Document checks','Quarter differences','Payroll flags','ROC deadlines tracked','Edit evidence gaps','Budget lines']);
+function rbWorkValue(x,head,row,sheet){
+  if(typeof x==='number'){
+    if(!Number.isFinite(x)) return '—';
+    if(head==='Start year') return String(x);
+    if(sheet==='Review' ? RB_WORK_COUNT.has(row[1]) : (RB_WORK_PLAIN[sheet]||[]).includes(head)) return cosE((x<0?'−':'')+Math.abs(x).toLocaleString(rbNumLocale(),{maximumFractionDigits:4}));
+    return cosE(fmtN(x)); // keeps the minus sign: credit balances and shortfalls
+  }
   if(/^\d{4}-\d{2}-\d{2}$/.test(String(x))) return cosE(rbDate(x));
   if(/^\d{4}-\d{2}$/.test(String(x))) return cosE(rbMon(x));
   return cosE(String(x??''));
 }
+function rbWorkAreaName(a){const p={'Controls':['கட்டுப்பாடுகள்','नियंत्रण'],'State rules':['மாநில விதிகள்','राज्य नियम'],'Planning':['திட்டமிடல்','योजना']}[a];return p?rbYearText(a,p[0],p[1]):a;}
+function rbWorkCells(name,head,rows){return rows.map(row=>row.map((x,i)=>rbWorkValue(x,head[i],row,name)));}
 function rbWorkExport(data,mode){
   if(!rbYearAllowed()) return;
   const file='India-review-'+data.fy;
   const sheets=Object.entries(data.sheets).reverse();
   if(mode==='print'){
-    inxPrint(file,sheets.map(([n,rows])=>'<h2>'+cosE(n)+'</h2>'+inxTable(rows[0].map(cosE),rows.slice(1).map(row=>row.map(rbWorkValue)))).join('')); return;
+    inxPrint(file,sheets.map(([n,rows])=>'<h2>'+cosE(n)+'</h2>'+inxTable(rows[0].map(cosE),rbWorkCells(n,rows[0],rows.slice(1)))).join('')); return;
   }
   if(mode==='excel' && typeof XLSX!=='undefined'){
     const wb=XLSX.utils.book_new();
@@ -107848,7 +107886,7 @@ function rbControlWire(box,data,valid){
       if(!valid()) return;
       const rows=rbControlCompare(data,text),bad=rows.slice(1).filter(r=>r[5]==='Investigate'),missing=rows.slice(1).filter(r=>r[5]==='Missing');
       data.sheets['Control totals']=rows;
-      target.innerHTML='<p>'+tr('Differences','வேறுபாடுகள்','अंतर')+' '+bad.length+' · '+tr('Missing','விடுபட்டவை','अनुपलब्ध')+' '+missing.length+'</p>'+inxTable(rows[0],[...bad,...missing,...rows.slice(1).filter(r=>r[5]==='Agrees')].map(row=>row.map(rbWorkValue)),{cards:true});
+      target.innerHTML='<p>'+tr('Differences','வேறுபாடுகள்','अंतर')+' '+bad.length+' · '+tr('Missing','விடுபட்டவை','अनुपलब्ध')+' '+missing.length+'</p>'+inxTable(rows[0],[...bad,...missing,...rows.slice(1).filter(r=>r[5]==='Agrees')].map(row=>row.map(x=>rbWorkValue(x))),{cards:true});
     }catch(e){if(valid()) target.textContent=tr('Check the original CSV headings, company, year, duplicate rows and amounts.','CSV தலைப்புகள், நிறுவனம், ஆண்டு, நகல்கள் மற்றும் தொகைகளைச் சரிபார்க்கவும்.','CSV के शीर्षक, कंपनी, वर्ष, दोहरी पंक्तियाँ और राशि जाँचें।');}
     finally{file.disabled=false;}
   };
@@ -107902,7 +107940,7 @@ function rbQrWire(box,data,valid){
       if(!valid()) return;
       const head=['Date','Document','Offline check'];
       data.sheets['Signed QR']=[head,...rows];
-      status.innerHTML=inxTable(head,rows.map(row=>row.map(rbWorkValue)),{cards:true,empty:'No registered documents in this year.'});
+      status.innerHTML=inxTable(head,rows.map(row=>row.map(x=>rbWorkValue(x))),{cards:true,empty:'No registered documents in this year.'});
     }catch(e){if(valid())status.textContent=rbYearText('Check the RSA public key file.','பொது விசையைச் சரிபார்க்கவும்.','सार्वजनिक कुंजी जाँचें।');}
     finally{el.disabled=false;}
   };
@@ -107953,7 +107991,7 @@ function rbRateWire(box,data,valid){
       data.sheets['Rate references']=[rbRateHeader(),...approved];
       data.sheets['Rate review']=results;
       const exceptions=results.slice(1).filter(r=>r[7]!=='Same rate');
-      target.innerHTML='<p>'+tr('Approved rows','ஒப்புதல் வரிகள்','स्वीकृत पंक्तियाँ')+' '+approved.length+' · '+tr('Lines to review','ஆய்வுக்கான வரிகள்','जाँच की पंक्तियाँ')+' '+exceptions.length+' / '+(results.length-1)+'</p>'+inxTable(results[0],exceptions.slice(0,50).map(r=>r.map(rbWorkValue)),{cards:true,empty:'Export to inspect all rows.'});
+      target.innerHTML='<p>'+tr('Approved rows','ஒப்புதல் வரிகள்','स्वीकृत पंक्तियाँ')+' '+approved.length+' · '+tr('Lines to review','ஆய்வுக்கான வரிகள்','जाँच की पंक्तियाँ')+' '+exceptions.length+' / '+(results.length-1)+'</p>'+inxTable(results[0],rbWorkCells('Rate review',results[0],exceptions.slice(0,50)),{cards:true,empty:'Export to inspect all rows.'});
     }catch(e){if(valid()) target.textContent=tr('Check dates, rate, source, reviewer and version in the template.','தேதி, விகிதம், ஆதாரம், மதிப்பாய்வாளர், பதிப்பைச் சரிபார்க்கவும்.','तारीख, दर, स्रोत, समीक्षक और संस्करण जाँचें।');}
     finally{el.disabled=false;}
   };
@@ -107984,8 +108022,8 @@ async function rbRunYear(btn){
       `<details class="cos-det"><summary>${tr("Compare independent totals","தனித் தொகைகளை ஒப்பிடு","स्वतंत्र योग मिलाएँ")}</summary><p>${tr("Fill the final column from filed returns, bank statements or signed accounts. Use rupees without thousands separators. Leave unknown amounts blank. Keep the other columns unchanged.","தாக்கல் செய்த படிவங்கள், வங்கி அல்லது கணக்குகளிலிருந்து கடைசி நிரலில் ரூபாயை மட்டும் உள்ளிடவும். தெரியாத தொகையை காலியாக விடவும்.","अंतिम कॉलम में रिटर्न, बैंक या खातों से रुपये भरें। अज्ञात राशि खाली छोड़ें। बाकी कॉलम न बदलें।")}</p><button type="button" class="btn secondary small" data-rbblank>${tr("CSV template","CSV மாதிரி","CSV नमूना")}</button> <label>${tr("Compare CSV","CSV ஒப்பிடு","CSV मिलाएँ")} <input type="file" accept=".csv" data-rbcompare></label><div data-rbtie></div></details>`+
       `<details class="cos-det"><summary>${tr("Signed QR review","QR கையொப்ப ஆய்வு","QR हस्ताक्षर जाँच")}</summary><p>${tr("Use the trusted IRP public key for these documents. Checks RS256 signatures and invoice details locally. Key authenticity and current cancellation status require separate confirmation.","நம்பகமான IRP பொது விசையுடன் உள்ளூரில் சரிபார்க்கவும். ரத்து நிலையைத் தனியாக உறுதி செய்யவும்.","विश्वसनीय IRP सार्वजनिक कुंजी से स्थानीय जाँच करें। रद्द करने की स्थिति अलग से जाँचें।")}</p><label>RSA public key (SPKI PEM) <input data-rbkey type="file" accept=".pem,.txt"></label><div data-rbkeyresult></div></details>`+
       `<details class="cos-det"><summary>${tr("GST, TDS and TCS rate comparison","GST, TDS, TCS விகித ஒப்பீடு","GST, TDS और TCS दर मिलान")}</summary><p>${tr("Enter a rate per code and date range, version, source URL and reviewer. Only rows marked APPROVED are compared. The app cannot confirm the reviewer’s identity. Check thresholds and exemptions separately. No settings change.","குறியீடு, தேதி, விகிதம், பதிப்பு, ஆதார இணைப்பு, மதிப்பாய்வாளர் ஆகியவற்றை நிரப்பவும். APPROVED வரிகள் மட்டும் ஒப்பிடப்படும். வரம்புகளைத் தனியாகச் சரிபார்க்கவும்.","कोड, तारीख, दर, संस्करण, स्रोत और समीक्षक भरें। सिर्फ APPROVED पंक्तियों का मिलान होगा। सीमाएँ अलग से जाँचें।")}</p><button type="button" class="btn secondary small" data-rbratetemplate>${tr("Rate template","விகித மாதிரி","दर नमूना")}</button> <label>${tr("Compare rates","விகிதங்களை ஒப்பிடு","दर मिलाएँ")} <input type="file" accept=".csv" data-rbrates></label><div data-rbratesout></div></details>`+
-      inxTable(tr(sheets.Review[0],['பிரிவு','அளவீடு','முடிவு','ஆய்வு வழிமுறை'],['क्षेत्र','माप','परिणाम','समीक्षा निर्देश']),checks.map(r=>r.map(rbWorkValue)),{cards:true})+
-      Object.entries(sheets).filter(([n])=>n!=='Review').map(([n,r])=>'<details class="cos-det"><summary>'+cosE(rbPaperName(n))+' · '+(r.length-1)+'</summary>'+inxTable(r[0].map(cosE),r.slice(1,51).map(row=>row.map(rbWorkValue)))+(r.length>51?'<p>First 50 rows. Export for the full list.</p>':'')+'</details>').join('');
+      inxTable(tr(sheets.Review[0],['பிரிவு','அளவீடு','முடிவு','ஆய்வு வழிமுறை'],['क्षेत्र','माप','परिणाम','समीक्षा निर्देश']),rbWorkCells('Review',sheets.Review[0],checks).map(r=>[rbWorkAreaName(r[0]),...r.slice(1)]),{cards:true})+
+      Object.entries(sheets).filter(([n])=>n!=='Review').map(([n,r])=>'<details class="cos-det"><summary>'+cosE(rbPaperName(n))+' · '+(r.length-1)+'</summary>'+inxTable(r[0].map(cosE),rbWorkCells(n,r[0],r.slice(1,51)))+(r.length>51?'<p>First 50 rows. Export for the full list.</p>':'')+'</details>').join('');
     rbControlWire(box,data,valid); rbQrWire(box,data,valid); rbRateWire(box,data,valid);
     box.querySelectorAll('[data-rbpaper]').forEach(el=>el.onclick=()=>{if(valid()) rbWorkExport(data,el.dataset.rbpaper);});
   }catch(e){box.textContent=tr('Could not prepare review','ஆய்வைத் தயாரிக்க முடியவில்லை','समीक्षा तैयार नहीं हुई');console.warn('Annual review',e.name);}
