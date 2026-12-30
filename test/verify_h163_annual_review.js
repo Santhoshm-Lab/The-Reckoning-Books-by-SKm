@@ -29,6 +29,10 @@ const { kit } = require('./h145-kit');
   };
   const s = await read(), R = m => (s.review.find(r => r[1] === m) || [])[2], S = (n, h, i = 0) => { const t = s.sheets[n]; return t && t.rows[i] ? t.rows[i][t.head.indexOf(h)] : 'missing'; };
   const tb = s.sheets['Trial balance'].rows, bal = g => tb.filter(r => r[2] !== '0.00').map(r => r[2]);
+  const groups = r => [...new Set(r.sheets['Trial balance'].rows.map(x => x[1]))].sort();
+  await eq('h165: groups in the trial balance have their full names', ['Bank Accounts', 'Capital Account', 'Cash-in-Hand', 'Current Assets', 'Duties & Taxes', 'Indirect Expenses', 'Purchase Accounts', 'Sales Accounts', 'Sundry Creditors', 'Sundry Debtors'], groups(s));
+  await eq('h165: no group codes in the file', [], () => { const codes = new Set(GROUPS.map(g => g.id)); return rbYearBook(2025).sheets['Trial balance'].slice(1).filter(r => codes.has(r[1])).map(r => r[1]); });
+  await eq('h165: a group that is not known keeps what is stored', 'oldgroup', () => { const l = state.ledgers.find(x => x.id === 'l_rent'), g = l.group; l.group = 'oldgroup'; const r = rbYearBook(2025).sheets['Trial balance'].find(x => x[0] === 'Office Rent')[1]; l.group = g; return r; });
   await eq('trial balance on screen: Sales is a credit', true, tb.some(r => r[2] === '−12,000.00'));
   await eq('trial balance on screen: the customer is a debit', true, tb.some(r => r[2] === '14,160.00'));
   await eq('trial balance on screen adds up to nothing', 0, Math.round(bal().reduce((a, x) => a + (x[0] === '−' ? -1 : 1) * Number(x.replace(/[^\d.]/g, '')), 0) * 100));
@@ -56,7 +60,9 @@ const { kit } = require('./h145-kit');
   // this screen is for Indian companies only, which are offered English, Tamil and Hindi
   for (const lang of ['ta', 'hi']) {
     await page.evaluate(async l => { await rbSetLang(l); }, lang); await page.waitForTimeout(300);
-    const areas = (await read()).review.map(r => r[0]);
+    const now = await read(), areas = now.review.map(r => r[0]);
+    const tb2 = now.sheets[lang === 'ta' ? 'இருப்பாய்வு' : 'ट्रायल बैलेंस'];
+    await eq('h165: group names are translated: ' + lang, [], [...new Set(tb2.rows.map(x => x[1]))].filter(g => /^[A-Za-z &-]+$/.test(g)));
     await eq('area names are translated: ' + lang, [], [...new Set(areas)].filter(a => /^[A-Za-z -]+$/.test(a) && !['GST', 'MSME', 'E-invoice'].includes(a)));
   }
   await page.evaluate(async () => { await rbSetLang('en'); });
