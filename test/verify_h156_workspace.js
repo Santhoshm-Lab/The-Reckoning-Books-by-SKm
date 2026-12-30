@@ -41,6 +41,10 @@ const { open } = require('./harness');
     assert.deepEqual(results,['daybook',true,[140,-35],75,false,false,true]);
     await page.evaluate(()=>goToTab('fos'));
     await page.click('#deskPlan summary');
+    const rate=page.getByRole('slider',{name:'Receipts collected'});
+    await rate.press('ArrowLeft');
+    assert.equal(await rate.getAttribute('aria-valuetext'),'95%');
+    await rate.press('End');
     const original=await page.evaluate(()=>JSON.stringify(aiCash13()));
     await page.fill('#deskCost','100');
     assert.equal(await page.locator('#deskResult b').nth(1).innerText(),await page.evaluate(()=>fosM(r2(aiCash13().weeks[12].close-1300))));
@@ -71,7 +75,7 @@ const { open } = require('./harness');
     const row=page.locator('#sampleRow');
     assert.equal(await row.locator('button button,[role=button] button').count(),0);
     assert.equal(await row.locator('button[data-cal-event-nav]').count(),1);
-    for(const selector of ['[data-cal-event-pay-type]','[data-cal-event-dismiss]']){
+    for(const selector of ['[data-cal-event-nav]','[data-cal-event-pay-type]','[data-cal-event-dismiss]']){
       const hit=await row.locator(selector).evaluate(b=>{
         b.scrollIntoView({block:'center'});
         const r=b.getBoundingClientRect();
