@@ -8902,6 +8902,12 @@ body:has(#diFab) .gw-msg{display:inline-flex}body:has(.rb-bg.fx-gw) #diFab{displ
 .desk-panel::backdrop{background:color-mix(in srgb,var(--ink) 25%,transparent)}
 .desk-panel header,.desk-panel footer,.desk-lines>div,.desk-fields{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .desk-panel header{margin-bottom:12px}
+#bookReview{margin:14px 0;padding:10px}
+#bookReview summary{cursor:pointer;padding:12px 0;font-weight:600}
+#bookReview section{border-top:1px solid var(--border);padding:8px 0}
+#bookReview details{font-size:14px}
+#trComparison .desk-box{margin-block:10px;padding:12px}
+#trComparison .trRow{display:block;white-space:normal;overflow-wrap:anywhere;min-height:44px}
 .desk-panel h2{margin:0;font-size:19px}
 .desk-panel h3{margin:18px 0 8px;font-size:14px}
 .desk-panel footer{border-top:1px solid var(--border);margin-top:16px;padding-top:12px}
@@ -28427,6 +28433,34 @@ function rbTradeSegments(s,end,sep,start,finish){
   return rows.slice(i,j+1);
 }
 
+// Compare a single reference within the loaded register. Never infer settlement.
+function tradeComparisons(entries){
+  const index=new Map(),key=(a,b,n)=>JSON.stringify([a,b,n]);
+  for(const r of entries)if(!r.error&&r.from&&r.to){
+    const k=key(r.from,r.to,r.number);
+    if(!index.has(k))index.set(k,[]);
+    index.get(k).push(r);
+  }
+  const targets={invoice:['order'],dispatch:['order'],payment:['invoice'],credit:['invoice'],debit:['invoice'],ack:['order','invoice','dispatch','payment','credit','debit']};
+  const units=s=>{const [a,b='']=s.replace(/^-/,'').split('.');return BigInt(a+b.padEnd(6,'0'))*(s.startsWith('-')?-1n:1n);};
+  return entries.filter(r=>!r.error&&Object.hasOwn(targets,r.kind)).map(r=>{
+    const result=(status,other=null,review=true)=>({r,status,other,review});
+    if(!r.reference)return result('Missing reference');
+    if(!r.from||!r.to||r.from===r.to)return result('Missing partner');
+    const same=['credit','debit'].includes(r.kind);
+    const hits=(index.get(same?key(r.from,r.to,r.reference):key(r.to,r.from,r.reference))||[]).filter(x=>targets[r.kind].includes(x.kind));
+    if(!hits.length)return result('No matching document');
+    if(hits.length!==1||index.get(key(r.from,r.to,r.number)).filter(x=>x.kind===r.kind).length>1)return result('Multiple matches');
+    const x=hits[0];
+    if(ediMismatch(x)||ediMismatch(r))return result('Check document',x);
+    if(!['invoice','payment'].includes(r.kind))return result('Reference only',x,false);
+    if(!r.currency||!x.currency||!r.amount||!x.amount)return result('Totals unavailable',x);
+    if(r.currency!==x.currency)return result('Different currencies',x);
+    if(units(r.amount)!==units(x.amount))return result('Different amounts',x);
+    return result('Header totals agree',x,false);
+  });
+}
+
 function rbTradeOpen(){
   if(!currentUser||!diOpen||document.querySelector('#rbTrade')) return;
   const parts=dxActiveParts(),tid=parts?.threadId,group=parts?.threadType==='group',topic=dxTopic;
@@ -28487,12 +28521,13 @@ function rbTradeOpen(){
   const opts=arr=>arr.map(x=>'<option value="'+attr(x)+'">'+esc(x)+'</option>').join('');
   function home(){
     recount();
-    main.innerHTML='<div class="trBar"><button id="trNew" class="trGo">＋ New document</button><button id="trImport">Import files</button><input type="file" multiple hidden id="trPick" accept=".json,.xml,.x12,.edi,.edifact,.dat"><button id="trCSV">Export register</button></div>'+
+    main.innerHTML='<div class="trBar"><button id="trNew" class="trGo">＋ New document</button><button id="trImport">Import files</button><input type="file" multiple hidden id="trPick" accept=".json,.xml,.x12,.edi,.edifact,.dat"><button id="trCSV">Export register</button><button id="trMatch">'+esc(rekoT('Match documents'))+'</button></div>'+
       '<div class="trStats">'+['Inbox','Sent','Local','Review'].map(s=>'<button data-stat="'+s+'">'+s+' <b>'+entries.filter(r=>s==='Review'?r.error||duplicate(r)||ediMismatch(r):s===r.side).length+'</b></button>').join('')+'</div>'+
       '<div class="trBar"><input id="trFind" type="search" placeholder="Search documents" aria-label="Search documents"><select id="trSide" aria-label="Direction"><option value="">All documents</option>'+opts(['Inbox','Sent','Local','Review'])+'</select><select id="trKind" aria-label="Document type"><option value="">All types</option>'+opts(Object.values(rbTradeTypes))+'</select><select id="trParty" aria-label="Trading partner"><option value="">All partners ('+partners().length+')</option>'+opts(partners())+'</select></div><div id="trList"></div>';
     $('#trKind').value=itemType;
     $('#trFind').value=query;$('#trParty').value=partner;$('#trSide').value=filter;
     main.querySelectorAll('[data-stat]').forEach(b=>b.onclick=()=>{$('#trSide').value=filter===b.dataset.stat?'':b.dataset.stat;list();});
+    $('#trMatch').onclick=comparison;
     $('#trNew').onclick=()=>edit();
     $('#trImport').onclick=()=>$('#trPick').click();
     $('#trPick').onchange=async e=>{
@@ -28519,6 +28554,25 @@ function rbTradeOpen(){
       '<div class="trEmpty"><b>'+(entries.length?'No matching documents':'Exchange business documents')+'</b><p>'+(entries.length?'Change the search or filters.':'Create orders, invoices, delivery notes, adjustments and payment advice. Import TRB JSON or preview UBL XML, X12 and EDIFACT headers.')+'</p></div>';
     $('#trList').onclick=e=>{const row=e.target.closest('[data-row]');if(row)detail(shown[+row.dataset.row]);};
     status(shown.length+' shown · Loaded conversation only. Download local files before closing the centre. Nothing posts to your books.');
+  }
+  function comparison(){
+    const rows=tradeComparisons(entries), t=k=>esc(rekoT(k));
+    screen(rekoT('Match documents'),'<p>'+t('Compare references, partners and totals. Partial deliveries and payments need review.')+'</p><div class="trBar"><button id="trOnly" aria-pressed="false">'+t('Exceptions only')+' ('+rows.filter(x=>x.review).length+')</button><button id="trExport">'+t('Export comparison')+'</button></div><div id="trComparison"></div>');
+    const brief=r=>[rbTradeTypes[r.kind],r.number,r.from,r.to,r.currency,r.amount].filter(Boolean).join(' · ');
+    let only=false;
+    function paint(){
+      const visible=rows.filter(x=>!only||x.review);
+      $('#trOnly').setAttribute('aria-pressed',String(only));
+      $('#trExport').disabled=!visible.length;
+      $('#trComparison').innerHTML=visible.map(({r,other,status},i)=>'<div class="desk-box"><strong>'+t(status)+'</strong><button class="trRow" data-current="'+i+'">'+esc(brief(r))+'</button>'+(other?'<button class="trRow" data-other="'+i+'">'+esc(brief(other))+'</button>':'<small>'+esc(r.reference)+'</small>')+'</div>').join('')||'<p>'+t('No documents to compare')+'</p>';
+      $('#trComparison').onclick=e=>{
+        const b=e.target.closest('button');if(!b||!valid())return;
+        detail(b.hasAttribute('data-current')?visible[+b.dataset.current].r:visible[+b.dataset.other].other);
+      };
+      $('#trExport').onclick=()=>{if(valid())downloadCSV(['Type','Number','From','To','Currency','Amount','Reference','Related type','Related currency','Related amount',rekoT('Match documents')],visible.map(({r,other,status})=>[r.kind,r.number,r.from,r.to,r.currency,r.amount,r.reference,other?.kind||'',other?.currency||'',other?.amount||'',rekoT(status)]),'edi-comparison.csv');};
+      status(visible.length+' / '+rows.length+' · '+rekoT('Match documents'));
+    }
+    $('#trOnly').onclick=()=>{only=!only;paint();};paint();
   }
   function screen(title,body){
     main.innerHTML='<button id="trBack">‹ Register</button><h3>'+esc(title)+'</h3>'+body;
@@ -32333,6 +32387,7 @@ function abUnderstood(S, a){
   return s;
 }
 function abAnswer(question, ctx){
+  try{const answer=bookReply(question);if(answer)return answer;}catch(e){console.warn('Review unavailable');}
   let S = null, a;
   abCacheKey = ''; // every question works from the books as they are now (an edited voucher keeps the same count)
   try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (rbIsIndia() && rbIndiaQuestion(question)) || (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
@@ -74962,7 +75017,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h156 · 30 Dec 2026';
+const RB_BUILD = 'h157 · 30 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -100061,6 +100116,7 @@ function rbI18nMap(lang){
   if(rbI18nMaps[lang]) return rbI18nMaps[lang];
   const col = lang==='ar' ? 1 : 2, m = new Map();
   for(const r of RB_I18N_DATA){ const t = r[col]; if(t && t!=='=') m.set(r[0], t); }
+  for(const [k,v] of Object.entries(bookWords))m.set(k,v[col-1]);
   return (rbI18nMaps[lang] = m);
 }
 function rbI18nLook(t, lang){
@@ -112833,6 +112889,239 @@ function deskReports(){
   return REPORT_CARDS.filter(c=>['trialBalance','incomeStatement','balanceSheet','cashFlow','budgetVsActual','ratios','cashFlowForecast'].includes(c.id) && !isReportGated(c.id))
     .map(c=>({id:c.id,title:rekoT(rbIsIndia()?c.title:c.title.replace(' (Schedule III)',' (IFRS layout)'))}));
 }
+// Read-only checks over the active company's loaded books.
+Object.assign(RB_TR,{
+ 'Review my books':['கணக்குகளைச் சரிபார்','मेरी बही जाँचें'],
+ 'Loaded entries only. Verify against source documents before making changes.':['ஏற்றப்பட்ட பதிவுகள் மட்டும். மாற்றுவதற்கு முன் மூல ஆவணங்களுடன் சரிபார்க்கவும்.','केवल लोड की गई प्रविष्टियाँ। बदलाव से पहले मूल दस्तावेज़ों से मिलाएँ।'],
+ 'Check both entries against the receipt':['இரண்டு பதிவுகளையும் ரசீதுடன் சரிபார்க்கவும்','दोनों प्रविष्टियाँ रसीद से मिलाएँ'],
+ 'Check the debit and credit lines':['பற்று மற்றும் வரவு வரிகளைச் சரிபார்க்கவும்','डेबिट और क्रेडिट पंक्तियाँ जाँचें'],
+ 'Check ledger assignments':['கணக்குப் பேரேடுகளைச் சரிபார்க்கவும்','खाता चयन जाँचें'],
+ 'Voucher checks':['பதிவு சரிபார்ப்பு','वाउचर जाँच'],
+ 'No exceptions in these checks':['இந்தச் சோதனைகளில் பிழைகள் இல்லை','इन जाँचों में कोई अंतर नहीं'],
+ 'Cash buffer needed for 13 weeks':['13 வாரங்களுக்குத் தேவையான கூடுதல் பணம்','13 सप्ताह के लिए अतिरिक्त नकदी'],
+ 'Estimated from the lowest weekly closing balance':['குறைந்த வார இறுதி இருப்பின் அடிப்படையிலான மதிப்பீடு','सबसे कम साप्ताहिक अंतिम शेष का अनुमान'],
+ 'Current ratio':['நடப்பு விகிதம்','चालू अनुपात'],
+ 'Unreviewed rule changes':['மதிப்பாய்வு செய்யாத விதி மாற்றங்கள்','समीक्षा के लिए नियम बदलाव'],
+ 'Which filings need evidence?':['எந்தத் தாக்கல்களுக்கு ஆதாரம் தேவை?','किन फाइलिंग के लिए प्रमाण चाहिए?'],
+ 'Which rules need review?':['எந்த விதிகளை மதிப்பாய்வு செய்ய வேண்டும்?','किन नियमों की समीक्षा चाहिए?'],
+ 'Recorded rules only. Check the official source.':['பதிவான விதிகள் மட்டும். அதிகாரப்பூர்வ மூலத்தைச் சரிபார்க்கவும்.','केवल दर्ज नियम। आधिकारिक स्रोत जाँचें।'],
+ 'Show more results':['மேலும் முடிவுகள்','और परिणाम दिखाएँ'],
+ 'Match documents':['ஆவணங்களை ஒப்பிடு','दस्तावेज़ मिलाएँ'],
+ 'Compare references, partners and totals. Partial deliveries and payments need review.':['குறிப்புகள், கூட்டாளர்கள் மற்றும் தொகைகளை ஒப்பிடவும். பகுதி விநியோகம் மற்றும் பணம் சரிபார்க்கப்பட வேண்டும்.','संदर्भ, पक्ष और राशि मिलाएँ। आंशिक डिलीवरी और भुगतान जाँचें।'],
+ 'Missing reference':['குறிப்பு இல்லை','संदर्भ नहीं है'],
+ 'Missing partner':['கூட்டாளர் இல்லை','पक्ष अनुपलब्ध'],
+ 'No matching document':['பொருந்தும் ஆவணம் இல்லை','दस्तावेज़ नहीं मिला'],
+ 'Multiple matches':['பல பொருத்தங்கள்','एक से अधिक मिलान'],
+ 'Different currencies':['வெவ்வேறு நாணயங்கள்','अलग मुद्राएँ'],
+ 'Different amounts':['வெவ்வேறு தொகைகள்','अलग राशियाँ'],
+ 'Totals unavailable':['மொத்தம் இல்லை','कुल उपलब्ध नहीं'],
+ 'Check document':['ஆவணத்தைச் சரிபார்','दस्तावेज़ जाँचें'],
+ 'Reference only':['குறிப்பு மட்டும்','केवल संदर्भ'],
+ 'Header totals agree':['மொத்தத் தொகைகள் பொருந்துகின்றன','कुल राशियाँ समान हैं'],
+ 'Export comparison':['ஒப்பீட்டைப் பதிவிறக்கு','तुलना निर्यात करें'],
+ 'Exceptions only':['வேறுபாடுகள் மட்டும்','केवल अंतर'],
+ 'No documents to compare':['ஒப்பிட ஆவணங்கள் இல்லை','तुलना के लिए दस्तावेज़ नहीं हैं']
+});
+const bookWords={
+ "Review my books": [
+  "مراجعة دفاتري",
+  "Проверить учёт"
+ ],
+ "Loaded entries only. Verify against source documents before making changes.": [
+  "القيود المحملة فقط. راجع المستندات الأصلية قبل التعديل.",
+  "Только загруженные записи. Перед изменением сверьте их с первичными документами."
+ ],
+ "Check both entries against the receipt": [
+  "طابق القيدين مع الإيصال",
+  "Сверьте обе записи с квитанцией"
+ ],
+ "Check the debit and credit lines": [
+  "تحقق من المدين والدائن",
+  "Проверьте дебет и кредит"
+ ],
+ "Check ledger assignments": [
+  "تحقق من الحسابات",
+  "Проверьте счета"
+ ],
+ "Voucher checks": [
+  "فحص القيود",
+  "Проверка проводок"
+ ],
+ "No exceptions in these checks": [
+  "لم يظهر اختلاف في هذه الفحوص",
+  "В этих проверках расхождений нет"
+ ],
+ "Cash buffer needed for 13 weeks": [
+  "الاحتياطي النقدي المطلوب لمدة 13 أسبوعًا",
+  "Необходимый денежный резерв на 13 недель"
+ ],
+ "Estimated from the lowest weekly closing balance": [
+  "تقدير من أدنى رصيد في نهاية الأسبوع",
+  "Оценка по минимальному остатку на конец недели"
+ ],
+ "Current ratio": [
+  "نسبة التداول",
+  "Коэффициент текущей ликвидности"
+ ],
+ "Unreviewed rule changes": [
+  "تغييرات القواعد غير المراجعة",
+  "Изменения правил для проверки"
+ ],
+ "Which filings need evidence?": [
+  "ما الإقرارات التي تحتاج إلى إثبات؟",
+  "Для каких отчётов нужны подтверждения?"
+ ],
+ "Which rules need review?": [
+  "ما القواعد التي تحتاج إلى مراجعة؟",
+  "Какие правила нужно проверить?"
+ ],
+ "Recorded rules only. Check the official source.": [
+  "القواعد المسجلة فقط. راجع المصدر الرسمي.",
+  "Только сохранённые правила. Сверьтесь с официальным источником."
+ ],
+ "Show more results": [
+  "عرض المزيد",
+  "Показать ещё"
+ ],
+ "Match documents": [
+  "مطابقة المستندات",
+  "Сопоставить документы"
+ ],
+ "Compare references, partners and totals. Partial deliveries and payments need review.": [
+  "قارن المراجع والأطراف والمجاميع. راجع الدفعات والتسليمات الجزئية.",
+  "Сверьте ссылки, контрагентов и суммы. Проверьте частичные поставки и платежи."
+ ],
+ "Missing reference": [
+  "المرجع مفقود",
+  "Нет ссылки"
+ ],
+ "Missing partner": [
+  "الشريك مفقود",
+  "Нет контрагента"
+ ],
+ "No matching document": [
+  "لا يوجد مستند مطابق",
+  "Документ не найден"
+ ],
+ "Multiple matches": [
+  "عدة مطابقات",
+  "Несколько совпадений"
+ ],
+ "Different currencies": [
+  "عملات مختلفة",
+  "Разные валюты"
+ ],
+ "Different amounts": [
+  "مبالغ مختلفة",
+  "Разные суммы"
+ ],
+ "Totals unavailable": [
+  "المجاميع غير متوفرة",
+  "Нет итогов"
+ ],
+ "Check document": [
+  "تحقق من المستند",
+  "Проверьте документ"
+ ],
+ "Reference only": [
+  "المرجع فقط",
+  "Только ссылка"
+ ],
+ "Header totals agree": [
+  "المجاميع متطابقة",
+  "Итоги совпадают"
+ ],
+ "Export comparison": [
+  "تصدير المقارنة",
+  "Экспорт сравнения"
+ ],
+ "Exceptions only": [
+  "الاستثناءات فقط",
+  "Только расхождения"
+ ],
+ "No documents to compare": [
+  "لا توجد مستندات للمقارنة",
+  "Нет документов для сравнения"
+ ]
+};
+function bookChecks(vouchers,ledgers){
+  const ids=new Set(ledgers.map(l=>l.id)),seen=new Map(),out=[];
+  for(const v of vouchers){
+    if(v.cancelled||v.deleted||v.voided||v.draft)continue;
+    const lines=Array.isArray(v.entries)?v.entries:[];
+    let dr=0,cr=0,bad=!lines.length,missing=false;
+    const signature=[];
+    for(const e of lines){
+      const d=Number(e?.dr??0),c=Number(e?.cr??0);
+      if(!Number.isFinite(d)||!Number.isFinite(c)||d<0||c<0||d&&c)bad=true;
+      if(!e?.ledgerId||!ids.has(e.ledgerId))missing=true;
+      dr+=d;cr+=c;signature.push(JSON.stringify([e?.ledgerId,d,c]));
+    }
+    if(bad||!dr||!Number.isFinite(dr+cr)||r2(dr)!==r2(cr))out.push({v,why:'Check the debit and credit lines'});
+    else if(missing)out.push({v,why:'Check ledger assignments'});
+    else if(v.date&&['Payment','Purchase','Receipt'].includes(v.type)){
+      const key=JSON.stringify([v.type,v.date,signature.sort()]);
+      if(seen.has(key))out.push({v,other:seen.get(key),why:'Check both entries against the receipt'});
+      else seen.set(key,v);
+    }
+  }
+  return out;
+}
+function bookSignal(rules){
+  const rows=rules?cosUnseen(COS_CC()):cosObligations().filter(o=>deskMatch(o,'missing'));
+  return {title:rekoT(rules?'Unreviewed rule changes':'Missing evidence'),rows:rows.map(o=>[rules?o.n:o.title,rules?o.f:o.due,o.law,rules?o.src:''].filter(Boolean).join(' · '))};
+}
+function bookReply(question){
+  if(screen!=='app'||!currentUser||!currentCompany)return null;
+  const q=String(question).trim().toLowerCase().replace(/[?!.।؟]+$/,'');
+  const is=s=>[s,...RB_TR[s],...bookWords[s]].some(t=>t.toLowerCase().replace(/[?!.।؟]+$/,'')===q);
+  const rules=is('Which rules need review?');
+  if(!rules&&!is('Which filings need evidence?'))return null;
+  if(!deskAllowed('cos'))return null;
+  const a=bookSignal(rules);
+  return {kind:'watch',title:a.title,text:[a.title+' · '+a.rows.length,...a.rows.slice(0,5),rules?rekoT('Recorded rules only. Check the official source.'):''].filter(Boolean).join('\n'),sources:['Compliance OS · '+COS_CC()+' · '+cosToday()],actions:[{act:'tab:cos',label:'Compliance OS'}]};
+}
+function paintBookReview(box){
+  const esc=x=>escapeHtml(String(x??'')),t=x=>esc(rekoT(x));
+  const label=v=>[v.date,v.type,v.invoiceNo||v.voucherNo||v.number||v.no||v.id].filter(Boolean).join(' · ');
+  const sections=[];
+  function section(title,rows,links){
+    const el=document.createElement('section');
+    el.innerHTML='<h3>'+esc(title)+' ('+rows.length+')</h3><div></div><div class="desk-links">'+deskLinks(links)+'</div>';
+    const body=el.querySelector('div');
+    let n=0;
+    function more(){
+      const end=Math.min(n+10,rows.length);
+      for(;n<end;n++)body.insertAdjacentHTML('beforeend',rows[n]());
+      if(n<rows.length){
+        const b=document.createElement('button');b.type='button';b.textContent=rekoT('Show more results');
+        b.onclick=e=>{e.stopPropagation();b.remove();more();};body.append(b);
+      }
+    }
+    more();sections.push(el);
+  }
+  if(deskAllowed('daybook')){
+    const issues=bookChecks(state.vouchers,state.ledgers);
+    section(rekoT('Voucher checks'),issues.map(({v,other,why})=>()=>'<details><summary>'+t(why)+' · '+esc(label(v))+'</summary>'+[v,other].filter(Boolean).map(x=>'<p data-no-tr>'+esc(label(x))+'<br>'+esc(x.narration)+(Array.isArray(x.entries)?x.entries:[]).map(e=>'<br>'+esc(ledgerOf(e?.ledgerId)?.name||e?.ledgerId)+' · Dr '+esc(e?.dr||0)+' / Cr '+esc(e?.cr||0)).join('')+'</p>').join('')+'</details>'),['daybook']);
+    if(!issues.length)sections.at(-1).querySelector('div').textContent=rekoT('No exceptions in these checks');
+  }
+  if(deskAllowed('fos')){
+    const low=aiCash13().weeks.reduce((a,b)=>a.close<=b.close?a:b);
+    const el=document.createElement('section');
+    el.innerHTML='<h3>'+t('Cash buffer needed for 13 weeks')+'</h3><strong>'+esc(fosM(Math.max(0,-low.close)))+'</strong><p>'+t('Estimated from the lowest weekly closing balance')+' · '+esc(uaeDate(low.end))+' · '+esc(fosM(low.close))+'</p>';
+    if(deskAllowed('cfo')){
+      const b=cfoBal();if(b.curL>0)el.innerHTML+='<p>'+t('Current ratio')+' · '+(b.curA/b.curL).toFixed(2)+' ('+esc(fosM(b.curA))+' / '+esc(fosM(b.curL))+')</p>';
+    }
+    el.innerHTML+='<div class="desk-links">'+deskLinks(['fos','cfo'])+'</div>';sections.push(el);
+  }
+  if(deskAllowed('cos'))for(const rules of [false,true]){
+    const a=bookSignal(rules);
+    section(a.title,a.rows.map(line=>()=>'<p data-no-tr>'+esc(line)+'</p>'),['cos']);
+    if(rules)sections.at(-1).insertAdjacentHTML('beforeend','<p>'+t('Recorded rules only. Check the official source.')+'</p>');
+  }
+  box.replaceChildren(...sections);
+}
+
 function deskShow(from){
   if(screen!=='app'||!currentCompany||modal||document.getElementById('deskPanel')) return;
   const user=currentUser, co=currentCompany;
@@ -112845,10 +113134,16 @@ function deskShow(from){
   dlg.innerHTML=`<header><h2 id="deskTitle">${rekoT('My workspace')}</h2><button type="button" data-close aria-label="${escapeAttr(rekoT('Close'))}">${TP_IC.x}</button></header>
     <label>${rekoT('Shortcut layout')}<select id="deskMode">${deskModes.map(([label],i)=>`<option value="${i}" ${i===p.mode?'selected':''}>${rekoT(label)}</option>`).join('')}</select></label>
     <p>${rekoT('Shortcuts only. Your access stays the same.')}</p><div class="desk-links" id="deskLinks">${buttons()}</div>
+    ${['daybook','fos','cos'].some(deskAllowed)?`<details class="desk-box" id="bookReview"><summary>${rekoT('Review my books')}</summary><p>${rekoT('Loaded entries only. Verify against source documents before making changes.')}</p><div id="bookSignals"></div></details>`:''}
     ${group('Favourites',getSidebarFavorites())}${group('Recently opened',p.recent)}
     <footer><button type="button" data-find>${TP_IC.search}${rekoT('Search or go to…')}</button>${document.fullscreenEnabled?`<button type="button" data-full>${rekoT(document.fullscreenElement?'Exit full screen':'Full screen')}</button>`:''}</footer>`;
   document.getElementById('mainContent').append(dlg);
   dlg.onclose=()=>{dlg.remove();if(from?.isConnected)from.focus({preventScroll:true});};
+  dlg.querySelector('#bookReview')?.addEventListener('toggle',e=>{
+    if(currentUser!==user||co!==currentCompany||screen!=='app')return dlg.close();
+    const box=dlg.querySelector('#bookSignals');
+    if(e.target.open)paintBookReview(box);else box.replaceChildren();
+  });
   dlg.onchange=e=>{
     if(currentUser!==user || co!==currentCompany) return dlg.close();
     if(e.target.id!=='deskMode') return;
@@ -112935,7 +113230,7 @@ document.addEventListener('click',e=>{
   }
 });
 
-const REKO_ASK = { fos:['Will I run out of cash?', 'Who owes me the most?'], cfo:['Why did profit change?', 'Show all my ratios'], cos:['Are my books ready to close?', 'How much tax do I owe this period?'], voucher:['Anything unusual this month?', 'Who paid me last week?'], gst:['How much tax do I owe this period?', 'How do I file GSTR-1?'], parties:['Who owes me the most?', 'Which bills should I pay this week?'], daybook:['Anything unusual this month?', 'Who paid me last week?'], inventory:['What should I reorder?', 'Which items lose money?'], reports:['Why did profit change?', 'Show all my ratios'], reconcile:['Are my books ready to close?', 'Anything unusual this month?'], payroll:['How much did I pay in salaries this year?', 'What bills are due this week?'] };
+const REKO_ASK = { fos:['Will I run out of cash?', 'Who owes me the most?'], cfo:['Why did profit change?', 'Show all my ratios'], cos:['Which filings need evidence?', 'Which rules need review?'], voucher:['Anything unusual this month?', 'Who paid me last week?'], gst:['How much tax do I owe this period?', 'How do I file GSTR-1?'], parties:['Who owes me the most?', 'Which bills should I pay this week?'], daybook:['Anything unusual this month?', 'Who paid me last week?'], inventory:['What should I reorder?', 'Which items lose money?'], reports:['Why did profit change?', 'Show all my ratios'], reconcile:['Are my books ready to close?', 'Anything unusual this month?'], payroll:['How much did I pay in salaries this year?', 'What bills are due this week?'] };
 const rekoT = s => { try{ return (rbLang!=='en' && rbTrOne(s)) || s; }catch(e){ return s; } };
 Object.assign(RB_TR,{
   'Report category':['அறிக்கை வகை','रिपोर्ट श्रेणी'],
