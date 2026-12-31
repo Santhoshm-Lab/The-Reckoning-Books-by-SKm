@@ -20,6 +20,7 @@ const { kit } = require('./h145-kit');
   for (const l of ['en', 'ta', 'hi', 'ar', 'ru']) {
     await page.evaluate(l => lang(l), l);
     await eq(`${l}: rupees, dollars and the dash of the orders`, want, () => rows());
+    await eq(`${l}: the first column is in this language too, also right after the language was changed`, true, () => { const w = [...panel().querySelectorAll('tbody tr')].map(r => clean(r.children[0].innerText)).sort(), n = (c, d) => clean(`${edxT(EDX_FAM[c])}, ${edxT(d).toLowerCase()}`); return JSON.stringify(w) === JSON.stringify([n('inv', 'Came in'), n('inv', 'Came in'), n('inv', 'Own documents'), n('ord', 'Own documents'), n('ord', 'Own documents')].sort()) || w; });
     await eq(`${l}: no page code is visible in any table or tile of the screen`, [], () => code());
   }
   await page.evaluate(() => lang('en'));
