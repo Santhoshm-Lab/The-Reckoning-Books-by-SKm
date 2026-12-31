@@ -59,8 +59,8 @@ const { kit } = require('./h145-kit');
   await eq('the wages are not counted twice: the expenses fall by what the goods take', [35000, -35000], () => [led('Work in Progress'), led('Production Labour Absorbed')]);
   await eq('more than what is left cannot be given away', 'Only ₹15,000.00 of the payroll of this month is not given to anything yet', () => pxLaAdd({ m: '2026-06', amt: 15001, n: 'Office' }));
   await eq('15,000 for the office leaves nothing', [0, 0], async () => { await pxLaAdd({ m: '2026-06', amt: 15000, n: 'Office' }); const v = state.vouchers.length; return [pxLab('2026-06', '2026-06').left, state.vouchers.length - v]; });
-  await eq('a person without the right to payroll sees no payroll amount', [null, null, 35000, false], () => { const was = GV_CAN.pay; GV_CAN.pay = () => false; gvMemo.k = ''; gvUi().f.pxa = '2026-06'; const L = pxLab('2026-06', '2026-06'), r = [L.pay, L.left, L.abs, /50,000|15,000/.test(MFO_V.lab())]; GV_CAN.pay = was; return r; });
-  await eq('and never a salary of one person in the page', false, () => /30,000|36,000|Worker One.*36/.test(MFO_V.lab()));
+  await eq('a person without the right to payroll sees no payroll amount', [null, null, 35000, false], () => { const was = GV_CAN.pay; GV_CAN.pay = () => false; gvMemo.k = ''; gvUi().f.pxa = '2026-06'; const L = pxLab('2026-06', '2026-06'), r = [L.pay, L.left, L.abs, /50,000|15,000/.test(mfAll().lab())]; GV_CAN.pay = was; return r; });
+  await eq('and never a salary of one person in the page', false, () => /30,000|36,000|Worker One.*36/.test(mfAll().lab()));
 
   console.log('Planned hours against used hours');
   // the list plans 0.5 h for a unit: 100 units = 50 h; 40 h used → 125%
@@ -130,11 +130,11 @@ const { kit } = require('./h145-kit');
   await eq('where an item is', true, () => /is here/.test((abAnswer('where is item raw stored') || {}).text || ''));
 
   console.log('The pages');
-  for (const [t, v] of [['lab', 'Hours of the people'], ['chk', 'Does production agree with the books'], ['fig', 'Overall equipment effectiveness']]) await eq('production: ' + t, true, ([t, v]) => MFO_V[t]().includes(v), [t, v]);
-  await eq('all nine views of better stock', [], () => Object.keys(PX_OV).filter(x => { gvUi().f.pxo = x; gvMemo.k = ''; const h = IW_V.opt(); return !h.includes(xH(PX_OV[x])) || /undefined|NaN|\[object/.test(h); }));
+  for (const [t, v] of [['lab', 'Hours of the people'], ['chk', 'Does production agree with the books'], ['fig', 'Overall equipment effectiveness']]) await eq('production: ' + t, true, ([t, v]) => mfAll()[t]().includes(v), [t, v]);
+  await eq('all nine views of better stock', [], () => Object.keys(PX_OV).filter(x => { gvUi().f.pxo = x; gvMemo.k = ''; const h = iwAll().opt(); return !h.includes(xH(PX_OV[x])) || /undefined|NaN|\[object/.test(h); }));
   await eq('a view is kept and used again', ['Mine', 'sup'], async () => { gvUi().f.pxo = 'sup'; const K = rbKeep('aiBook'); enS().views.push({ id: 'v1', pg: 'opt', n: 'Mine', f: { pxo: 'sup' }, by: gvMe().by }); await gvSave(K); gvUi().f.pxo = 'move'; GV_DO.pxVw('v1'); return [enS().views[0].n, gvUi().f.pxo]; });
   await eq('forms open: hours, kinds of work, costs, accounts', [true, true, true, true], async () => { const r = []; for (const f of ['pxTs', 'pxLc', 'pxOc', 'pxSetup']) { GV_DO[f](''); await WAIT(60); r.push(!!document.querySelector('#gvForm')); xpShut(); await WAIT(90); } return r; });
-  await eq('no text is undefined', [], () => ['lab', 'chk', 'fig', 'wip', 'plan'].filter(t => /undefined|NaN|\[object/.test(MFO_V[t]())));
+  await eq('no text is undefined', [], () => ['lab', 'chk', 'fig', 'wip', 'plan'].filter(t => /undefined|NaN|\[object/.test(mfAll()[t]())));
 
   console.log('Many items: the books are read once, not once for every item');
   await eq('4,000 items: vouchers are gone through a few times only, and the stock is the same', [true, true, 4000], async () => {
