@@ -41,5 +41,7 @@ const ratio = (a, b) => { const x = L(a), y = L(b); return (Math.max(x, y) + 0.0
   await eq('the window opens from the menu of the person', true, () => { const h = sidebarUserMenu(); return /data-xp="set"/.test(h); });
   await eq('the books are exactly as before', [2, 2, 0], async () => { const d = await db1(); return [state.vouchers.length, d.vouchers.length, d.voucherAuditLog.filter(x => x.action !== 'seal').length - logs]; });
   await eq('only looks are kept on the device, nothing from the books', true, () => { const s = ['rb_xp', 'rb_xpb'].map(x => localStorage.getItem(x) || '').join(); return !/Demo|Customer|1000|600/.test(s); });
+  // the first page: one main area, and links a finger can press
+  await eq('the first page has one main area and footer links of 24 pixels or more', [1, true], () => { currentCompany = null; screen = 'landing'; renderLanding(); const L = [...document.querySelectorAll('.landing-footer-col a')]; return [document.querySelectorAll('main,[role="main"]').length, L.length > 5 && L.every(e => e.getBoundingClientRect().height >= 24)]; });
   await done();
 })();
