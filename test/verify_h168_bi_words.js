@@ -7,10 +7,10 @@ const { kit } = require('./h145-kit');
   await eq('Every translation keeps the places for names and numbers', [], () => { const p = s => (String(s).match(/\{\w+\}/g) || []).sort().join(), bad = []; BIX_T.forEach((v, k) => { v.forEach((t, i) => { if (!t || p(t) !== p(k)) bad.push([k, i]); }); }); return bad; });
   ok(await page.evaluate(() => BIX_T.size) > 900, 'More than 900 texts are translated');
   const same = ['AI CFO', 'EBITDA', 'Excel', 'CSV', 'PDF', 'FIFO', 'Reko'];
-  for (const l of ['ta', 'hi', 'ar', 'ru']) { const left = await page.evaluate(([l, same]) => { const left = new Set(), was = bixT; bixT = function (s) { const r = was.apply(this, arguments); if (typeof s === 'string' && /[A-Za-z]{3}/.test(s) && r === s && !same.some(x => s.includes(x))) left.add(s); return r; }; rbLang = l; rbTrMap = null;
+  for (const l of ['ta', 'hi', 'ar', 'ru']) { const left = await page.evaluate(([l, same]) => { const left = new Set(), was = bixT; bixT = function (s) { const r = was.apply(this, arguments); if (typeof s === 'string' && /[A-Za-z]{3}/.test(s) && !same.some(x => s.includes(x)) && (r === s || (String(r).match(/\b[a-z]{2,}\b/g) || []).some(w => new RegExp('\\b' + w + '\\b').test(s.replace(/\{\w+\}/g, '')) && !['email', 'px'].includes(w)))) left.add(s); return r; }; rbLang = l; rbTrMap = null;
       try { for (const [p] of BIX_PARTS) { bixGo(p); document.querySelectorAll('[data-bix-root] [data-bix="open"]').forEach(b => bixRun(() => bixDrill(b.dataset.a))); } Object.keys(BIX_M).forEach(m => bixRun(() => bixDrill('m:' + m))); BIX_Q.forEach(q => bixReply(q[0])); Object.values(BIX_WT).forEach(w => bixT(w[0])); Object.values(BIX_WM).forEach(w => bixT(w[0])); BIX_TPL.forEach(t => bixT(t[0])); Object.values(BIX_M).forEach(m => { bixT(m[0]); bixT(m[4]); bixT(m[5]); if (m[6]) bixT(m[6]); bixT(m[7]); }); } finally { bixT = was; rbLang = 'en'; } const own = new Set(state.ledgers.concat(state.items).map(x => x.name)); return [...left].filter(s => !own.has(s)); }, [l, same]);
     left.splice(0, left.length, ...left.filter(t => !/^[A-Z][a-z]{2} \d\d$/.test(t))); // short month names stay as in the rest of the app
     // the sentences of the older internal audit exist only in English; their titles are translated
-    ok(left.length === 0, `Language ${l}: no text is left in English`, left.slice(0, 12)); }
+    ok(left.length === 0, `Language ${l}: no text is left in English, not even half of one`, left.slice(0, 80)); }
   ok(!errors.length, 'No error in the browser', errors.slice(0, 3)); await done();
 })();
