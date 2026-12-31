@@ -53,5 +53,7 @@ const { kit } = require('./h145-kit');
   await eq('groups of the menu fold and stay folded', [true, true], async () => { const n = () => qa('#edxNav button:not(.edx-gr)').filter(e => e.offsetParent).length, g = () => qa('#edxNav .edx-gr')[2], a = n(); await press(g()); const b = n(); edxDraw(true); const c = n(); await press(g()); return [b < a, b === c]; });
   await page.evaluate(() => { edxGo('inbox', no('I1').id); }); await page.focus('.edx-grip'); const w0 = await page.evaluate(() => q('#edxCtx').getBoundingClientRect().width); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await eq('the document column can be made wider with the keyboard', 48, () => 0 || Math.round(q('#edxCtx').getBoundingClientRect().width - 400)); void w0;
   await eq('no voucher and no payment was made by any of this', 0, async () => (await db1()).vouchers.length);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await eq('320 px: the name at the top and the five names below are not cut', [], () => { edxClose(); edxGo('over'); const cut = e => e.scrollWidth > e.clientWidth + 1; return [...document.querySelectorAll('#edxWs .edx-tt b, #edxWs .edx-foot button span')].filter(cut).map(e => e.textContent); });
   await done();
 })();
