@@ -8,7 +8,7 @@ const WANT = ['rbVoucherWrong', 'voucherAmount', 'enPer', 'enShut', 'enWin', 'en
 // parts of the page the server does not have. Each gets a small stand-in.
 const STAND_IN = {
   gvBoss: 'const gvBoss = () => ctx.boss;', isReadOnlyMode: 'const isReadOnlyMode = () => false;', gvNow: 'const gvNow = () => new Date(ctx.now).toISOString();', aiToday: 'const aiToday = () => new Date(ctx.now).toISOString().slice(0, 10);',
-  hpActive: 'const hpActive = () => false;', enS: 'const enS = () => ctx.en;', ledgerOf: 'const ledgerOf = id => state.ledgers.find(l => l.id===id);', xT: 'const xT = (s, x) => String(s).replace(/\\{(\\w+)\\}/g, (m, k) => (x || {})[k]!==undefined ? x[k] : m);', rbDate: 'const rbDate = d => String(d);', rbMon: 'const rbMon = m => String(m);' };
+  gvB: 'const gvB = () => ctx.gv || { sg: [], bat: [] };', hpActive: 'const hpActive = () => false;', enS: 'const enS = () => ctx.en;', ledgerOf: 'const ledgerOf = id => state.ledgers.find(l => l.id===id);', xT: 'const xT = (s, x) => String(s).replace(/\\{(\\w+)\\}/g, (m, k) => (x || {})[k]!==undefined ? x[k] : m);', rbDate: 'const rbDate = d => String(d);', rbMon: 'const rbMon = m => String(m);' };
 const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/g)].filter(m => !/type="(?!text\/javascript)/.test(m[1])).map(m => m[2]).filter(s => s.length > 1000);
 const decl = new Map(), patched = new Set();
 for (const src of scripts) { const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }); for (const n of ast.body) {

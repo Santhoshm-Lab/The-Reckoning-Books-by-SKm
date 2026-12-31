@@ -69,8 +69,12 @@ function enShut(d){ // '' = this date can be changed; otherwise the reason. Aske
 const enRule = k => enS().rul.find(r => r.k===k && r.on);
 const EN_AK = { big:['Large entries', 1], jv:['Journal entries', 1], cn:['Credit notes', 1], ai:['Entries an assistant prepared', 1], mfg:['Corrections in production', 1], wo:['Stock written off or taken out', 1], bank:['Bank details of a supplier', 0], pay:['Payment lists', 1], open:['Opening a closed month', 0], pol:['Policies and approval rules', 0] };
 const enNeedN = (k, amt) => { const r = enRule(k); return r && (!EN_AK[k][1] || Math.abs(amt || 0) >= (+r.from || 0) - 0.004) ? Math.max(1, Math.min(3, +r.n || 1)) : 0; };
-const enVKinds = v => { const k = ['big']; if(v.type==='Credit Note') k.push('cn'); if(v.type==='Journal') k.push('jv'); if(v.gvS) k.push('ai'); return k; };
-const enVNeedN = v => { const a = voucherAmount(v); return Math.max(0, ...enVKinds(v).map(k => enNeedN(k, a))); };
+const gvB = () => ctx.gv || { sg: [], bat: [] };
+function enVBat(v){ const g = gvB(), s = g.sg.find(x => x.id===v.gvS), b = s && s.bat && g.bat.find(x => x.id===s.bat); return b || null; }
+const enVKinds = v => { const k = ['big']; if(v.type==='Credit Note') k.push('cn'); if(v.type==='Journal') k.push('jv'); if(v.gvS){ k.push('ai'); if(enVBat(v)) k.push('pay'); } return k; };
+function r2(n){ return Number((n||0).toFixed(2)); }
+const enVAmt = (v, k) => { const b = k==='pay' && enVBat(v); return b ? r2((b.sg || []).reduce((t, id) => { const s = gvB().sg.find(x => x.id===id); return t + (s && s.act && !['no', 'gone'].includes(s.st) ? (s.act.lines || []).reduce((x, l) => x + (+l[1] || 0), 0) : 0); }, 0)) : voucherAmount(v); };
+const enVNeedN = v => Math.max(0, ...enVKinds(v).map(k => enNeedN(k, enVAmt(v, k))));
 const ledgerOf = id => state.ledgers.find(l => l.id===id);
 const enLN = id => { const l = ledgerOf(id); return l ? l.name : String(id); };
 const enVSig = v => JSON.stringify([v.type, v.date, (v.entries || []).filter(e => rbAmt(e.dr) || rbAmt(e.cr)).map(e => [enLN(e.ledgerId), rbAmt(e.dr), rbAmt(e.cr)]).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1), (v.items || []).map(i => [i.itemId, i.qty, i.rate])]);

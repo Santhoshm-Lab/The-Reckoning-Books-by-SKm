@@ -9,7 +9,7 @@ async function who(tx, db, uid){ if(!uid) return null; const s = await tx.get(db
 const mayWrite = (me, d) => me.role==='admin' || (d.frozen!==true && (d.ownerId===me.id || (d.groupId!=null && d.groupId===me.group)));
 const isBoss = (me, d) => mayWrite(me, d) && (me.role==='admin' || me.role==='support' || d.ownerId===me.id);
 const enOf = d => { const g = (d.aiBook || {}).gv || {}, e = g.en || {}; ['per', 'win', 'ap', 'rul', 'dl', 'jobs', 'jr'].forEach(k => { if(!Array.isArray(e[k])) e[k] = []; }); return { g, e, stop:!!((g.pz || {}).all || {}).on }; };
-const rules = (d, me, now) => core({ boss:isBoss(me, d), now, en:enOf(d).e }, { vouchers:d.vouchers || [], ledgers:d.ledgers || [] }, d, { id:me.id, role:me.role });
+const rules = (d, me, now) => core({ boss:isBoss(me, d), now, en:enOf(d).e, gv:{ sg:((d.aiBook || {}).gv || {}).sg || [], bat:((d.aiBook || {}).gv || {}).bat || [] } }, { vouchers:d.vouchers || [], ledgers:d.ledgers || [] }, d, { id:me.id, role:me.role });
 function clean(v){ // only the fields a voucher may have, in the types they must have
   if(!v || typeof v!=='object' || !TYPES.includes(v.type) || !/^\d{4}-\d\d-\d\d$/.test(v.date || '') || !Array.isArray(v.entries) || v.entries.length < 2 || v.entries.length > 200) return null; const num = x => typeof x==='number' && isFinite(x) && x >= 0 && x < 1e13;
   const E = v.entries.map(e => e && okId(e.ledgerId) && num(e.dr || 0) && num(e.cr || 0) ? { ledgerId:e.ledgerId, dr:e.dr || 0, cr:e.cr || 0 } : null); return E.includes(null) ? null : { type:v.type, date:v.date, narration:String(v.narration || '').slice(0, 500), entries:E };
