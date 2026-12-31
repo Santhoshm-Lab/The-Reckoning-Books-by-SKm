@@ -18655,7 +18655,7 @@ function rbFormOpen(cid){
   if(!currentCompany || currentCompany.id!==cid){ const c = companies.find(x => x.id===cid); if(c) Promise.resolve(enterCompanyApp(c)).then(() => { if(currentCompany && currentCompany.id===cid) rbFormOpen(cid); }); return; }
   const e = rbFormList(cid)[0]; if(!e) return; toastStack.slice().forEach(t => { if(t.keep) dismissToast(t.id); });
   if(!rbForm.live.has(e.id)){ if(!e.form.id) rbForm.ids.set(e.form, { [e.park ? 'pv' : 'v']:e.id }); rbForm.live.set(e.id, { form:e.form, cid, user:e.user, at:e.at }); }
-  rbForm.failed.set(e.form, e.why || rbNotSaved); vform = e.form; modal = null; screen = 'app'; view = 'voucher'; render();
+  if(e.conv) pendingConvertDoc = e.conv; if(!e.held) rbForm.failed.set(e.form, e.why || rbNotSaved); vform = e.form; modal = null; screen = 'app'; view = 'voucher'; render();
   if(e.files && !(e.form.pendingAttachments || []).length) toast('Please attach the file again. It was not kept.');
 }
 // After a company was opened: a voucher that was typed here and never stored is offered again.
@@ -18731,7 +18731,7 @@ async function rbFormSave(form, F, x){
     return { ok:false };
   }
   const next = here && rbNextOn() && !F.id && !conv; // the next empty voucher opens, unless the person prefers the Day Book
-  s.done = true; rbFormForget(id, cid); if(conv && pendingConvertDoc && pendingConvertDoc.id===conv.id) pendingConvertDoc = null;
+  s.done = true; rbFormForget(id, cid); rbForm.live.forEach((e, k) => { if(e.form===form && e.held) rbFormForget(k, e.cid); }); if(conv && pendingConvertDoc && pendingConvertDoc.id===conv.id) pendingConvertDoc = null;
   if(!here && extra) toast(`The note, reversal or bill mark of this voucher was not added, because another company was opened. Please add it in ${co.name}.`, { type:'error', duration:15000 });
   if(park){
     const text = `${x.type} voucher for ₹${fmt(amount)} submitted for approval by ${currentUser.name || currentUser.username}`;
@@ -19950,6 +19950,7 @@ async function enterCompanyApp(company, opts={}){
   try{ books = await readCompanyBooks(company.id); }
   catch(e){ if(seq===companyOpenSeq) companyOpenFailed(company, e, retry); return false; }
   if(seq!==companyOpenSeq) return false; // another company was opened meanwhile
+  rbFormAway(company.id);
   currentCompany = company;
   // Round 7 -- a fresh company gets a fresh save-status indicator; don't carry a stale "Saving…"/
   // "Save failed" over from whatever company (or none) was open before.
@@ -30935,9 +30936,9 @@ function abSuggestFor(text){
   const seen = new Set(); return out.sort((a, b) => b[0] - a[0]).map(x => x[1]).filter(s => !seen.has(s) && seen.add(s)).slice(0, 6);
 }
 function abHUnknown(S){
-  const legacy = (() => { try{ return answerQuestionLocally(S.raw || S.q || ''); }catch(e){ return ''; } })();
+  const legacy = (() => { if(rkaAny()) return ''; try{ return answerQuestionLocally(S.raw || S.q || ''); }catch(e){ return ''; } })();
   if(legacy && !/^I couldn't match/.test(legacy)) return abAns({ kind: 'legacy', title: 'Answer', value: '', text: legacy, sources: ['Answered from your ledgers and vouchers'], followups: ['How is my business doing?', 'What can you do?'] });
-  const near = abSuggestFor(S.raw || '').slice(0, 4), ent = S.entities && S.entities[0];
+  const near = abSuggestFor(S.raw || '').slice(0, 4), ent = (S.entities || []).filter(e => !rkaEnt(e).some(rkaHid))[0];
   return abAns({ kind: 'unknown', title: 'I’m not sure what you mean', value: '', text: `I couldn’t match “${(S.raw || '').trim()}” to something I can work out from your books.${ent ? ` I did spot **${ent.name}** — try one of the suggestions below.` : ''} Try naming what you want (sales, expenses, profit, cash, a customer…) and a period, e.g. “sales last month”.\nTip: if you use your own word for something, teach me — “when I say **GP** I mean **gross profit**”.`,
     followups: (ent && ent.kind === 'party' ? [`Tell me about ${ent.name}`] : []).concat(near.length ? near : ['How is my business doing?', 'Revenue this year', 'Who owes me the most?', 'What can you do?']).slice(0, 4) });
 }
@@ -31949,7 +31950,7 @@ function abVDraftParse(S){
 function abHDraft(S){
   const d = abVDraftParse(S);
   if(!d.type || !(d.amount > 0)) return abAns({ kind: 'draft', title: 'Draft this as a voucher?', value: '', text: `That sounds like a transaction: “${S.raw.trim()}”. I can hand it to the **Ctrl+K** command palette, which drafts the voucher for you to check — nothing is saved until you press Save.`, actions: [{ label: 'Draft the voucher', act: 'palette', arg: S.raw.trim(), primary: true }], sources: ['Drafting uses the agentic command palette; Reko itself never posts anything'], followups: [] });
-  const tw = d.type.toLowerCase(), bal = d.counter && d.counter.partyType ? ledgerBalance(d.counter.id) : null;
+  const tw = d.type.toLowerCase(), bal = d.counter && d.counter.partyType && !rkaHid('parties') ? ledgerBalance(d.counter.id) : null;
   const miss = [!d.counter ? (d.subject ? `I couldn’t find a ledger called “${d.subject}”` : 'I couldn’t tell who it is from or to') : '', !d.money ? 'there is no cash or bank ledger yet' : ''].filter(Boolean);
   let text = `Here is the ${tw} I’d draft from “${S.raw.trim()}”. Press **Open filled-in ${tw}** — the voucher form opens with these details, and **nothing is saved until you press Save** there.`;
   if(miss.length) text += ` ⚠ ${miss.join(' and ')} — pick it in the form.`;
@@ -32195,7 +32196,7 @@ function abHNoName(S){
       text: some ? `There is no account called “${t}”, but **${vs.length} entr${vs.length === 1 ? 'y' : 'ies'}** in ${P.label} mention it, worth **${abFull(amt)}**.` : `Nothing is recorded under **${t}** in **${P.label}**: there is no account with that name and no entry mentions it. It may be kept under another name.`,
       sources: ['The names of your accounts and the narration of your entries'], actions: some ? [{ label: 'See these entries', act: 'vids', arg: { ids: vs.map(v => v.id), title: abCap(t) } }] : [], followups: ['Top expenses this year', 'Expenses by category'] });
   }
-  const near = (state.ledgers || []).filter(l => rbIsCustomer(l) || rbIsSupplier(l)).map(l => { const ln = abWords(l.name); return { l, s: N.ws.reduce((s, w) => s + (ln.some(x => x === w || (w.length > 3 && abLev(x, w, 2) <= 2)) ? 1 : 0), 0) }; }).filter(x => x.s).sort((a, b) => b.s - a.s).slice(0, 3);
+  const near = (rkaHid('parties') ? [] : state.ledgers || []).filter(l => rbIsCustomer(l) || rbIsSupplier(l)).map(l => { const ln = abWords(l.name); return { l, s: N.ws.reduce((s, w) => s + (ln.some(x => x === w || (w.length > 3 && abLev(x, w, 2) <= 2)) ? 1 : 0), 0) }; }).filter(x => x.s).sort((a, b) => b.s - a.s).slice(0, 3);
   return abAns({ kind: 'noname', noPin: true, title: `I can’t find “${t}”`, value: '', sub: 'not in these books', text: `**${t}** is not a customer, supplier, account or item in these books, so there is no figure to show.${near.length ? ' Did you mean one of these?' : ' Check the spelling, or add the name first.'}`,
     actions: near.map(x => ({ label: x.l.name, act: 'ask', arg: S.raw.replace(t, x.l.name) })), sources: ['The names of your customers, suppliers, accounts and items'], followups: ['Who owes me the most?', 'What do I owe suppliers?'] });
 }
@@ -32554,10 +32555,10 @@ function abUnderstood(S, a){
   return s;
 }
 function abAnswer(question, ctx){
-  try{const answer=bookReply(question);if(answer)return answer;}catch(e){console.warn('Review unavailable');}
+  try{const answer=bookReply(question);if(answer){rkaTrim(answer);rkaSweep(answer,'');return answer;}}catch(e){console.warn('Review unavailable');}
   let S = null, a;
   abCacheKey = ''; // every question works from the books as they are now (an edited voucher keeps the same count)
-  try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (rbIsIndia() && rbIndiaQuestion(question)) || (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
+  try{ S = abResolve(question, ctx); abChartRec = []; abDrillCtx = abDrillFor(S); a = (rbIsIndia() && rbIndiaQuestion(question)) || rkaStop(S); if(a && a.stop){ a.ctx = ctx || null; return a; } a = a || (AB_H[S.intent] || abHUnknown)(S); a.share = a.share || abChartRec[0] || null; }
   catch(e){ console.warn('Reko', e); abChartRec = null; abDrillCtx = null; a = abHUnknown(S || { raw: question, q: abNorm(question), has: new Set(), entities: [] }); }
   finally{ abChartRec = null; abDrillCtx = null; }
   try{
@@ -32591,6 +32592,7 @@ function abAnswer(question, ctx){
       a.text = `⚠ This is worked out **as of today, ${abFmtD(abToday())}**. I can’t work it out for an earlier date.${a.text ? '\n' + a.text : ''}`; a.nowOnly = true; a.followups = [`Show my books on ${abFmtD(old.to)}`].concat(a.followups || []).slice(0, 4);
     }
   }catch(e){}
+  rkaTrim(a); rkaSweep(a, S ? S.intent : '');
   a.understood = abUnderstood(S, a);
   a.ctx = S ? { intent: S.intent === 'explain' ? 'explain' : S.intent, metric: a.metric || S.metric, period: a.period || S.period, entity: S.entity, by: a.by || S.by, n: S.n, txnType: S.txnType, payers: S.payers, payMode: S.payMode, flowDir: a.flowDir || S.flowDir, lastPay: S.lastPay, custTrend: S.custTrend, metrics: S.metrics, pair: S.pair, festival: S.festival } : null;
   if(a.kind === 'unknown') abNoteMiss(question, '');
@@ -33026,7 +33028,7 @@ function abHWatch(S){
     actions: [{ label: 'Show my watches', act: 'ask', arg: 'Show my watches' }], followups: [e.q, 'Show my watches'] });
 }
 // alerts for the Ask Your Books welcome screen and the Dashboard
-function abWatchHits(){ try{ return abWatchLoad().map(w => ({ w, e: abWatchEval(w) })).filter(x => x.e.hit); }catch(e){ return []; } }
+function abWatchHits(){ try{ return abWatchLoad().map(w => ({ w, e: abWatchEval(w) })).filter(x => x.e.hit && rkaOk(x.e.q)); }catch(e){ return []; } }
 function abWatchAlertsHtml(where){
   const hits = abWatchHits(); if(!hits.length) return '';
   const items = hits.slice(0, 4).map(x => where === 'dash'
@@ -33655,7 +33657,7 @@ function abR7InvParse(S){
 function abHInvoice(S){
   const d = abR7InvParse(S), word = abTax(), india = abIsIndia(), us = typeof rbIsUs === 'function' && rbIsUs();
   if(!d.lines.length) return abAns({ kind: 'invoice', title: 'Draft an invoice', value: '', noPin: true,
-    text: `Tell me who it’s for and what you sold, and I’ll fill in the invoice for you to check. For example: **“Invoice ${(state.ledgers || []).filter(abR7IsCust)[0] ? (state.ledgers || []).filter(abR7IsCust)[0].name.split(' ').slice(0, 2).join(' ') : 'Al Noor'} ${(state.items || [])[0] ? '10 ' + state.items[0].name : '10 LED panels'} at ${(state.items || [])[0] ? Math.round(Number(state.items[0].rate) || 100) : 363}, due in 30 days”**. You can type it or say it with 🎙️.`,
+    text: `Tell me who it’s for and what you sold, and I’ll fill in the invoice for you to check. For example: **“Invoice ${!rkaHid('parties') && (state.ledgers || []).filter(abR7IsCust)[0] ? (state.ledgers || []).filter(abR7IsCust)[0].name.split(' ').slice(0, 2).join(' ') : 'Al Noor'} ${!rkaHid('inventory') && (state.items || [])[0] ? '10 ' + state.items[0].name : '10 LED panels'} at ${!rkaHid('inventory') && (state.items || [])[0] ? Math.round(Number(state.items[0].rate) || 100) : 363}, due in 30 days”**. You can type it or say it with 🎙️.`,
     actions: [], sources: ['Reko never saves anything — the invoice opens in the voucher form for you to check and save'], followups: [] });
   const cust = d.cust, comp = String(currentCompany && currentCompany.gstin || ''), inter = india && cust && abR7GstState(cust.gstin) && abR7GstState(comp) && abR7GstState(cust.gstin) !== abR7GstState(comp);
   const std = abR7StdRate(), rates = abR6Rates();
@@ -33664,7 +33666,7 @@ function abHInvoice(S){
     if(us || rbNoTax()) r = 0; else if(x.it && x.it.gstRate != null && x.it.gstRate !== '' && isFinite(+x.it.gstRate)) r = +x.it.gstRate / 100; else r = std;
     if(!india && Array.isArray(rates) && rates.length && !rates.some(v => Math.abs(v - r) < 0.0001)) r = std;
     const amt = abR7Round(x.qty * x.rate), tax = abR7Round(amt * r);
-    let onHand = null, cost = 0; try{ if(x.it){ onHand = Number(stockSummaryForItem(x.it).closing) || 0; cost = abItemCost(x.it) || 0; } }catch(e){}
+    let onHand = null, cost = 0; try{ if(x.it && !rkaHid('inventory')){ onHand = Number(stockSummaryForItem(x.it).closing) || 0; cost = abItemCost(x.it) || 0; } }catch(e){}
     return Object.assign({}, x, { r, amt, tax, onHand, cost });
   });
   const net = abR7Round(L.reduce((s, x) => s + x.amt, 0)), taxT = abR7Round(L.reduce((s, x) => s + x.tax, 0)), total = abR7Round(net + taxT);
@@ -33681,7 +33683,7 @@ function abHInvoice(S){
   if(taxT > 0 && !taxLs.length) warn.push(`🧾 I couldn’t find an output ${word} ledger — pick one in the form.`);
   if(us) warn.push('🇺🇸 Sales tax depends on the state you ship to — add it in the form if this sale is taxable.');
   let after = '';
-  if(cust){ try{ const bal = ledgerBalance(cust.id); after = ` ${cust.name} ${bal > 0.004 ? `already owes you ${abShort(bal)}; after this invoice they would owe **${abShort(bal + total)}**` : `would then owe you **${abShort(total)}**`}.`; }catch(e){} }
+  if(cust && !rkaHid('parties')){ try{ const bal = ledgerBalance(cust.id); after = ` ${cust.name} ${bal > 0.004 ? `already owes you ${abShort(bal)}; after this invoice they would owe **${abShort(bal + total)}**` : `would then owe you **${abShort(total)}**`}.`; }catch(e){} }
   const narration = `${L.map(x => `${x.qty} × ${x.name} @ ${abFull(x.rate)}`).join(', ')}${dueDate ? ` · due ${abFmtD(dueDate)}` : ''} — drafted by Reko`;
   const arg = { date: d.date, custId: cust ? cust.id : '', salesId: sales ? sales.id : '', net, taxes, total, narration, inter, rate: L[0] ? L[0].r : 0, items: L.filter(x => x.itemId).map(x => ({ itemId: x.itemId, name: x.name, qty: x.qty, rate: x.rate, disc: 0 })) };
   return abAns({ kind: 'invoice', title: `Ready to invoice: ${cust ? cust.name : 'pick the customer'}`, value: abShort(total), sub: `${abFmtD(d.date)}${dueDate ? ` · due ${abFmtD(dueDate)}` : ''}`, noPin: true,
@@ -34547,7 +34549,7 @@ function abPinAdd(mi){
 }
 function abPinsHtml(){
   try{
-    const pins = abPinsLoad(), goals = abGoalsLoad(); if(!pins.length && !goals.length) return '';
+    const pins = abPinsLoad(), goals = rkaHid('reports') ? [] : abGoalsLoad(); if(!pins.length && !goals.length) return '';
     const cards = pins.map((p, i) => {
       let a; try{ a = abAnswer(p.q, p.ctx || null); }catch(e){ return ''; }
       const first = String(a.text || '').replace(/\*\*/g, '').replace(/^📭[^\n]*\n?/, '').split(/(?<=\.)\s/)[0].slice(0, 160);
@@ -34577,7 +34579,7 @@ if(typeof document !== 'undefined' && !window.__abPinWired){
 
 // --- round 3: smart suggestions on the welcome screen, from what is in the books today ---
 function abSmartSuggest(){
-  const out = [], t = abToday(), add = (txt, q) => { if(out.length < 4) out.push({ txt, q }); };
+  const out = [], t = abToday(), add = (txt, q) => { if(out.length < 4 && rkaOk(q)) out.push({ txt, q }); };
   try{ const od = overdueInvoices(); if(od.length) add(`🧾 ${od.length} invoice${od.length === 1 ? ' is' : 's are'} overdue — ask who owes you`, 'Which invoices are overdue?'); }catch(e){}
   try{ const n = abDueEvents(t, abAdd(t, 6)).length; if(n) add(`📅 ${n} thing${n === 1 ? ' is' : 's are'} due in the next 7 days`, "What's due this week?"); }catch(e){}
   try{ const fy = abFY(t), over = budgetVsActualData(fy.lab).filter(r => !r.isIncome && r.actual > r.budgetAmt).length; if(over) add(`🎯 ${over} budget head${over === 1 ? ' is' : 's are'} over budget`, 'Which heads are over budget?'); }catch(e){}
@@ -34667,7 +34669,7 @@ function abDraftHtml(a, idx){
 function abSinceHtml(){
   try{
     const r = abSinceInit(); if(!r || !r.prev) return '';
-    const items = abSinceItems(r.prev, r.now); if(!items.length) return '';
+    const items = abSinceItems(r.prev, r.now).filter(i => rkaOk(i.q)); if(!items.length) return '';
     return `<div class="ab-group ab-since"><div class="ab-gt">🕑 Since your last visit <em>${abEsc(abAgo(r.prev.at))}</em></div><div class="ab-since-l">${items.slice(0, 6).map(i => `<button type="button" class="ab-since-i ${i.tone || ''}" ${abAskAttr(i.q)} title="Ask: ${abEsc(i.q)}"><span>${abEsc(i.k)}</span><b>${abEsc(i.v)}</b><em>${abEsc(i.s)}</em></button>`).join('')}</div></div>`;
   }catch(e){ return ''; }
 }
@@ -34689,8 +34691,8 @@ function abGoalsDashHtml(goals){
 function abBriefHtml(){
   try{
     if(!abBriefInit()) return '';
-    const B = abBriefData();
-    return `<div class="ab-group ab-weekly"><div class="ab-gt">🗓️ Your weekly brief <em>${abEsc(abRangeLab(B.a, B.t))}</em></div><div class="ab-since-l">${B.items.slice(0, 6).map(i => `<button type="button" class="ab-since-i ${i.tone || ''}" ${abAskAttr(i.q)} title="Ask: ${abEsc(i.q)}"><span>${abEsc(i.k)}</span><b>${abEsc(i.v)}</b><em>${abEsc(i.s)}</em></button>`).join('')}</div><button type="button" class="ab-chip ab-brief-all" ${abAskAttr('Show my weekly brief')}>🗓️ Open the full brief</button></div>`;
+    const B = abBriefData(), items = B.items.filter(i => rkaOk(i.q)); if(!items.length) return '';
+    return `<div class="ab-group ab-weekly"><div class="ab-gt">🗓️ Your weekly brief <em>${abEsc(abRangeLab(B.a, B.t))}</em></div><div class="ab-since-l">${items.slice(0, 6).map(i => `<button type="button" class="ab-since-i ${i.tone || ''}" ${abAskAttr(i.q)} title="Ask: ${abEsc(i.q)}"><span>${abEsc(i.k)}</span><b>${abEsc(i.v)}</b><em>${abEsc(i.s)}</em></button>`).join('')}</div>${rkaOk('Show my weekly brief') ? `<button type="button" class="ab-chip ab-brief-all" ${abAskAttr('Show my weekly brief')}>🗓️ Open the full brief</button>` : ''}</div>`;
   }catch(e){ return ''; }
 }
 
@@ -35518,13 +35520,13 @@ function rbvBriefDue(){ try{ return (state.vouchers || []).length > 0 && localSt
 function rbvBriefMark(){ try{ localStorage.setItem(rbvBriefKey(), abToday()); }catch(e){} }
 function rbvBrief(){
   const out = [];
-  try{ out.push(`Cash and bank: ${abShort(abCashNow())}.`); }catch(e){}
+  if(!rkaHid('book')) try{ out.push(`Cash and bank: ${abShort(abCashNow())}.`); }catch(e){}
   let B = null; try{ B = abBriefData(); }catch(e){}
   if(B){
-    out.push(`Sales in the last 7 days: ${abShort(B.f.revenue)}${B.sc != null && isFinite(B.sc) ? `, ${B.sc >= 0 ? 'up' : 'down'} ${Math.abs(Math.round(B.sc * 100))}% on the week before` : ''}.`);
-    out.push(B.od.length ? `${B.od.length} customer invoice${B.od.length === 1 ? ' is' : 's are'} overdue, worth ${abShort(B.odAmt)}.` : 'No customer invoice is overdue.');
+    if(!rkaHid('reports')) out.push(`Sales in the last 7 days: ${abShort(B.f.revenue)}${B.sc != null && isFinite(B.sc) ? `, ${B.sc >= 0 ? 'up' : 'down'} ${Math.abs(Math.round(B.sc * 100))}% on the week before` : ''}.`);
+    if(!rkaHid('parties')) out.push(B.od.length ? `${B.od.length} customer invoice${B.od.length === 1 ? ' is' : 's are'} overdue, worth ${abShort(B.odAmt)}.` : 'No customer invoice is overdue.');
   }
-  try{
+  if(!rkaHid('parties')) try{
     const today = abToday(), pay = [];
     (state.ledgers || []).filter(aiIsSupplier).forEach(l => { const terms = l.creditDays != null && l.creditDays !== '' ? +l.creditDays : 30;
       partyOutstandingInvoices(l.id).forEach(inv => { const due = addDays(inv.date, terms); if(due <= addDays(today, 7)) pay.push({ amt: inv.remaining, late: due < today }); }); });
@@ -35532,7 +35534,7 @@ function rbvBrief(){
     out.push(pay.length ? `${pay.length} supplier bill${pay.length === 1 ? ' is' : 's are'} due this week, ${abShort(pay.reduce((s, p) => s + p.amt, 0))}${late ? `, ${late} already late` : ''}.` : 'No supplier bills fall due this week.');
   }catch(e){}
   try{ abWatchHits().slice(0, 2).forEach(h => out.push(`Watch alert: ${h.e.msg || abWatchLabel(h.w)}.`)); }catch(e){}
-  if(B) out.push(B.odd ? `I spotted ${B.odd} unusual entr${B.odd === 1 ? 'y' : 'ies'} this week.` : 'Nothing unusual this week.');
+  if(B && !['reports', 'parties', 'daybook'].some(rkaHid)) out.push(B.odd ? `I spotted ${B.odd} unusual entr${B.odd === 1 ? 'y' : 'ies'} this week.` : 'Nothing unusual this week.');
   try{ const r = rbvRemsDue(0); if(r.length) out.push(`Your reminder${r.length > 1 ? 's' : ''}: ${r.slice(0, 3).map(rbvRemSay).join('; ')}.`); }catch(e){}
   try{ const n = rbvNotesDue(); if(n.length) out.push(`From your notes: ${n.slice(0, 3).map(x => `${rbvLedgerName(x.lid)} — ${x.text.replace(/^\w/, c => c.toLowerCase())}`).join('; ')}.`); }catch(e){}
   out.push('Ask me about any of these.');
@@ -36497,12 +36499,12 @@ function rbvSum(t){
 // ----- end of the day recap -----
 function rbvRecap(){
   const d = abToday(), vs = (state.vouchers || []).filter(v => v.date === d), out = [];
-  if(vs.length){ const by = {}; vs.forEach(v => { by[v.type] = (by[v.type] || 0) + 1; });
+  if(rkaHid('daybook')) out.push(RKA_SAY); else if(vs.length){ const by = {}; vs.forEach(v => { by[v.type] = (by[v.type] || 0) + 1; });
     out.push(`Today you recorded ${vs.length} entr${vs.length === 1 ? 'y' : 'ies'}: ${Object.entries(by).map(([k, n]) => `${n} ${k.toLowerCase()}${n > 1 && !/s$/.test(k) ? (/sales/i.test(k) ? '' : 's') : ''}`).join(', ')}.`);
     let inn = 0, outM = 0; vs.filter(v => v.type !== 'Contra').forEach(v => (v.entries || []).forEach(e => { const l = ledgerOf(e.ledgerId); if(l && rbvIsMoney(l)){ inn += Number(e.dr) || 0; outM += Number(e.cr) || 0; } }));
     if(inn || outM) out.push(`Money in: ${abFull(inn)}. Money out: ${abFull(outM)}.`);
   } else out.push('You haven’t recorded anything today yet.');
-  try{ const owed = (state.ledgers || []).filter(l => l.group === 'sundeb' || l.partyType === 'customer').reduce((s, l) => { const b = ledgerBalance(l.id); return s + (b > 0 ? b : 0); }, 0); if(owed > 0) out.push(`Customers owe you ${abFull(owed)} in all.`); }catch(e){}
+  if(!rkaHid('parties')) try{ const owed = (state.ledgers || []).filter(l => l.group === 'sundeb' || l.partyType === 'customer').reduce((s, l) => { const b = ledgerBalance(l.id); return s + (b > 0 ? b : 0); }, 0); if(owed > 0) out.push(`Customers owe you ${abFull(owed)} in all.`); }catch(e){}
   const tm = abAdd(d, 1), rems = rbvRems().filter(r => r.date === tm), notes = rbvNotes().filter(n => n.due === tm);
   out.push(rems.length || notes.length ? `Tomorrow: ${rems.map(r => r.text.replace(/^\w/, c => c.toLowerCase())).concat(notes.map(n => `${rbvLedgerName(n.lid)} — ${n.text.replace(/^\w/, c => c.toLowerCase())}`)).slice(0, 4).join('; ')}.` : 'Nothing is set for tomorrow.');
   return out.join(' ');
@@ -37490,12 +37492,12 @@ function qaWidget(){
           <div class="ab-welcome">
             <div class="ab-hello">${hello}${nm ? ', ' + abEsc(nm) : ''} 👋</div>
             <p>Ask me anything about <b>${abEsc(currentCompany && currentCompany.name || 'your books')}</b>. I read your ledgers and vouchers right here in the browser — nothing is sent anywhere, and I never change your books.</p>
-            <div class="ab-brief">${abBriefing().map(b => `<button type="button" class="ab-bcard ${b.tone}" ${abAskAttr(b.q)}><span>${abEsc(b.k)}</span><b>${abEsc(b.v)}</b><em>${abEsc(b.s)}</em></button>`).join('')}</div>
+            <div class="ab-brief">${abBriefing().filter(b => rkaOk(b.q)).map(b => `<button type="button" class="ab-bcard ${b.tone}" ${abAskAttr(b.q)}><span>${abEsc(b.k)}</span><b>${abEsc(b.v)}</b><em>${abEsc(b.s)}</em></button>`).join('')}</div>
             ${abWatchAlertsHtml('ask')}
             ${abBriefHtml()}
             ${abSinceHtml()}
             ${(() => { const sm = abSmartSuggest(); return sm.length ? `<div class="ab-group ab-smart"><div class="ab-gt">✨ Suggested for you</div><div class="ab-chips">${sm.map(x => `<button type="button" class="ab-chip ab-schip" ${abAskAttr(x.q)} title="Ask: ${abEsc(x.q)}">${abEsc(x.txt)}</button>`).join('')}</div></div>` : ''; })()}
-            ${AB_GROUPS.map(([g, qs]) => `<div class="ab-group"><div class="ab-gt">${abEsc(g)}</div><div class="ab-chips">${qs.map(abLocalQ).map(q => `<button type="button" class="ab-chip" data-qa-suggest="${abEsc(q)}" ${abAskAttr(q)}>${abEsc(q)}</button>`).join('')}</div></div>`).join('')}
+            ${AB_GROUPS.map(([g, qs]) => [g, qs.filter(q => rkaOk(abLocalQ(q)))]).filter(x => x[1].length).map(([g, qs]) => `<div class="ab-group"><div class="ab-gt">${abEsc(g)}</div><div class="ab-chips">${qs.map(abLocalQ).map(q => `<button type="button" class="ab-chip" data-qa-suggest="${abEsc(q)}" ${abAskAttr(q)}>${abEsc(q)}</button>`).join('')}</div></div>`).join('')}
             <div class="ab-tip">Tip: ask follow-ups like “what about last month?”, “only cash”, “show me the vouchers” or “why?”. Spelling mistakes are fine — ask in Hinglish (“is mahine ki sales”), Hindi, Tamil, Malayalam, Telugu, Kannada, Bengali, Urdu, Arabic, Russian, French or Spanish, teach me your own words (“when I say GP I mean gross profit”), tap a chart column to see its entries, set a watch (“${abEsc(abLocalQ('tell me when cash drops below 5,00,000'))}”), or turn on 🎧 hands-free.</div>
           </div>` : ''}
         ${qaMessages.map((m, mi) => m.role === 'user'
@@ -75256,7 +75258,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h168 · 31 Dec 2026';
+const RB_BUILD = 'h169 · 31 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -104689,7 +104691,7 @@ function vxDraftStore(f){
   if(i > -1) list[i] = rec; else list.unshift(rec);
   if(list.length > 10) list.length = 10;
 }
-function vxDraftDrop(id){ if(!id) return false; const list = vxMyDrafts(); const i = list.findIndex(x => x.id===id); if(i < 0) return false; list.splice(i, 1); return true; }
+function vxDraftDrop(id){ if(!id) return false; rbHeldDrop(id); const list = vxMyDrafts(); const i = list.findIndex(x => x.id===id); if(i < 0) return false; list.splice(i, 1); return true; }
 let vxDraftTimer = null;
 function vxDraftAutosave(){
   if(isReadOnlyMode() || typeof view==='undefined' || view!=='voucher' || !vform || vform.id || vform.vxMemo) return;
@@ -104704,7 +104706,7 @@ function vxDraftsOvHtml(){
 function vxResumeDraft(id){
   const d = vxMyDrafts().find(x => x.id===id); if(!d) return;
   vxClose();
-  vform = JSON.parse(JSON.stringify(d.form)); vform.vxDraftId = d.id;
+  vform = JSON.parse(JSON.stringify(d.form)); vform.vxDraftId = d.id; rbHeldDrop(d.id);
   view = 'voucher'; render();
   toast('Draft opened — carry on where you left off', { type:'info' });
 }
@@ -127822,6 +127824,7 @@ const BIX_OLDER = /^will i run out of (cash|money)$|\b(chances?|odds|probab\w*|l
 function bixAskKey(q){ const s = bixShape(q); if(!s || s.length > 200) return null; const en = BIX_Q.find(x => bixShape(x[0])===s), ot = rbLang!=='en' ? BIX_Q.find(x => bixShape(bixT(x[0]))===s) : null; if(ot) return { x:ot, n:bixNums(q) }; if(en) return en[3] || rbLang!=='en' || bixShutOff() ? { x:en, n:bixNums(q) } : null; const f = bixFold(q); const r = f.length < 160 && BIX_Q.find(x => x[3] && x[2].test(f)); return r && !(rbLang==='en' && !r[1].startsWith('sim:') && BIX_OLDER.test(f) && !bixShutOff()) ? { x:r, n:bixNums(q) } : null; }
 function bixReply(question){ if(screen!=='app' || !currentUser || !currentCompany) return null; const hit = bixAskKey(question); if(!hit) return null; const [q0, k] = hit.x, num = hit.n, T = bixT, title = T(q0), stop = t => ({ kind:'watch', title, text:T(t), sources:[], actions:[] });
   if(isModuleHidden('reports')) return stop('You cannot open the reports of this company, so I cannot answer.'); if(isReportGated('businessIntelligence')) return null;
+  if(/^(item|lose|still|need)$/.test(k) && !bixMay('inv') || /^(custp|owe|late|call|price)$/.test(k) && !bixMay('party')) return stop('You cannot open this part of the books, so I cannot answer.');
   return bixRun(() => { const L = [], act = [], src = [], t = aiToday(), P = bixPer('fy'), C = bixCmp(P, 'prev'); let per = bixPn(P), how = '', lim = '', next = ''; const row = (...x) => L.push('• ' + x.filter(Boolean).join(', ')), say = (s, o) => L.push(T(s, o)), go = (arg, label) => act.push({ act:'bi', arg, label:T(label || 'Show me'), primary:!act.length }), party = () => { if(bixMay('party')) return true; say('You cannot open this part of the books, so I cannot answer.'); return false; }, inv = () => { if(bixMay('inv')) return true; say('You cannot open this part of the books, so I cannot answer.'); return false; }, dl = (d, u) => d.d==null ? T('nothing to compare with') : `${d.d > 0 ? '+' : d.d < 0 ? '−' : ''}${bixF(Math.abs(d.d), u)}${d.p!=null ? ` (${Math.abs(d.p).toFixed(1)}%)` : ''}`;
     if(!state.vouchers.length){ say('There are no entries yet, so there is nothing to work out.'); }
     else if(k.startsWith('m:')){ const id = k.slice(2), m = BIX_M[id], v = bixVal(id, P); L.push(`${T(m[0])}: ${bixF(v, m[2])}`); if(v==null){ say(m[6] || 'This figure is not available for this period.'); } else { const i = bixIntp(id, v); if(i) L.push(i); (() => { try{ return m[9](P) || []; }catch(e){ return []; } })().filter(p => !p.l).slice(0, 6).forEach(p => row(`${T(p.n)}: ${bixF(p.v, p.u || 'money')}`)); } if(m[1]==='point') per = bixDt(P.to); how = T(m[4]); lim = m[6] ? T(m[6]) : ''; src.push(T(m[7])); go('m:' + id, 'Show how it is made up'); }
@@ -129333,6 +129336,102 @@ edxBack = (o => function(){ if(!edxAsk && edxPage==='flow' && edxSel){ const b =
 ["All key figures with their parts and entries, cash forecast, profitability, customers, suppliers, stock, budgets, what if, risks and your own dashboards.","எல்லா முக்கிய எண்களும் அவற்றின் பகுதிகளும் பதிவுகளும், பணக் கணிப்பு, லாபத்திறன், வாடிக்கையாளர்கள், விநியோகஸ்தர்கள், சரக்கு, பட்ஜெட், என்ன ஆகும் கணக்கு, ஆபத்துகள், உங்கள் சொந்தப் பலகைகள்.","सभी मुख्य आँकड़े अपने हिस्सों और प्रविष्टियों के साथ, नकद अनुमान, लाभप्रदता, ग्राहक, आपूर्तिकर्ता, स्टॉक, बजट, “अगर ऐसा हो” गणना, जोखिम और आपके अपने डैशबोर्ड।","كل الأرقام الرئيسية بأجزائها وقيودها، وتوقع النقد، والربحية، والعملاء، والموردون، والمخزون، والموازنات، وماذا لو، والمخاطر، ولوحاتك الخاصة.","Все главные показатели с составом и проводками, прогноз денег, рентабельность, покупатели, поставщики, запасы, бюджеты, «что если», риски и ваши собственные панели."]
 ].forEach(r => { EDX_MAP.has(r[0]) || EDX_MAP.set(r[0], r); BIX_T.set(r[0], r.slice(1)); });
 /* h168-end */
+/* ==================== h169: Reko follows hidden parts; a typed voucher stays in its company ====================
+   A person for whom a part of the books is hidden gets no figure of that part from Reko either: not as an answer, not as a
+   suggestion, not on its first page and not by voice. RKA_NEED says for each kind of answer which parts it draws on. A kind
+   that is not in the list needs all of them, so that a new one is closed until somebody has thought about it. For everybody
+   who sees all parts nothing changes. 'book' = ledgers, chart of accounts or reports, 'tax' / 'dtax' = the tax page of the country. */
+const RKA_ALL = ['reports', 'parties', 'inventory', 'tax', 'dtax', 'payroll', 'daybook', 'ledgers', 'cos', 'reconcile'];
+const RKA_FREE = 'kb nav greet thanks capabilities unknown taxdef teach sum nodelete notbooks notyet periodask clarify deep empty'.split(' ');
+const RKA_NEED = (() => { const N = {}, put = (need, kinds) => kinds.split(' ').forEach(k => { N[k] = need; });
+  RKA_FREE.forEach(k => { N[k] = []; });
+  put(['reports'], 'metric trend multi ratio bs tb gross diff forecast yearend budget costcentre creep runcost costs goal festival itemprofit');
+  put(['reports', 'parties'], 'explain cashflow cashrisk whatif summary snapshot timemachine avginv custtrend payplan recurring watch');
+  put(['reports', 'parties', 'inventory'], 'brief sincelast custprofit report myreports tutor compare2');
+  put(['reports', 'parties', 'inventory', 'tax'], 'bookscheck pack anomaly'); put(['reports', 'parties', 'daybook', 'tax'], 'fraud'); put(['reports', 'tax'], 'close');
+  put(['parties'], 'receivables payables party partyopen partypaid payers collect remind creditrisk oldbill due'); put(['parties', 'inventory'], 'supprice');
+  put(['inventory'], 'stock item lowstock deadstock itemmoves pricefloor'); put(['payroll'], 'payroll employee payfunds');
+  put(['tax'], 'gst taxdue'); put(['tax', 'parties'], 'returncheck'); put(['dtax'], 'tds'); put(['dtax', 'parties'], 'tdsamt'); put(['dtax', 'reports'], 'corptax'); put(['cos'], 'latefile');
+  put(['book'], 'cash ledger ledgerflow capital loans'); put(['daybook'], 'txns count'); put(['voucher'], 'draft invoice snap'); put(['reconcile'], 'recon');
+  put(['reports'], 'top'); N.noname = S => (S.noName || {}).kind==='expense' ? ['reports'] : []; N.itemprofit = N.pricefloor = ['reports', 'inventory']; return N; })();
+function rkaMod(k){ return k==='tax' || k==='dtax' ? (k==='dtax' && rbIsIndia() ? 'intax' : (RB_CO_RULES[rbIsIndia() ? 'India' : rbCountry()] || {}).tax || 'gst') : k; }
+function rkaHid(k){ return k==='book' ? ['ledgers', 'coa', 'reports'].every(rkaHid) : memberModuleAccess(rkaMod(k))==='hidden'; }
+function rkaAny(){ return !!(currentUser && currentCompany) && (RKA_ALL.some(rkaHid) || rkaHid('voucher')); }
+function rkaEnt(e){ return !e ? [] : e.kind==='party' ? ['parties'] : e.kind==='item' ? ['inventory'] : ['book']; }
+// the parts this question draws on
+function rkaNeed(S){
+  const k = S.intent, n = Object.prototype.hasOwnProperty.call(RKA_NEED, k) ? RKA_NEED[k] : RKA_ALL, L = (typeof n==='function' ? n(S) : n).slice(), h = S.has || new Set();
+  if(['draft', 'invoice', 'snap', 'nav', 'kb', 'taxdef', 'teach'].includes(k)) return L; // filled in by the person, or no figure at all
+  if(k==='unknown') return L; // names are left out there one by one
+  if(k==='clarify') return ((S.ambig || {}).list || []).flatMap(rkaEnt);
+  L.push(...rkaEnt(S.entity)); if(S.pair) L.push(...rkaEnt(S.pair.a), ...rkaEnt(S.pair.b));
+  if(S.by==='customer' || S.by==='supplier') L.push('parties'); if(S.by==='item') L.push('inventory');
+  if(k==='top' || k==='count'){ if(h.has('customer') || h.has('supplier')) L.push('parties'); if(h.has('stock')) L.push('inventory'); if(k==='top' && !S.by && !h.has('stock') && !['expense', 'profit'].includes(S.metric)) L.push('parties'); } // a ranking without a word is one of customers or suppliers
+  return L;
+}
+const RKA_SAY = 'You cannot open this part of the books, so I cannot answer.';
+function rkaStop(S){
+  if(!S || !rkaAny()) return null; const k = rkaNeed(S).find(rkaHid); if(!k) return null;
+  const m = SIDEBAR_MODULE_LABELS[k==='book' ? 'ledgers' : rkaMod(k)], l = m ? m.label : 'Reko', keep = rbLang; let text = RKA_SAY, title = l;
+  try{ const w = abAnsLang(S.raw || ''); if(['ta', 'hi', 'ar', 'ru'].includes(w)) rbLang = w; text = bixT(RKA_SAY); }catch(e){} finally{ rbLang = keep; }
+  try{ if(rbLang!=='en') title = rbTrOne(l) || l; }catch(e){}
+  return abAns({ kind:'watch', stop:true, noPin:true, title, value:'', text });
+}
+// may this question be suggested?
+function rkaOk(q, ctx){ if(!rkaAny()) return true; try{ return !rkaStop(abResolve(String(q || ''), ctx || null)); }catch(e){ return false; } }
+// buttons and next questions under an answer that lead to a hidden part are left out
+function rkaTrim(a){
+  if(!a || !rkaAny()) return; a.followups = (a.followups || []).filter(q => rkaOk(q));
+  a.actions = (a.actions || []).filter(x => { const g = String(x.arg || ''); return x.act==='tab' ? memberModuleAccess(g)!=='hidden' : /^tab:/.test(x.act) ? memberModuleAccess(x.act.slice(4))!=='hidden' : x.act==='report' || x.act==='pack' ? !rkaHid('reports') : x.act==='party' ? !rkaHid('parties') : x.act==='ledger' ? !rkaHid('book') : x.act==='vouchers' || x.act==='vids' ? !rkaHid('daybook') : x.act==='ask' ? rkaOk(g) : true; });
+}
+// the last look at every answer: a sentence, row, figure or chart that names a hidden customer, supplier or item is left out
+// (the Day Book shows these names itself, and a voucher draft holds only what the person said)
+function rkaSweep(a, k){
+  if(!a || !rkaAny() || ['txns', 'count', 'draft', 'invoice'].includes(k)) return; const N = [];
+  if(rkaHid('parties')) (state.ledgers || []).forEach(l => { if(l.partyType || rbIsCustomer(l) || rbIsSupplier(l)) N.push(l.name); }); if(rkaHid('inventory')) (state.items || []).forEach(i => N.push(i.name));
+  const L = [...new Set(N.map(n => String(n || '').trim()).filter(n => n.length > 1))].sort((x, y) => y.length - x.length); if(!L.length) return;
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp('(?<![\\p{L}\\p{N}])(?:' + L.flatMap(n => [n, abEsc(n)]).map(esc).join('|') + ')(?![\\p{L}\\p{N}])', 'giu'), has = x => { re.lastIndex = 0; return x!=null && re.test(typeof x==='string' ? x : JSON.stringify(x)); };
+  const cut = s => !has(s) ? s : String(s).split('\n').map(p => p.replace(re, '\u0001').split(/(?<=[.!?।](?:\*\*)?)\s+/).filter(x => !x.includes('\u0001')).join(' ')).filter(Boolean).join('\n');
+  const was = a.text; a.text = cut(a.text); if(was && !a.text) a.text = bixT(RKA_SAY); ['value', 'sub', 'title'].forEach(f => { if(has(a[f])) a[f] = ''; }); ['chart', 'share', 'csv', 'askBack', 'fixes'].forEach(f => { if(has(a[f])) a[f] = null; });
+  a.facts = (a.facts || []).filter(x => !has(x)); a.actions = (a.actions || []).filter(x => !has(x.label)); a.sources = (a.sources || []).filter(x => !has(x)); if(a.table && a.table.rows){ const n = a.table.rows.length; a.table.rows = a.table.rows.filter(r => !has(r)); if(!a.table.rows.length && n) a.table = null; }
+}
+abSuggestFor = (o => function(){ const L = o.apply(this, arguments); return rkaAny() ? L.filter(q => rkaOk(q)) : L; })(abSuggestFor);
+abShowVouchers = (o => function(){ return rkaHid('daybook') ? abToast(bixT(RKA_SAY)) : o.apply(this, arguments); })(abShowVouchers); // a column of a chart was pressed
+abShowVids = (o => function(){ return rkaHid('daybook') ? abToast(bixT(RKA_SAY)) : o.apply(this, arguments); })(abShowVids);
+abR7AfterAnswer = (o => function(mi){ const m = qaMessages[mi]; return m && m.ans && (m.ans.stop || rkaAny()) ? undefined : o.apply(this, arguments); })(abR7AfterAnswer); // deep mode reads a summary of all figures
+// by voice
+rbvFind = (o => function(){ const r = o.apply(this, arguments); if(r==null || !(rkaHid('daybook') || rkaHid('parties') && (ledgerOf(rbv.foundL) || {}).partyType)) return r; rbv.found = []; rbv.foundL = null; return RKA_SAY; })(rbvFind);
+rbvStatementHandle = (o => function(t){ return rkaHid('parties') && /^(?:please )?(?:send|share|make|prepare|create|draft|get|give)\b.*\bstatement\b/.test(t) ? RKA_SAY : o.apply(this, arguments); })(rbvStatementHandle);
+rbvCountHandle = (o => function(t){ return rkaHid('inventory') && /\bstock ?(count|take)\b|\bcount\b.*\bstock\b|\bcycle count\b/.test(t) ? RKA_SAY : o.apply(this, arguments); })(rbvCountHandle);
+rbvReconStart = (o => function(){ return rkaHid('reconcile') ? RKA_SAY : o.apply(this, arguments); })(rbvReconStart);
+rbvAiNames = (o => function(){ const N = o.apply(this, arguments); if(rkaHid('inventory')) N.items = []; if(rkaHid('parties')){ const P = new Set((state.ledgers || []).filter(l => l.partyType || rbIsCustomer(l) || rbIsSupplier(l)).map(l => String(rbvLedgerName(l.id)).slice(0, 48))); N.accounts = N.accounts.filter(n => !P.has(n)); } return N; })(rbvAiNames);
+
+/* ---------- a voucher that is typed but not saved belongs to its company and to the person who typed it ----------
+   Before, the open form stayed on the screen when another company was opened, with ledgers of the first one in it. Now it is
+   put away under its own company, on this device, and offered there again. (The POS page keeps its basket by company already.) */
+let rbFormHome = null;
+function rbHeldDrop(draft){ if(!draft || !currentCompany) return; const cid = currentCompany.id; rbFormList(cid).filter(e => e.held && e.form && e.form.vxDraftId===draft).forEach(e => rbFormForget(e.id, cid)); }
+// an existing voucher that was only opened to look at it is not a change
+function rbFormTouched(f){
+  if(!f.id) return vxFormHasContent(f); const v = state.vouchers.find(x => x.id===f.id); if(!v) return true;
+  const L = E => JSON.stringify((E || []).filter(e => e.ledgerId || Number(e.dr) || Number(e.cr)).map(e => [e.ledgerId || '', r2(Number(e.dr) || 0), r2(Number(e.cr) || 0)])), I = A => JSON.stringify((A || []).map(i => [i.itemId || '', Number(i.qty) || 0, Number(i.rate) || 0]));
+  return f.type!==v.type || f.date!==v.date || (f.narration || '')!==(v.narration || '') || L(f.entries)!==L(v.entries) || I(f.appliedItems)!==I(v.items) || (f.costCenterId || '')!==(v.costCenterId || '') || !!(f.pendingAttachments || []).length;
+}
+function rbFormAway(cid){
+  const was = rbFormHome, user = currentUser ? currentUser.id : ''; rbFormHome = { cid, user }; if(!was || was.cid===cid && was.user===user) return;
+  const f = vform, co = (companies || []).find(c => c.id===was.cid), conv = pendingConvertDoc; let kept = false;
+  clearTimeout(vxDraftTimer); vxDraftTimer = null; vform = null; receiptPrefill = null; reorderPrefillItemId = null; rbNextForm = null; pendingConvertDoc = null; try{ rbv.draft = false; rbv.confirm = false; }catch(e){}
+  try{
+    if(f && !rbForm.busy.has(f) && rbFormTouched(f)){ // while it is being saved, the save itself takes care of it
+      const id = [...rbForm.live].filter(([, e]) => e.form===f).map(([k]) => k)[0] || f.id || rbFormId(f, 'v'), e = { cid:was.cid, user:was.user, at:Date.now(), held:1, ...(conv && !f.id ? { conv:rbCopy(conv) } : {}) }, all = rbFormAll();
+      all[id] = { ...e, files:(f.pendingAttachments || []).length, form:rbFormCopy(f) }; rbFormPut(all); rbForm.live.set(id, { ...e, form:f }); kept = true;
+    }
+  }catch(e){ console.error('Typed voucher not put away', e); }
+  if(kept && co && was.user===user) toast(bixT('The voucher you typed in {c} is kept there. It is not saved yet.', { c:co.name }), { duration:9000 });
+}
+[ ["The voucher you typed in {c} is kept there. It is not saved yet.","{c} நிறுவனத்தில் நீங்கள் உள்ளிட்ட வவுச்சர் அங்கேயே வைக்கப்பட்டுள்ளது. அது இன்னும் சேமிக்கப்படவில்லை.","{c} में आपका लिखा वाउचर वहीं रखा है। वह अभी सहेजा नहीं गया है।","السند الذي كتبته في {c} محفوظ هناك مؤقتًا، ولم يُحفظ في الدفاتر بعد.","Проводка, которую вы ввели в компании {c}, осталась там. Она ещё не сохранена."]
+].forEach(r => BIX_T.set(r[0], r.slice(1)));
+/* h169-end */
 
 </script>
 </body>
