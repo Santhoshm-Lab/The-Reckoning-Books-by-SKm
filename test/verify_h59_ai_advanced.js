@@ -21,7 +21,8 @@ async function books(o){
   // ---- module shell
   await tab('home');
   const sh = await page.evaluate(() => ({ tabs:document.querySelectorAll('.ai-tabs2 [role="tab"],.ai-tabs2 ~ .rb-menu [role="tab"]').length, cards:document.querySelectorAll('.ai-card').length, adv:['recon','tax','analyst','yearend'].every(k => document.querySelector(`.ai-card[data-ai-tab="${k}"]`)), stats:['recon','tax','analyst','yearend'].map(k => document.querySelector(`.ai-card[data-ai-tab="${k}"] .ai-card-s`).textContent) }));
-  ok(sh.tabs === 15 && sh.cards === 12 && sh.adv && sh.stats.every(s => s.length > 3), 'four new tools: tabs + home cards with a live status line: ' + JSON.stringify(sh));
+  ok(sh.tabs === 16 && sh.cards === 12 && sh.adv && sh.stats.every(s => s.length > 3), 'four new tools: tabs + home cards with a live status line: ' + JSON.stringify(sh));
+  await tab('centre'); ok(await page.evaluate(() => document.querySelectorAll('.gv-pg').length === 1 && aiTab === 'centre'), 'the sixteenth tab opens the AI Accounting Centre'); await tab('home');
   await page.evaluate(() => document.querySelector('.ai-card[data-ai-tab="analyst"]').click()); await page.waitForTimeout(250);
   ok(await page.evaluate(() => aiTab==='analyst' && !!document.querySelector('#aiAnForm')), 'a home card opens its tool');
 
