@@ -95,7 +95,8 @@ function runtime(files, names, consts, partsOf) {
   // switching the language: the words first, then the switch
   G.__rbTongue = set => function (l) { const p = l === 'ar' || l === 'ru' ? 'words' : l === 'ta' || l === 'hi' ? 'tahi' : ''; if (!p || D[p] || !files[p]) return set.apply(this, arguments); want(p).then(ok => ok ? set.call(this, l) : say()); };
   // the rest: at once when it is already saved on this device, otherwise when the page has finished loading
-  const later = () => setTimeout(() => want('rest'), 300); let own = false; try { own = !!navigator.serviceWorker.controller; } catch (e) {}
+  // On a first visit it waits for the first press, key or scroll, or four seconds: reading 1 MB of code would hold up the first page on a phone.
+  const later = () => { const E = ['pointerdown', 'keydown', 'scroll', 'touchstart'], go = () => { clearTimeout(t); E.forEach(e => G.removeEventListener(e, go, true)); want('rest'); }, t = setTimeout(go, 4000); E.forEach(e => G.addEventListener(e, go, { capture: true, passive: true })); }; let own = false; try { own = !!navigator.serviceWorker.controller; } catch (e) {}
   if (own) setTimeout(() => want('rest'), 0); else if (document.readyState === 'complete') later(); else G.addEventListener('load', later);
 }
 
