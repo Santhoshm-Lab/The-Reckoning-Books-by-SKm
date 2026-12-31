@@ -42,6 +42,7 @@ const { kit } = require('./h145-kit');
   await eq('own costs of the stages: 10,000, 3,000, 2,000', [10000, 3000, 2000], () => ST(O, 'cost'));
   await eq('100 finished: 15,000 together, 150 each, nothing left', ['ok', 15000, 150, 0, [0, 0, 0]], async () => [await STEP(O, 'out', D(5, 8), { q: 100 }), mfoDone(O).cost, mfoCost(O).unit, mfoWip(O), ST(O, 'bal')]);
 
+  await eq('material may be used before the units start: 10,000 stay in stage 1 with 100 units', ['ok', 'ok', 100, 10000], async () => { const o = await ORDER('b1', 100), a = await STEP(o, 'issue', D(5, 2), { L: [{ itemId: 'raw', q: 100 }] }), b = await MV(o, '', 's1', 100, D(5, 3)), s = pxWip(o).A[0]; return [a, b, s.rem, s.bal]; });
   console.log('Costs of 20,000, finished goods of 12,000: 8,000 stay');
   await one();
   // 200 pieces of material at 100 for 100 units; 60 units go through: 60% of 20,000 = 12,000

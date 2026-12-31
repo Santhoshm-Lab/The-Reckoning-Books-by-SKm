@@ -135,5 +135,15 @@ const { kit } = require('./h145-kit');
   await eq('a view is kept and used again', ['Mine', 'sup'], async () => { gvUi().f.pxo = 'sup'; const K = rbKeep('aiBook'); enS().views.push({ id: 'v1', pg: 'opt', n: 'Mine', f: { pxo: 'sup' }, by: gvMe().by }); await gvSave(K); gvUi().f.pxo = 'move'; GV_DO.pxVw('v1'); return [enS().views[0].n, gvUi().f.pxo]; });
   await eq('forms open: hours, kinds of work, costs, accounts', [true, true, true, true], async () => { const r = []; for (const f of ['pxTs', 'pxLc', 'pxOc', 'pxSetup']) { GV_DO[f](''); await WAIT(60); r.push(!!document.querySelector('#gvForm')); xpShut(); await WAIT(90); } return r; });
   await eq('no text is undefined', [], () => ['lab', 'chk', 'fig', 'wip', 'plan'].filter(t => /undefined|NaN|\[object/.test(MFO_V[t]())));
+
+  console.log('Many items: the books are read once, not once for every item');
+  await eq('4,000 items: vouchers are gone through a few times only, and the stock is the same', [true, true, 4000], async () => {
+    const I = [], A = [], V = []; for (let n = 0; n < 4000; n++) { I.push(IT('n' + n, { openingQty: 5, openingRate: 10 })); A.push({ id: 'a' + n, itemId: 'n' + n, date: '2026-06-01', qty: 3, reason: 'x', warehouseId: 'wa' }); } for (let n = 0; n < 300; n++) V.push(SELL('2026-07-01', 'n' + n, 2, 20));
+    await shop(I, V, { co: { stockAdjustments: A, warehouses: [{ id: 'wa', name: 'A', active: true, isDefault: true }, { id: 'wb', name: 'B', active: true }] } });
+    let reads = 0; state.stockAdjustments = new Proxy(state.stockAdjustments, { get: (t, k, r) => { if (k === Symbol.iterator) reads++; return Reflect.get(t, k, r); } }); gvMemo.k = ''; iwAlerts(); const R = [reads < 200];
+    const by = i => stockByWarehouseForItem(iwIt(i)).map(x => x.qty).join(), plain = [by('n0'), by('n399')]; const memo = acxMemo(() => [by('n0'), by('n399')]); return [...R, JSON.stringify(plain) === JSON.stringify(memo) && plain[0] === '6,0' && plain[1] === '8,0', iwStock().length]; });
+  await eq('more than 200 orders of one product: only the unusual one is shown', ['big'], async () => {
+    const bom = { id: 'b', itemId: 'fin', name: 'b', makes: 1, items: [{ itemId: 'raw', qty: 1 }], extras: [], active: true, st: 'ok', v: 1 }, ords = [], ops = []; for (let n = 0; n < 250; n++) { const id = n === 100 ? 'big' : 'o' + n; ords.push({ id, no: 'MO-' + n, bomId: 'b', bom, itemId: 'fin', qty: 10, wh: 'wa', d: '2026-06-01', start: '2026-06-01', due: '2026-06-09', st: 'done', end: '2026-06-05' }); ops.push({ id: 'i' + n, no: 1, ord: id, d: '2026-06-01', at: '2026-06-01T01', k: 'issue', amt: 100, L: [{ itemId: 'raw', q: n === 100 ? 20 : 10, c: 100 }] }, { id: 'f' + n, no: 2, ord: id, d: '2026-06-05', at: '2026-06-05T01', k: 'out', amt: -100, q: 10, rej: 0, L: [] }); }
+    await shop([IT('raw', { openingQty: 9999, openingRate: 10 }), IT('fin', {})], [], { co: { mfg: { boms: [bom], runs: [], ords, ops }, warehouses: [{ id: 'wa', name: 'A', active: true, isDefault: true }] } }); return pxUse().map(x => x.o.id); });
   k.done();
 })();
