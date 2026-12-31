@@ -11646,14 +11646,35 @@ const RBZ = (function(){
     let n = 0; for(const k of Object.keys(v)){ const c = leaves(v[k]); if(c < 0) return -1; n += c; } return n;
   }
   // A map as rows: one per key, or one per entry of a big inner map (vEntry.meta), so one change rewrites one piece.
-  function rowsOf(m){
-    const r = [];
-    for(const k of Object.keys(m)){ const v = m[k], q = isMap(v) ? Object.keys(v) : []; if(v === undefined) continue; if(q.length > 50){ for(const j of q) if(v[j] !== undefined) r.push({ id: k + '/' + j, p: [k, j], v: v[j] }); } else r.push({ id: k, p: [k], v }); }
+  // h173: a very long list inside a map (production orders and their steps) becomes one row per record, with q (where it
+  // belongs) in place of p; otherwise it would have to fit into one piece. Versions before h173 cannot read such rows and
+  // stop there, so they can never store the company without them. Smaller lists are stored as before.
+  const DEEP = canZip ? 2 * 1024 * 1024 : 700 * 1024;
+  function deepRows(r, q, v){
+    const id = q.join('/');
+    if(isArr(v)){ r.push({ id, q, a: 1 }); v.forEach((x, i) => r.push({ id: id + '/' + (x && typeof x === 'object' && x.id != null ? x.id : i), q, v: x === undefined ? null : x })); return; }
+    r.push({ id, q, a: 0 });
+    for(const k of Object.keys(v)){ const x = v[k], p = q.concat(k); if(x === undefined) continue; if(isLong(x)) deepRows(r, p, x); else r.push({ id: p.join('/'), q, k, v: x }); }
+  }
+  const isLong = v => (isArr(v) || isMap(v)) && JSON.stringify(v).length > DEEP;
+  function rowsOf(m, size){
+    const r = [], long = size > DEEP;
+    for(const k of Object.keys(m)){ const v = m[k], q = isMap(v) ? Object.keys(v) : []; if(v === undefined) continue; if(long && q.length <= 50 && isLong(v)) deepRows(r, [k], v); else if(q.length > 50){ for(const j of q) if(v[j] !== undefined) r.push({ id: k + '/' + j, p: [k, j], v: v[j] }); } else r.push({ id: k, p: [k], v }); }
     return r;
   }
   function mapOf(rows){
-    const o = {};
-    for(const r of rows){ const [k, j] = r.p; if(k === '__proto__' || j === '__proto__') continue; if(r.p.length < 2) o[k] = r.v; else (o[k] || (o[k] = {}))[j] = r.v; }
+    const o = {}; let at = null, key = ''; // the list or map the rows with q go into
+    const own = (x, k) => Object.prototype.hasOwnProperty.call(x, k) ? x[k] : undefined;
+    for(const r of rows){
+      if(r.q){
+        if(r.q.includes('__proto__') || r.k === '__proto__') continue;
+        const id = JSON.stringify(r.q);
+        if(r.a !== undefined){ let x = o; for(const k of r.q.slice(0, -1)) x = own(x, k); at = x[r.q[r.q.length - 1]] = r.a ? [] : {}; key = id; continue; }
+        if(id !== key){ at = o; for(const k of r.q) at = own(at, k); key = id; }
+        if(isArr(at)) at.push(r.v); else at[r.k] = r.v;
+        continue;
+      }
+      const [k, j] = r.p; if(k === '__proto__' || j === '__proto__') continue; if(r.p.length < 2) o[k] = r.v; else (o[k] || (o[k] = {}))[j] = r.v; }
     return o;
   }
   // what an older version wrote beside a packed map, on top of it; a number already given to an entry stays
@@ -11964,7 +11985,7 @@ const RBZ = (function(){
       const v = data[k];
       if(maps && mapable(path, k, v)){
         const n = leaves(v), t = n < 0 ? '' : JSON.stringify(v), size = t ? utf8(t) : 0;
-        p[k] = n >= 0 && ok && R.enabled && R.segOK !== 'denied' && R.mapBig(size, n) ? { mode: 'pieces', map: true, text: t, size, pieces: cut(rowsOf(v)) } : { mode: 'plain', map: true };
+        p[k] = n >= 0 && ok && R.enabled && R.segOK !== 'denied' && R.mapBig(size, n) ? { mode: 'pieces', map: true, text: t, size, pieces: cut(rowsOf(v, size)) } : { mode: 'plain', map: true };
         continue;
       }
       if(!zable(k, v)) continue;
@@ -75281,7 +75302,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h172 · 31 Dec 2026';
+const RB_BUILD = 'h173 · 31 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -131319,7 +131340,7 @@ acxMatch = (o => function(b, L, x){ const w = +gvPol().recWin; return o.call(thi
 /* how sure a line is: in words. A percentage would say more than the rule behind it knows. */
 aiPill = conf => conf==='dup' ? '<span class="ai-pill is-dup">Duplicate?</span>' : conf==null || conf <= 0 ? '<span class="ai-pill is-low">Needs you</span>' : `<span class="ai-pill is-${conf >= 85 ? 'high' : conf >= 60 ? 'mid' : 'low'}" data-no-tr>${xH(conf >= 85 ? 'Strong evidence' : conf >= 60 ? 'Some evidence' : 'Weak evidence, please check')}</span>`;
 { const s = document.createElement('style'); s.textContent = `.gv-warn{margin:0 0 14px;padding:12px 14px;border:1px solid var(--border-strong);border-inline-start:4px solid var(--debit);border-radius:8px;background:var(--surface);font-size:14px}.gv-note{margin:12px 0 0;padding:10px 14px;border-radius:8px;background:var(--surface-strong);font-size:13px}.gv-li{margin:4px 0;padding-inline-start:18px;font-size:14px;max-width:90ch}.gv-li li{margin:4px 0;overflow-wrap:anywhere}.gv-li .bix-l{vertical-align:top;text-align:start;white-space:normal}.gv-hd{display:block}.gv-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;margin:6px 0;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-strong);max-width:80ch}.gv-tx label{display:flex;flex-direction:column;gap:6px;margin:0 0 10px;font-size:13px;color:var(--ink-soft)}.gv-tx textarea{width:100%;padding:10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--field);color:var(--ink);font:inherit;font-size:14px;resize:vertical}.gv-big{font-size:15px;margin:0 0 10px}.gv-big b{font-size:34px;font-weight:700}
-.gv-door{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;align-items:center;width:100%;margin:0 0 16px;padding:14px 18px;border:1px solid var(--accent1);border-radius:12px;background:var(--surface);color:var(--ink);font:inherit;text-align:start;cursor:pointer}.gv-door:hover{background:var(--surface-strong)}.gv-door span{grid-row:1/3;font-size:24px;color:var(--accent1)}.gv-door b{font-size:16px}.gv-door small{font-size:13px;color:var(--ink-soft)}.gv-s:focus-visible{outline:2px solid var(--accent1);outline-offset:4px;border-radius:4px}.gv-pg details{margin:12px 0 0;font-size:14px}.gv-pg summary{cursor:pointer;min-height:32px;font-weight:600}.gv-pg td small{display:block;color:var(--ink-soft);font-size:12px;overflow-wrap:anywhere}@media (min-width:761px){.gv-pg .inx-t td{overflow-wrap:break-word}.gv-pg .inx-t td:not(:first-child){min-width:64px}}.gv-pg td label.gv-ck{display:inline-flex;margin:0 8px 0 0;vertical-align:middle}input[data-gvpick]{width:24px;height:24px;min-height:0;margin:0;flex:none}.gv-pg td .bix-l{display:inline-block;padding-block:3px}.gv-pg .bix-tiles{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(6,minmax(0,1fr))}.gv-pg .bix-tiles.is-5{grid-template-columns:repeat(5,minmax(0,1fr))}.gv-pg .bix-t>b{font-size:19px}@media (max-width:1560px){.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:640px){.gv-pg .bix-tiles,.gv-pg .bix-tiles.is-5,.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(2,minmax(0,1fr))}.gv-pg .bix-t{padding:12px}.gv-pg .bix-t>b{font-size:16px}}`; document.head.appendChild(s); }
+.gv-door{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;align-items:center;width:100%;margin:0 0 16px;padding:14px 18px;border:1px solid var(--accent1);border-radius:12px;background:var(--surface);color:var(--ink);font:inherit;text-align:start;cursor:pointer}.gv-door:hover{background:var(--surface-strong)}.gv-door span{grid-row:1/3;font-size:24px;color:var(--accent1)}.gv-door b{font-size:16px}.gv-door small{font-size:13px;color:var(--ink-soft)}.gv-s:focus-visible{outline:2px solid var(--accent1);outline-offset:4px;border-radius:4px}.gv-pg details{margin:12px 0 0;font-size:14px}.gv-pg summary{cursor:pointer;min-height:32px;font-weight:600}.gv-pg td small{display:block;color:var(--ink-soft);font-size:12px;overflow-wrap:anywhere}@media (min-width:761px){.gv-pg .inx-t td{overflow-wrap:break-word}.gv-pg .inx-t td:not(:first-child){min-width:64px}}.gv-pg td label.gv-ck{display:inline-flex;margin:0 8px 0 0;vertical-align:middle}input[data-gvpick]{width:24px;height:24px;min-height:0;margin:0;flex:none}.gv-pg td .bix-l{min-width:24px;display:inline-block;padding-block:3px}.gv-pg .bix-tiles{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(6,minmax(0,1fr))}.gv-pg .bix-tiles.is-5{grid-template-columns:repeat(5,minmax(0,1fr))}.gv-pg .bix-t>b{font-size:19px}@media (max-width:1560px){.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:640px){.gv-pg .bix-tiles,.gv-pg .bix-tiles.is-5,.gv-pg .bix-tiles.is-6{grid-template-columns:repeat(2,minmax(0,1fr))}.gv-pg .bix-t{padding:12px}.gv-pg .bix-t>b{font-size:16px}}`; document.head.appendChild(s); }
 
 /* ---------- h172 — Part 7: Reko, business documents, the bill inbox and serial numbers ---------- */
 /* Reko: questions that the assistants can answer. Every answer names the company, the date, how it was worked out and where to look. */
