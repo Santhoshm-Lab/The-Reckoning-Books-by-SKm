@@ -5,7 +5,7 @@
 //   rest    the other screens; fetched by itself as soon as the app has opened
 //   in, us, uk, ae, af (shared African, Saudi and Russian screens), ke, bw, gh, ng, sa, ru    one country's screens and rules
 //   words   the Arabic and Russian words
-//   tahi    the Tamil and Hindi words of h141 (RB_TR141) and of h172 (GV_TH)
+//   tahi    the Tamil and Hindi words of h141 (RB_TR141) and of h172 and h174 (GV_TH, GV_TH2)
 //
 // index.html is not changed and nothing in it has to be written differently. The code of a part is the same text; in
 // the main file a short stand-in with the same name takes its place. A stand-in that is used before its part has
@@ -24,7 +24,7 @@ const COUNTRY = [ // part, names that belong to it
 const PARTS_OF = { India:['in'], 'United States':['us'], 'United States of America':['us'], 'United Kingdom':['uk'], Ireland:['uk'], 'United Arab Emirates':['ae'], Kenya:['af', 'ke'], Botswana:['af', 'bw'], Ghana:['af', 'gh'], Nigeria:['af', 'ng'], 'Saudi Arabia':['af', 'sa'], Russia:['af', 'ru'] };
 // never moved out of the main file: sign-in, vault, audit trail, security, and saving
 const KEEP = /appcheck|rbaSec|login|logout|signin|signup|auth|passw|passkey|mpin|otp|captcha|vault|crypt|unlock|lock(ed|out)|secur|audit|seal|trusted|device|session|stepup|twostep|2fa|totp|gpw|verify|permission|member|readonly|consent|hash|sha256|token|secret|^save[A-Z]|^rbz|^fbx|firestore|^db|^safe|escape/i;
-const WORDS = ['RB_I18N_DATA', 'X99_AR', 'X101_TR', 'X110_TR', 'GV_AR'], WORDS_MAY_USE = new Set(['Set', 'Map', 'Array', 'JSON', 'rbI18nMaps', 'rbI18nCache', 'undefined']);
+const WORDS = ['RB_I18N_DATA', 'X99_AR', 'X101_TR', 'X110_TR', 'GV_AR', 'GV_AR2'], WORDS_MAY_USE = new Set(['Set', 'Map', 'Array', 'JSON', 'rbI18nMaps', 'rbI18nCache', 'undefined']);
 
 function each(node, f, parent, key) {
   if (!node || typeof node.type !== 'string') return;
@@ -134,7 +134,7 @@ function split(code, lists, opts = {}) {
   if (W.length === WORDS.length && W.every(it => plain(it.init, own)) && wordy.every(tidy)) { for (const it of W) it.part = 'words'; for (const it of wordy) { it.part = 'words'; it.kind = 's'; } }
 
   // the Tamil and Hindi words: one text
-  for (const it of items) if ((it.name === 'RB_TR141' || it.name === 'GV_TH') && it.kind === 'c' && count[it.name] === 1 && plain(it.init, new Set())) it.part = 'tahi';
+  for (const it of items) if ((it.name === 'RB_TR141' || it.name === 'GV_TH' || it.name === 'GV_TH2') && it.kind === 'c' && count[it.name] === 1 && plain(it.init, new Set())) it.part = 'tahi';
 
   // 3. fixed lists and texts, when nothing outside the part uses them, or when they are listed as not needed for opening
   for (let k = 0; k < 6; k++) for (const it of items) if (it.kind === 'c' && it.part === 'main' && count[it.name] === 1 && can(it)) {
