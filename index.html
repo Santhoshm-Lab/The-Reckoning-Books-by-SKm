@@ -18577,15 +18577,16 @@ async function saveVouchers(opts){
   const co = currentCompany, cid = co.id, B = rbVB.cur;
   if(!B || B.cid!==cid) return rbSaveList(['vouchers'], 'Could not save vouchers'); // while a company is being opened
   const sig = v => JSON.stringify([v.date, v.type, v.narration || '', v.entries]), mine = new Set(), twin = o.twin ? [] : B.jobs.filter(j => !j.ok).flatMap(j => [...j.sig]);
-  const all = new Map(), text = new Map(), snap = [], ids = new Set(), trail = [], L = new Set(state.ledgers.map(l => l.id)); let wrong = '', led = false;
+  const all = new Map(), text = new Map(), snap = [], ids = new Set(), trail = [], chg = [], L = new Set(state.ledgers.map(l => l.id)); let wrong = '', led = false;
   for(const v of state.vouchers){
     if(!v || v.id==null || hpSum(v.id) || all.has(v.id)){ snap.push(v); continue; }
     let raw = JSON.stringify(v); const was = B.sent.get(v.id); if(raw===was){ all.set(v.id, raw); text.set(v, raw); snap.push(v); continue; }
     ids.add(v.id); wrong = wrong || rbVoucherWrong(v, was, L); if(was===undefined){ const k = sig(v); mine.add(k); if(!wrong && twin.includes(k)) wrong = 'the same entry is being saved already'; } raw = JSON.stringify(v);
     const c = JSON.parse(raw); snap.push(c); all.set(v.id, raw); text.set(c, raw); if((c.entries || []).some(e => !B.led.has(e.ledgerId))) led = true;
-    if(trail.length < 200) trail.push([was===undefined ? 'create' : 'update', v.id, was, raw]);
+    chg.push([was, v]); if(trail.length < 200) trail.push([was===undefined ? 'create' : 'update', v.id, was, raw]);
   }
-  for(const [id, was] of B.sent) if(!all.has(id)){ ids.add(id); if(trail.length < 200) trail.push(['delete', id, was, null]); }
+  for(const [id, was] of B.sent) if(!all.has(id)){ ids.add(id); chg.push([was, null]); if(trail.length < 200) trail.push(['delete', id, was, null]); }
+  wrong = wrong || enVGate(chg, o); // locked months, approvals and steps that were recorded already: also for deleted entries and for changed items
   const snapOf = raw => raw ? voucherAuditSnapshot(JSON.parse(raw)) : null, lines = trail.map(([a, id, was, now]) => [a, id, snapOf(was), snapOf(now)]);
   const job = { ids, all, sig:mine, order:[...B.sent.keys()] }, also = {}, data = { vouchers:snap }; let failed = null, t = null; job.done = new Promise(r => { job.end = r; });
   (o.also || []).forEach(f => { also[f] = rbCopy(rbKeepGet(f)); if(also[f]===undefined && (o.was || {})[f]===undefined) return; data[f.startsWith('co:') ? f.slice(3) : f] = also[f]===undefined ? null : also[f]; });
@@ -59198,6 +59199,7 @@ function viewReports(){
   if(reportsSelected==='agentsHub') return reportAgentsHub();
   if(reportsSelected==='securityCentre') return reportSecurityCentre();
   if(reportsSelected==='financialPerformance') return reportFinancialPerformance();
+  if(reportsSelected==='finIntegrity') return enReport();
   if(reportsSelected==='stakeholderPresentation') return reportStakeholderPresentation();
   return reportsLanding();
 }
@@ -75302,7 +75304,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h173 · 31 Dec 2026';
+const RB_BUILD = 'h174 · 31 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -124910,7 +124912,7 @@ function acxOccMake(t, date){ // the entry of one occurrence, not stored; null w
   const base = { date, narration:t.narration || t.name, createdAt:new Date().toISOString(), fromRecurring:t.id }; if(t.type==='Sales' && t.items && t.items.length) return t.partyLedgerId && t.taxableLedger ? { ...base, type:'Sales', entries:entriesForRecurringSales(t), items:t.items.map(it => ({ ...it })) } : null;
   const a = Number(t.amount) || 0; return t.ledgerA && t.ledgerB && a > 0 ? { ...base, type:t.type, entries:entriesForRecurring(t.type, t.ledgerA, t.ledgerB, a) } : null;
 }
-const acxShut = d => (currentCompany.lockDate && d <= currentCompany.lockDate) || isPeriodLocked(d.slice(0, 7)) ? 'In a locked period' : rbBeforeBooks(d) ? 'Before the books begin' : '';
+let acxShut = d => (currentCompany.lockDate && d <= currentCompany.lockDate) || isPeriodLocked(d.slice(0, 7)) ? 'In a locked period' : rbBeforeBooks(d) ? 'Before the books begin' : '';
 // what is due up to a day, one row for each occurrence, and the reversals of month-end journals
 function acxDue(asOf){ return acxMemo(() => {
   const to = asOf || aiToday(), out = []; state.recurringTemplates.forEach(t => { let d = t.nextDueDate, n = 0; if(t.active) while(d && d <= to && n < 60 && !((t.endDate && d > t.endDate) || (t.times > 0 && (+t.done || 0) + n >= t.times))){ const m = acxOccMade(t, d), x = acxOccMake(t, d); out.push({ t, d, id:acxOccId(t, d), a:x ? r2(x.entries.reduce((s, e) => s + (+e.dr || 0), 0)) : 0, st:m ? 'made' : !x ? 'bad' : acxShut(d) ? 'shut' : 'due', why:!x ? 'The template is not complete' : acxShut(d), late:d < to.slice(0, 7) }); d = acxNext(d, t); n++; }
@@ -134676,6 +134678,805 @@ const GV_AR = [
 const gvWm = {};
 function gvWord(s){ const i = { ta:1, hi:2, ar:1, ru:2 }[rbLang]; if(!i) return ''; const k = rbLang==='ta' || rbLang==='hi' ? 'th' : 'ar', m = gvWm[k] || (gvWm[k] = new Map((k==='th' ? GV_TH : GV_AR).map(r => [r[0], r]))), r = m.get(s); return r ? r[i] : ''; }
 /* h172-end */
+
+/* =====================================================================================================
+   h174 — control of the books: period states, one gate at the moment of saving, approvals by more than one
+   person, a history with reasons, one list of integrity checks, incidents and recovery tests.
+   Everything is kept inside aiBook.gv.en, so backups, restores and packing work without anything new.
+   The gate works in the app. Someone with their own access to the database is only stopped by the database rules
+   or by a server, and the pages say so.
+   ===================================================================================================== */
+const EN_L = ['per', 'win', 'ap', 'rul', 'dl', 'inc', 'ir', 'rt', 'jobs', 'jr', 'br', 'ibx', 'fxr', 'fxt', 'intg', 'com', 'pv', 'views'];
+function enS(){ const g = gvB(), e = g.en && typeof g.en==='object' && !Array.isArray(g.en) ? g.en : (g.en = {}); EN_L.forEach(k => { if(!Array.isArray(e[k])) e[k] = []; }); if(!e.set || typeof e.set!=='object' || Array.isArray(e.set)) e.set = {}; return e; }
+const enCo = () => (currentCompany || {}).id || '', enNo = (L, p) => { let n = 0; L.forEach(x => { const m = /(\d+)$/.exec(x.no || ''); if(m) n = Math.max(n, +m[1]); }); return p + '-' + String(n + 1).padStart(4, '0'); };
+const enTxt = (s, n) => String(s==null ? '' : s).trim().slice(0, n || 300);
+
+/* ---------- 1. periods ----------
+   A month is open, in review, softly locked or hard locked. A lock date and the months closed before this version keep their meaning:
+   on or before the lock date is a hard lock, a closed month is a soft lock. Nothing that was closed is opened by this version. */
+const EN_PST = { open:['ok', 'Open'], review:['mid', 'In review'], soft:['warn', 'Soft lock'], hard:['bad', 'Hard lock'] };
+const enM = d => String(d || '').slice(0, 7), enPerRec = m => { const L = enS().per; for(let i = L.length - 1; i >= 0; i--) if(L[i].id===m) return L[i]; return null; };
+function enPer(m){ const c = currentCompany || {}, x = enPerRec(m); if(c.lockDate && lastDateOfMonth(m) <= c.lockDate) return 'hard'; if(x) return EN_PST[x.st] ? x.st : 'open'; return isPeriodLocked(m) ? 'soft' : 'open'; }
+const enWin = m => enS().win.find(w => w.m===m && !w.x && w.until > gvNow());
+function enShut(d){ // '' = this date can be changed; otherwise the reason. Asked by every screen and once more at the moment of saving.
+  if(!d || !currentCompany) return ''; const c = currentCompany; if(c.lockDate && d <= c.lockDate) return `Entries dated on or before ${rbDate(c.lockDate)} are locked`;
+  const m = enM(d); if(!/^\d{4}-\d\d$/.test(m)) return ''; const st = enPer(m); if(st==='hard') return `${rbMon(m)} is locked. An approver can open it again with a reason.`;
+  if(st==='soft' && !enWin(m)) return `${rbMon(m)} is closed. An approver can open it for a correction.`; return '';
+}
+acxShut = (o => function(d){ const a = enShut(d), m = enM(d), x = o.apply(this, arguments); if(a) return x || a; return x && isPeriodLocked(m) && !(currentCompany.lockDate && d <= currentCompany.lockDate) && !rbBeforeBooks(d) ? '' : x; })(acxShut); // open again for a correction: the older check would still refuse it
+const enLockKey = () => { const c = currentCompany || {}, e = enS(); return [c.id, c.lockDate || '', (c.bookClose || {}).lockedThrough || '', e.per.map(p => p.id + p.st).join(), e.win.filter(w => !w.x && w.until > gvNow()).map(w => w.m).join()].join('|'); };
+async function enPerSet(m, st, why, o){ // the only way to change the state of a month
+  if(!gvMay('ok')) return false; if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(m) || !EN_PST[st]) return xT('Choose the month'); const was = enPer(m), c = currentCompany; why = enTxt(why); if(was===st) return xT('Nothing changes'); const looser = ['open', 'review', 'soft', 'hard'].indexOf(st) < ['open', 'review', 'soft', 'hard'].indexOf(was);
+  if(c.lockDate && lastDateOfMonth(m) <= c.lockDate) return xT('This month is before the lock date in the company settings. Change the lock date there first.'); if(looser && !why) return xT('Write a reason first');
+  if(looser && ['soft', 'hard'].includes(was) && !(o && o.ap)){ const r = enAsk('open', { m, st }, { t:xT('Open {m} again', { m:rbMon(m) }), amt:0, why }); if(r) return r.st==='ok' ? enPerSet(m, st, why, { ap:r.id }) : enApSaid(r); }
+  const K = rbKeep('aiBook', 'co:bookClose'), L = enS().per, x = enPerRec(m) || (L.push({ id:m, h:[] }), L[L.length - 1]), at = gvNow(); x.st = st; x.at = at; Object.assign(x, gvMe()); x.h = (x.h || []).concat({ at, ...gvMe(), from:was, to:st, why, ...(o && o.ap ? { ap:o.ap } : {}) }).slice(-40);
+  enS().win.forEach(w => { if(w.m===m && !w.x) w.x = at; }); if(o && o.ap) enApUsed(o.ap); if(L.length > 240) L.splice(0, L.length - 240);
+  gvLog({ ag:'auto', rec:rbMon(m), dec:st==='open' ? 'opened again' : 'period state', why, bef:was, aft:st }); if(!(await gvSave(K))) return false; enBase(); rbNoteX('period', 'Period', `${rbMon(m)}: ${EN_PST[was][1]} → ${EN_PST[st][1]}`, { why, ap:o && o.ap }); return true;
+}
+async function enWinOpen(m, hrs, why){ // a soft lock is opened for some hours; it closes by itself
+  if(!gvMay('ok')) return false; if(enPer(m)!=='soft') return xT('Only a soft lock can be opened for a correction'); why = enTxt(why); if(!why) return xT('Write a reason first'); hrs = Math.max(1, Math.min(72, Math.round(gvNum(hrs)) || 4));
+  const K = rbKeep('aiBook'), w = { id:uid('ew'), m, at:gvNow(), until:new Date(Date.now() + hrs * 3600000).toISOString(), why, ...gvMe() }; enS().win = enS().win.slice(-99).concat(w); gvLog({ ag:'auto', rec:rbMon(m), dec:'opened for a correction', why, aft:w.until }); if(!(await gvSave(K))) return false; enBase(); rbNoteX('period', 'Period', `${rbMon(m)}: open for a correction for ${hrs} hours`, { why }); return true;
+}
+lockBookPeriod = (o => async function(m){ const r = await o.apply(this, arguments); if(r){ const L = enS().per, x = L.filter(p => p.id <= m && ['open', 'review'].includes(p.st)); if(x.length){ x.forEach(p => { p.st = 'soft'; p.at = gvNow(); p.h = (p.h || []).concat({ at:p.at, ...gvMe(), from:'open', to:'soft', why:'Month closed' }).slice(-40); }); await gvSave(); } enBase(); rbNoteX('period', 'Period', `${rbMon(m)}: closed`); } return r; })(lockBookPeriod);
+reopenLastBookPeriod = (o => async function(){ // opening again needs a reason, and an approval when the company asks for one
+  const h = ((currentCompany || {}).bookClose || {}).history || []; if(isReadOnlyMode() || !h.length) return o.apply(this, arguments); if(!gvMay('ok')) return false; const m = h[0].period;
+  let why = '', ap = enS().ap.find(a => a.k==='open' && a.st==='ok' && a.d.m===m && a.exp > gvNow()); if(ap) why = ap.why; else { why = await gvAskWhy('Why is the month opened again?', 'Open again'); if(why===null) return false; if(!enTxt(why)){ toast(xT('Write a reason first'), { type:'error' }); return false; } }
+  if(!ap){ const r = enAsk('open', { m, st:'open' }, { t:xT('Open {m} again', { m:rbMon(m) }), amt:0, why }); if(r && r.st!=='ok'){ await gvSave(); toast(enApSaid(r)); return false; } }
+  const r = await o.apply(this, arguments); if(r){ enS().per = enS().per.filter(p => p.id!==m); if(ap) enApUsed(ap.id); gvLog({ ag:'auto', rec:rbMon(m), dec:'opened again', why, bef:'soft', aft:'open' }); await gvSave(); enBase(); rbNoteX('period', 'Period', `${rbMon(m)}: opened again`, { why, ap:ap && ap.id }); } return r;
+})(reopenLastBookPeriod);
+
+/* ---------- 2. the gate: what is about to be stored is compared with what was there ----------
+   Vouchers are compared by saveVouchers() itself. For the other dated lists the rows of locked months are remembered. */
+const EN_ROWS = {
+  stockAdjustments:[x => x.date, x => [x.date, x.itemId, x.qty, x.rate, x.type, x.warehouseId, x.batch]], stockTransfers:[x => x.date, x => [x.date, x.itemId, x.qty, x.fromWarehouseId, x.toWarehouseId, x.batch]],
+  salaryVouchers:[x => x.month && x.month + '-01', x => [x.employeeId, x.month, x.basic, x.hra, x.allowances, x.bonus, x.pf, x.esi, x.pt, x.tds, x.otherDeductions, x.netPay]],
+  bankClears:[x => x.clearedDate, x => [x.ledgerId, x.voucherId, x.clearedDate]], taxDeductions:[x => x.date, x => [x.date, x.baseAmount, x.taxAmount, x.section, x.ledgerId]], landedCostAllocations:[x => x.date, x => [x.date, x.amount, x.voucherId]] };
+const enRk = (f, x) => x.id!=null ? String(x.id) : f==='bankClears' ? x.ledgerId + '|' + x.voucherId : JSON.stringify(x), EN_B = { key:'', m:{} };
+const enOne = d => d < '1' ? '' : enShut(d);
+function enBase(only){ // remembers the rows of locked months as they are now
+  if(!currentCompany) return; const k = enLockKey(); if(EN_B.key!==k){ EN_B.key = k; EN_B.m = {}; only = null; } const memo = new Map(), shut = d => { if(!d) return false; const m = enM(d); if(currentCompany.lockDate && m===enM(currentCompany.lockDate)) return !!enShut(d); if(!memo.has(m)) memo.set(m, !!enShut(d)); return memo.get(m); };
+  if(!enAnyLock()){ EN_B.m = {}; return; } for(const f of only || Object.keys(EN_ROWS)){ const R = EN_ROWS[f]; if(!R) continue; const M = new Map(); (state[f] || []).forEach(x => { if(x && shut(R[0](x))) M.set(enRk(f, x), { s:JSON.stringify(R[1](x)), x:rbCopy(x) }); }); EN_B.m[f] = M; }
+}
+const enAnyLock = () => { const c = currentCompany || {}; return !!(c.lockDate || (c.bookClose || {}).lockedThrough || enS().per.some(p => p.st==='soft' || p.st==='hard')); };
+function enRowsBad(fields){ // null, or what was changed in a locked month and how to take exactly that back
+  if(!currentCompany || !fields || !fields.some(f => EN_ROWS[f]) || !enAnyLock()) return null; if(EN_B.key!==enLockKey()){ enBase(); return null; } const bad = [];
+  for(const f of fields){ const R = EN_ROWS[f], M = EN_B.m[f]; if(!R || !M) continue; const seen = new Set(), memo = new Map(), shut = d => { const m = enM(d), edge = currentCompany.lockDate && m===enM(currentCompany.lockDate), k = edge ? d : m; if(!memo.has(k)) memo.set(k, enShut(d)); return memo.get(k); };
+    (state[f] || []).forEach(x => { if(!x) return; const k = enRk(f, x), w = M.get(k); if(w){ seen.add(k); if(w.s!==JSON.stringify(R[1](x))) bad.push({ f, k, w, x, d:R[0](w.x) }); } else { const d = R[0](x); if(d && shut(d)) bad.push({ f, k, w:null, x, d }); } }); M.forEach((w, k) => { if(!seen.has(k)) bad.push({ f, k, w, x:null, d:R[0](w.x) }); }); }
+  if(!bad.length) return null; return { n:bad.length, say:xT(enShut(bad[0].d) || 'This month is locked'), back(){ for(const b of bad){ const L = state[b.f]; if(!b.w){ const i = L.indexOf(b.x); if(i > -1) L.splice(i, 1); } else if(b.x){ const i = L.indexOf(b.x); if(i > -1) L[i] = rbCopy(b.w.x); } else L.push(rbCopy(b.w.x)); } rbDataVersion++; if(rbMemo) rbMemo.clear(); gvMemo.k = ''; } };
+}
+let enRefAt = 0; const enRefuse = (say, quiet) => { enRefAt = Date.now(); if(!quiet) toast(say, { type:'error', duration:9000 }); };
+rbTooSoon = (o => function(msg, type){ return o.apply(this, arguments) || (Date.now() - enRefAt < 1000 && type!=='error' && (type==='success' || /^✓|\b(saved|added|updated|deleted|removed|created|posted|imported|restored)\b/i.test(msg)) && !/not |n[’']t /i.test(msg)); })(rbTooSoon);
+rbSaveList = (o => async function(fields, msg, quiet, make){
+  if(currentCompany && !make && !isReadOnlyMode()){ const b = enRowsBad(fields); if(b){ b.back(); enRefuse(b.say, quiet); return false; } const g = await enListGate(fields); if(g){ enRefuse(g, quiet); return false; } }
+  const cid = enCo(), r = await o.apply(this, arguments); if(r!==false && enCo()===cid) enBase(fields.filter(f => EN_ROWS[f])); return r;
+})(rbSaveList);
+loadState = (o => async function(){ const r = await o.apply(this, arguments); try{ EN_B.key = ''; EN_LG.co = ''; if(currentCompany){ enBase(); enLgBase(); } enPass.clear(); }catch(e){ console.error(e); } return r; })(loadState);
+RBZ.team.onRemote = (o => function(sum){ const r = o.apply(this, arguments); try{ if(sum && currentCompany){ gvMemo.k = ''; enBase(Object.keys(sum).filter(f => EN_ROWS[f])); if(sum.ledgers) enLgBase(); } }catch(e){ console.error(e); } return r; })(RBZ.team.onRemote);
+/* Asked inside saveVouchers() with every voucher that changed: [as stored before, as it would be stored, id]. '' = fine. */
+function enVGate(ch, o){
+  const also = o.also; if(!currentCompany || (also || []).includes('co:archivedFYs')) return ''; const lock = enAnyLock(), W = JSON.stringify, sig = v => W([v.date, v.type, v.entries || [], v.items || []]); let ops = null;
+  for(const [w0, v] of ch){ const was = w0 ? JSON.parse(w0) : null; if(was && v && sig(was)===sig(v)) continue;
+    if(lock){ const a = (was && enShut(was.date)) || (v && enShut(v.date)); if(a) return xT(a); }
+    if(v && !was && v.op){ if(!ops){ ops = new Map(); state.vouchers.forEach(x => { if(x && x.op){ if(ops.has(x.op) && ops.get(x.op)!==x.id) ops.set(x.op, '*'); else ops.set(x.op, x.id); } }); } if(ops.get(v.op)!==v.id) return xT('this step was recorded already'); }
+    if(v){ const a = enVNeeds(v, was, o); if(a) return a; } }
+  const b = enRowsBad(also); return b ? b.say : '';
+}
+
+/* ---------- 3. approvals ----------
+   One request: { id, no, k:kind, t:title, amt, sig, d:content, need, sep, by, byN, at, exp, st, oks:[{by,byN,at,sig}], h, v:version }.
+   A rule says from which amount how many people must agree. Without a rule everything stays as it was. The agreement is for exactly this
+   content: another amount, ledger or date is another request. It is checked again when it is used, and it can be used once. */
+const EN_AK = { big:['Large entries', 1], jv:['Journal entries', 1], cn:['Credit notes', 1], ai:['Entries an assistant prepared', 1], mfg:['Corrections in production', 1], wo:['Stock written off or taken out', 1], bank:['Bank details of a supplier', 0], pay:['Payment lists', 1], open:['Opening a closed month', 0], pol:['Policies and approval rules', 0] };
+const EN_AST = { wait:['warn', 'Waiting'], ok:['ok', 'Approved'], used:['ok', 'Done'], no:['bad', 'Rejected'], back:['warn', 'To be corrected'], late:['muted', 'Expired'], gone:['muted', 'Cancelled'] };
+const enRule = k => enS().rul.find(r => r.k===k && r.on), enNeedN = (k, amt) => { const r = enRule(k); return r && (!EN_AK[k][1] || Math.abs(amt || 0) >= (+r.from || 0) - 0.004) ? Math.max(1, Math.min(3, +r.n || 1)) : 0; };
+const enDele = k => { const u = (currentUser || {}).id, t = aiToday(); return enS().dl.find(d => d.to===u && !d.x && d.from <= t && d.until >= t && (d.ks || []).includes(k)); };
+const enMayOk = (k, amt) => !isReadOnlyMode() && !!currentUser && (gvBoss() || (() => { const d = enDele(k); return !!d && Math.abs(amt || 0) <= (+d.max || 0) + 0.004; })());
+const enLN = id => { const l = ledgerOf(id); return l ? l.name : String(id); }, enVSig = v => JSON.stringify([v.type, v.date, (v.entries || []).filter(e => rbAmt(e.dr) || rbAmt(e.cr)).map(e => [enLN(e.ledgerId), rbAmt(e.dr), rbAmt(e.cr)]).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1), (v.items || []).map(i => [i.itemId, i.qty, i.rate])]);
+const enApSaid = r => xT(r.st==='ok' ? 'Approved. Do the step once more and it goes through.' : 'This needs an approval. The request {n} was sent.', { n:r.no });
+function enLate(){ const t = gvNow(); let n = 0; enS().ap.forEach(a => { if(['wait', 'ok', 'back'].includes(a.st) && a.exp < t){ a.st = 'late'; a.h.push({ at:t, a:'late' }); n++; } }); return n; }
+// null: no approval needed. Otherwise the request, new or the one that is there already; it is on the list but not stored yet.
+function enAsk(k, d, o){
+  const amt = r2(Math.abs(o.amt || 0)), need = o.need || enNeedN(k, amt); if(!need) return null; enLate(); const sig = o.sig || JSON.stringify([k, d]), L = enS().ap, was = L.find(a => a.k===k && a.sig===sig && ['wait', 'ok'].includes(a.st) && a.co===enCo()); if(was) return was;
+  const R = enRule(k) || {}, prev = L.slice().reverse().find(a => a.k===k && ['wait', 'ok', 'back'].includes(a.st) && o.ref && a.ref===o.ref), at = gvNow(), r = { id:uid('ea'), no:enNo(L, 'AP'), co:enCo(), k, t:enTxt(o.t, 160), amt, sig, d, ref:o.ref || '', need, sep:R.sep===0 ? 0 : 1, why:enTxt(o.why), at, ...gvMe(), exp:new Date(Date.now() + (Math.max(1, +R.days || 7)) * 86400000).toISOString(), st:'wait', oks:[], v:prev ? (prev.v || 1) + 1 : 1, pv:gvPol().v, h:[{ at, ...gvMe(), a:'asked', why:enTxt(o.why) }] };
+  if(prev){ prev.st = 'gone'; prev.h.push({ at, ...gvMe(), a:'changed', why:r.no }); r.prev = prev.id; } L.push(r); if(L.length > 600) enS().ap = L.filter((a, i) => i > L.length - 500 || ['wait', 'ok', 'back'].includes(a.st)); gvLog({ ag:'auto', rec:r.t, dec:'approval asked', why:r.why, aft:r.no }); return r;
+}
+const enAp = id => enS().ap.find(a => a.id===id);
+function enApUsed(id, vid){ const a = enAp(id); if(!a || a.st!=='ok') return false; a.st = 'used'; a.usedAt = gvNow(); if(vid) a.vid = vid; a.h.push({ at:a.usedAt, ...gvMe(), a:'used' }); return true; }
+async function enApOk(id, note){
+  const a = enAp(id); enLate(); if(!a || a.st!=='wait') return xT('This request is not waiting any more'); if(!enMayOk(a.k, a.amt)) return xT('Your role does not allow this: {n}', { n:xT('Approve and reject') }); const me = currentUser.id;
+  if(a.sep && a.by===me) return xT('The person who asked cannot approve'); if(a.oks.some(x => x.by===me)) return xT('You approved this already. Another person is needed.'); const p = EN_AP[a.k], now = p && p.sig ? p.sig(a) : a.sig; if(now!==a.sig) return xT('The content changed after the request. It has to be asked again.');
+  const K = rbKeep('aiBook'), at = gvNow(), dl = !gvBoss() && enDele(a.k); a.oks.push({ ...gvMe(), at, sig:a.sig.length > 200 ? String(a.sig.length) : a.sig, ...(dl ? { dl:dl.id } : {}) }); a.h.push({ at, ...gvMe(), a:'approved', why:enTxt(note), ...(dl ? { for:dl.byN } : {}) }); if(a.oks.length >= a.need) a.st = 'ok';
+  gvLog({ ag:'auto', rec:a.t, dec:'approved', why:enTxt(note), aft:`${a.no} ${a.oks.length}/${a.need}` }); if(!(await gvSave(K))) return false; rbNoteX('approval', 'Approval', `${a.no}: ${a.t} (${a.oks.length}/${a.need})`, { ap:a.id, why:note });
+  if(a.st==='ok' && p && p.go){ const r = await p.go(a); if(r!==true && r!==undefined){ if(typeof r==='string') return r; return false; } } return true;
+}
+async function enApNo(id, why, back){ const a = enAp(id); if(!a || !['wait', 'ok'].includes(a.st)) return false; const mine = a.by===(currentUser || {}).id; if(!mine && !enMayOk(a.k, a.amt)) return gvMay('ok'); why = enTxt(why); if(!why && !mine) return xT('Write a reason first'); const K = rbKeep('aiBook'), at = gvNow(); a.st = mine ? 'gone' : back ? 'back' : 'no'; a.h.push({ at, ...gvMe(), a:mine ? 'cancelled' : back ? 'sent back' : 'rejected', why }); gvLog({ ag:'auto', rec:a.t, dec:mine ? 'cancelled' : back ? 'sent back' : 'rejected', why, aft:a.no }); if(!(await gvSave(K))) return false; rbNoteX('approval', 'Approval', `${a.no}: ${mine ? 'cancelled' : back ? 'sent back' : 'rejected'}`, { ap:a.id, why }); return true; }
+const EN_AP = { // what happens after the last agreement; without go the person does the step once more and it passes the gate
+  open:{ go:a => enPerSet(a.d.m, a.d.st, a.why, { ap:a.id }) },
+  bank:{ go:async a => { const l = ledgerOf(a.d.l); if(!l) return xT('This ledger does not exist any more'); const K = rbKeep('ledgers', 'aiBook'); a.d.c.forEach(([f, was, v]) => { recordBankDetailChange(l, f, l[f], v); if(v) l[f] = v; else delete l[f]; }); enApUsed(a.id); enPass.set('l:' + l.id, enBankSig(l)); try{ await saveVouchers(K); }catch(e){ if(!e || !e.rbSave) throw e; return false; } enLgBase(); return true; } },
+  wo:{ go:async a => { const K = rbKeep('stockAdjustments', 'aiBook'); if(!state.stockAdjustments.some(x => x.id===a.d.x.id)) state.stockAdjustments.push(rbCopy(a.d.x)); enPass.set('s:' + a.d.x.id, a.sig); enApUsed(a.id); const b = enRowsBad(['stockAdjustments']); if(b){ rbKeepBack(K); return b.say; } return iwSave(K); } },
+  mfg:{ go:async a => { const r = await mfoPost(a.d.o, { ...a.d.p, id:'ap_' + a.id }, { enAp:a.id }); return r && typeof r==='object' ? true : r; } },
+  pol:{ go:a => enRulApply(a.d, a) } };
+// production: taking a step back, writing cost off and closing an order with a difference wait for an approval when the rule is on
+mfoPost = (o => async function(oid, op, x){ const O = op && ['rev', 'loss', 'close'].includes(op.k) && !isReadOnlyMode() && mfoOrd(oid); if(!O || !enRule('mfg')) return o.apply(this, arguments);
+  if(x && x.enAp){ const a = enAp(x.enAp); if(!a || a.st!=='ok' || a.k!=='mfg' || a.d.o!==oid) return xT('This request is not waiting any more'); const r = await o.apply(this, arguments); if(r && typeof r==='object'){ enApUsed(a.id); await gvSave(); } return r; }
+  const was = op.k==='rev' ? mfoS().ops.find(p => p.id===op.of) : null, amt = Math.abs(op.k==='rev' ? (was || {}).amt || 0 : op.k==='loss' ? +op.amt || 0 : mfoWip(oid)); if(op.k==='close' && amt < 0.005) return o.apply(this, arguments); const p = {}; ['k', 'd', 'of', 'amt', 'note'].forEach(k => { if(op[k]!==undefined) p[k] = op[k]; });
+  const K = rbKeep('aiBook'), r = enAsk('mfg', { o:oid, p }, { t:`${O.no}: ${xT(MFO_K[op.k] || op.k)}`, amt, why:op.note, ref:oid + '|' + op.k + '|' + (op.of || ''), sig:JSON.stringify(['mfg', oid, op.k, op.of || '', r2(amt), op.d]) }); if(!r) return o.apply(this, arguments); return (await gvSave(K)) ? enApSaid(r) : false; })(mfoPost);
+
+// vouchers: a rule makes the voucher wait. The normal entry screen hands it in by itself; everything else asks here and is repeated after the approval.
+const enPass = new Map(); // what was approved in this very moment: voucher id -> its signature
+const enVKinds = v => { const k = ['big']; if(v.type==='Credit Note') k.push('cn'); if(v.type==='Journal') k.push('jv'); if(v.gvS){ k.push('ai'); if(enVBat(v)) k.push('pay'); } return k; };
+// a payment of a payment list counts with the total of its list, so that a list cannot be cut into small payments to stay below the limit
+function enVBat(v){ const g = gvB(), s = g.sg.find(x => x.id===v.gvS), b = s && s.bat && g.bat.find(x => x.id===s.bat); return b || null; }
+const enVAmt = (v, k) => { const b = k==='pay' && enVBat(v); return b ? r2((b.sg || []).reduce((t, id) => { const s = gvB().sg.find(x => x.id===id); return t + (s && s.act && !['no', 'gone'].includes(s.st) ? (s.act.lines || []).reduce((x, l) => x + (+l[1] || 0), 0) : 0); }, 0)) : voucherAmount(v); };
+const enVNeedN = v => Math.max(0, ...enVKinds(v).map(k => enNeedN(k, enVAmt(v, k))));
+const enEdge = v => /^(v_rev_|xf|v_ob)/.test(String(v.id)) || v.mfo; // a reversal and a step of production have their own rights
+function enVNeeds(v, was, o){
+  if(!enS().rul.some(r => r.on) || enEdge(v)) return ''; const n = enVNeedN(v); if(!n) return ''; if(was && voucherAmount(was) >= voucherAmount(v) && was.type===v.type && !rbMoreThan(was, v)) return ''; const sig = enVSig(v), p = enPass.get(v.id); if(p && p===sig) return '';
+  const K = enVKinds(v).filter(k => enNeedN(k, enVAmt(v, k))===n)[0] || 'big', r = enAsk(K, { v:{ id:v.id, type:v.type, date:v.date, narration:v.narration || '', entries:rbCopy(v.entries || []) } }, { t:`${v.type} ${rbDate(v.date)} ${v.narration || ''}`, amt:voucherAmount(v), sig, need:n, ref:was ? v.id : '' });
+  if(r.st==='ok'){ if(!o.also) o.also = []; if(!o.was) o.was = {}; if(!o.also.includes('aiBook')){ o.was.aiBook = rbCopy(state.aiBook); o.also.push('aiBook'); } enApUsed(r.id, v.id); return ''; } // used in the same write as the entry: both are stored or none
+  const co = enCo(); setTimeout(() => { if(enCo()!==co) return; if(!enAp(r.id)) enS().ap.push(r); gvSave().then(() => { if(screen==='app') teamRedraw(); }); }, 0); return enApSaid(r);
+}
+const rbMoreThan = (a, b) => { const S = v => { const m = {}; (v.entries || []).forEach(e => { m['d' + e.ledgerId] = (m['d' + e.ledgerId] || 0) + rbAmt(e.dr); m['c' + e.ledgerId] = (m['c' + e.ledgerId] || 0) + rbAmt(e.cr); }); return m; }, x = S(a), y = S(b); return Object.keys(y).some(k => y[k] > (x[k] || 0) + rbHalf()); };
+voucherNeedsApproval = (o => function(type, entries){ if(o.apply(this, arguments)) return true; if(!currentCompany || !currentUser || isReadOnlyMode() || !enS().rul.some(r => r.on)) return false; return enVNeedN({ type, entries })>0; })(voucherNeedsApproval);
+// the waiting list of vouchers: as many people as the rule asks, never the one who entered it, never after its time, never for another content
+const enPvNeed = p => Math.max(1, enVNeedN({ type:p.type, entries:p.entries, gvS:p.gvS })), enPvSig = p => enVSig(p), enPvSep = () => enS().rul.some(r => r.on && r.sep!==0 && ['big', 'jv', 'cn', 'ai', 'pay'].includes(r.k)), enPvDays = () => Math.max(1, ...enS().rul.filter(r => r.on).map(r => +r.days || 7), 7);
+approvePendingVoucher = (o => async function(id){
+  const p = (state.pendingVouchers || []).find(x => x.id===id); if(!p || isReadOnlyMode()) return o.apply(this, arguments); const amt = voucherAmount(p), ks = enVKinds(p).filter(k => enNeedN(k, enVAmt(p, k))); if(!canApproveVouchers() && !(ks.length && ks.every(k => enMayOk(k, enVAmt(p, k))))) return o.apply(this, arguments);
+  const say = t => { toast(xT(t), { type:'error', duration:9000 }); }, a = enShut(p.date); if(a) return say(a);
+  if(ks.length){ const me = currentUser.id, sig = enPvSig(p), need = enPvNeed(p); if(p.submittedAt && Date.parse(p.submittedAt) < Date.now() - enPvDays() * 86400000 && !p.renew) return say('This request is older than the rule allows. It has to be handed in again.'); if(enPvSep() && p.submittedBy===me) return say('The person who asked cannot approve'); const O = (p.oks || []).filter(x => x.sig===sig); if(O.some(x => x.by===me)) return say('You approved this already. Another person is needed.');
+    O.push({ ...gvMe(), at:gvNow(), sig }); if(O.length < need){ const K = rbKeep('pendingVouchers'); p.oks = O; if(!(await savePendingVouchers())){ rbKeepBack(K); return; } rbNoteX('approval', 'Approval', `${p.type} (${O.length}/${need})`); toast(xT('Approved by {n} of {m}. Another person is needed.', { n:O.length, m:need }), { type:'success' }); renderCurrentScreen(); return; }
+    enPass.set('v_' + p.id, sig); if(p.editOf) enPass.set(p.editOf, sig); if(p.edi) enPass.set('v_' + p.edi, sig); if(!canApproveVouchers()){ EN_AS.on = 1; try{ return await o.apply(this, arguments); } finally { EN_AS.on = 0; } } }
+  return o.apply(this, arguments);
+})(approvePendingVoucher);
+const EN_AS = { on:0 }; canApproveVouchers = (o => function(){ return o.apply(this, arguments) || !!EN_AS.on; })(canApproveVouchers);
+// changing a waiting voucher takes the agreements away
+async function enPvEdit(id, ch){ const p = (state.pendingVouchers || []).find(x => x.id===id); if(!p || isReadOnlyMode()) return false; if(p.submittedBy!==currentUser.id && !gvBoss()) return gvMay('ok'); const K = rbKeep('pendingVouchers'), was = enPvSig(p); Object.assign(p, ch); if(enPvSig(p)!==was){ p.oks = []; p.v = (p.v || 1) + 1; p.back = null; p.submittedBy = currentUser.id; p.submittedByName = gvMe().byN; p.submittedAt = gvNow(); } if(!(await savePendingVouchers())){ rbKeepBack(K); return false; } return true; }
+async function enPvBack(id, why){ const p = (state.pendingVouchers || []).find(x => x.id===id); if(!p || !gvMay('ok')) return false; why = enTxt(why); if(!why) return xT('Write a reason first'); const K = rbKeep('pendingVouchers'); p.back = { why, at:gvNow(), ...gvMe() }; p.oks = []; if(!(await savePendingVouchers())){ rbKeepBack(K); return false; } rbNoteX('approval', 'Approval', `${p.type}: sent back`, { why }); return true; }
+
+// ledgers and stock: supplier bank details and stock taken out are compared with what was stored
+const EN_LG = { co:'', m:new Map(), s:new Set() }, enBankSig = l => JSON.stringify([l.bankAccountNumber || '', l.bankIFSC || '', l.iban || '']);
+function enLgBase(){ EN_LG.co = enCo(); EN_LG.m = new Map((state.ledgers || []).filter(l => l.bankAccountNumber || l.bankIFSC || l.iban).map(l => [l.id, enBankSig(l)])); EN_LG.s = new Set((state.stockAdjustments || []).map(x => x.id)); }
+const enTakes = x => (+x.qty || 0) < 0 && !/^(xj_|xk_|mfg|mo|xf)/.test(String(x.id)) && !x.mfg && !x.mo && !x.prod;
+async function enListGate(fields){
+  if(EN_LG.co!==enCo()) enLgBase(); let said = '';
+  if(fields.includes('ledgers')){ if(enRule('bank')) for(const l of state.ledgers){ const was = EN_LG.m.get(l.id), now = enBankSig(l); if(!was || was===now || enPass.get('l:' + l.id)===now) continue; const w = JSON.parse(was), F = ['bankAccountNumber', 'bankIFSC', 'iban'], n = JSON.parse(now), c = F.map((f, i) => [f, w[i], n[i]]).filter(x => x[1]!==x[2]), r = enAsk('bank', { l:l.id, c }, { t:xT('Bank details of {n}', { n:l.name }), ref:l.id }); if(!r) continue; F.forEach((f, i) => { if(w[i]) l[f] = w[i]; else delete l[f]; }); l.bankDetailChanges = (l.bankDetailChanges || []).slice(0, -c.length || undefined); said = enApSaid(r); } if(said){ await gvSave(); toast(said, { duration:9000 }); said = ''; } else enLgBase(); }
+  if(fields.includes('stockAdjustments') && enRule('wo')){ const N = state.stockAdjustments.filter(x => !EN_LG.s.has(x.id) && enTakes(x)); for(const x of N){ const i = iwIt(x.itemId), v = Math.abs(x.qty) * (i ? stockValuation(i).avgCost || 0 : 0), sig = JSON.stringify(['wo', x.itemId, x.date, x.qty, x.warehouseId || '']); if(enPass.get('s:' + x.id)===sig) continue; const r = enAsk('wo', { x:rbCopy(x) }, { t:xT('Take {q} of {n} out of stock', { q:gvQ(Math.abs(x.qty)), n:i ? i.name : '' }), amt:v, sig }); if(!r) continue; state.stockAdjustments.splice(state.stockAdjustments.indexOf(x), 1); said = enApSaid(r); } if(said){ rbDataVersion++; await gvSave(); return said; } }
+  EN_LG.s = new Set((state.stockAdjustments || []).map(x => x.id)); return '';
+}
+// the rules themselves
+const enRulSolo = () => spendIsSoloCompany();
+async function enRulSave(L, why){ if(!gvMay('pol')) return false; why = enTxt(why); if(!why) return xT('Write why the policy changes'); const N = L.filter(r => EN_AK[r.k]).map(r => ({ k:r.k, on:r.on ? 1 : 0, from:Math.max(0, gvNum(r.from) || 0), n:Math.max(1, Math.min(3, Math.round(gvNum(r.n)) || 1)), sep:r.sep===0 || r.sep===false ? 0 : 1, days:Math.max(1, Math.min(60, Math.round(gvNum(r.days)) || 7)) })); if(enRulSolo() && N.some(r => r.on && (r.sep || r.n > 1))) return xT('You are the only person here who can approve. Add a second approver first, or allow one person.'); const d = { rul:N }, r = enAsk('pol', d, { t:xT('Approval rules'), why }); if(r){ if(r.st==='ok') return enRulApply(d, r); await gvSave(); return enApSaid(r); } return enRulApply(d, null, why); }
+async function enRulApply(d, a, why){ const K = rbKeep('aiBook'), was = enS().rul; enS().rul = rbCopy(d.rul); if(a) enApUsed(a.id); gvLog({ ag:'auto', rec:xT('Approval rules'), dec:'changed', why:why || (a || {}).why || '', bef:JSON.stringify(was.filter(r => r.on)).slice(0, 400), aft:JSON.stringify(d.rul.filter(r => r.on)).slice(0, 400) }); if(!(await gvSave(K))) return false; rbNoteX('setting', 'Approval rules', d.rul.filter(r => r.on).map(r => `${EN_AK[r.k][0]} ${r.from}/${r.n}`).join(', ') || 'off', { why:why || (a || {}).why, ap:a && a.id }); return true; }
+// for a while somebody else may approve, up to an amount
+async function enDlSave(v){ if(!gvMay('pol')) return false; const p = enFolk().find(x => x.id===v.to), max = gvNum(v.max); if(!p || p.id===currentUser.id) return xT('Choose the person'); if(!(max > 0)) return xT('Enter the largest amount'); if(!v.from || !v.until || v.until < v.from) return xT('Check the dates'); if(v.until > addDays(v.from, 92)) return xT('Three months at the most'); const ks = Object.keys(EN_AK).filter(k => EN_AK[k][1] && v['k_' + k]); if(!ks.length) return xT('Choose at least one kind'); const K = rbKeep('aiBook'); enS().dl = enS().dl.slice(-99).concat({ id:uid('ed'), to:p.id, toN:p.n, ks, max, from:v.from, until:v.until, why:enTxt(v.why), at:gvNow(), ...gvMe() }); gvLog({ ag:'auto', rec:p.n, dec:'may approve', why:v.why, aft:`${ks.join()} ${max}` }); if(!(await gvSave(K))) return false; rbNoteX('access', 'Approval by another person', `${p.n}: ${ks.join(', ')} up to ${max}, ${v.from} – ${v.until}`); return true; }
+function enFolk(){ const M = new Map(), add = (id, n) => { if(id && !M.has(id)) M.set(id, { id, n:n || '—' }); }; if(currentUser) add(currentUser.id, gvMe().byN); rbLogAll(false).forEach(e => add(e.by, e.byName)); try{ (typeof users!=='undefined' && Array.isArray(users) ? users : []).forEach(u => { if(currentCompany.groupId && u.groupId===currentCompany.groupId || u.role==='admin') add(u.id, u.name || u.username); }); }catch(e){} return [...M.values()]; }
+
+/* ---------- 4. history: every line also says from which part, with which role, why and by which approval ---------- */
+let enCtx = null; const enCor = { id:'', at:0 }, enCorId = () => { if(Date.now() - enCor.at > 3000) enCor.id = uid('co'); enCor.at = Date.now(); return enCor.id; };
+rbAuditEntry = (o => function(){ const e = o.apply(this, arguments); try{ const t = e.after || e.before; if(t){ const m = { r:(currentUser || {}).role || '', m:view==='reports' ? reportsSelected || 'reports' : view || '', c:enCorId(), p:gvPol().v }; if(enCtx) Object.assign(m, enCtx); const v = e.voucherId && enS().ap.length ? enS().ap.find(a => a.vid===e.voucherId) : null; if(v) m.ap = v.no; const n = { ...t, _m:m }; if(e.after) e.after = n; else e.before = n; } }catch(x){ console.warn(x); } return e; })(rbAuditEntry);
+function rbNoteX(action, type, say, x){ const c = {}; if(x && x.why) c.why = enTxt(x.why); if(x && x.ap){ const a = enAp(x.ap); c.ap = a ? a.no : x.ap; } if(x && x.ref) c.ref = x.ref; enCtx = c; try{ rbNote(action, type, say); } finally { enCtx = null; } }
+const enHm = e => ((e.after || {})._m) || ((e.before || {})._m) || {}, EN_HA = { create:'Created', update:'Changed', delete:'Deleted', restore:'Restored', accept:'Sealed again', access:'Access', setting:'Setting', backup:'Backup', export:'Download', ledger:'Ledger', item:'Stock item', stock:'Stock', payroll:'Payroll', approval:'Approval', period:'Period', recovery:'Recovery test', incident:'Incident', job:'Automation', integration:'Integration', ai:'AI' };
+function enHist(f){ f = f || {}; const q = String(f.q || '').toLowerCase().trim(), nq = gvNum(q); return rbLogAll(false).filter(e => { const s = e.after || e.before || {}, d = String(e.at || '').slice(0, 10); if(f.from && d < f.from || f.to && d > f.to || f.who && (e.by || e.byName)!==f.who || f.act && e.action!==f.act || f.vid && e.voucherId!==f.vid) return false; if(s.type==='Salary entry' && !gvCan('pay')) return false; return !q || [s.type, s.narration, s.date, e.byName, e.id, e.voucherId, enHm(e).ap, enHm(e).why, enHm(e).c].join(' ').toLowerCase().includes(q) || (nq > 0 && Math.abs((+s.total || 0) - nq) < 0.005); }); }
+const enDiffRows = e => { const a = e.before || {}, b = e.after || {}, K = [['date', 'Date'], ['type', 'Type'], ['narration', 'Text'], ['total', 'Amount']], R = K.filter(([k]) => (a[k]==null ? '' : a[k])!==(b[k]==null ? '' : b[k])).map(([k, t]) => [t, a[k], b[k], k==='total']); const L = x => (x.entries || []).map(i => `${i.ledgerName || i.ledger || i.name || enLN(i.ledgerId)} ${rbAmt(i.dr) ? 'Dr ' + fmtN(rbAmt(i.dr)) : 'Cr ' + fmtN(rbAmt(i.cr))}`).join('; '); if(L(a)!==L(b)) R.push(['Lines', L(a), L(b)]); return R; };
+
+/* ---------- 5. integrity: one list of checks, each with the calculation the app already uses ---------- */
+const EN_IT = [['bal', 'Every entry has equal sides'], ['led', 'Every ledger that is used exists'], ['tb', 'The trial balance is zero'], ['bs', 'The Balance Sheet agrees'], ['twin', 'No entry is there twice'], ['inv', 'No supplier invoice is there twice'], ['stk', 'Stock value and ledgers agree'], ['neg', 'No stock is below zero'], ['loc', 'Places add up to the stock'], ['ser', 'No serial number is there twice'], ['wip', 'Work in progress agrees'], ['mfg', 'Production steps have their entries'], ['ar', 'Customers: open bills and ledgers'], ['ap', 'Suppliers: open bills and ledgers'], ['fx', 'Foreign amounts and rates agree'], ['set', 'No bank line is used twice'], ['rev', 'Reversals cancel out'], ['lock', 'Nothing changed in locked months'], ['appr', 'Nothing was posted without its approval'], ['job', 'No automation is stuck'], ['ib', 'Branches agree with each other'], ['seal', 'The history is complete']];
+const EN_IV = {
+  bal(){ const R = rbUnevenRows(); return { bad:R.map(x => ({ v:x.v.id, t:`${fmtN(x.dr)} / ${fmtN(x.cr)}` })) }; },
+  led(){ const S = new Set(state.ledgers.map(l => l.id)); return { bad:hpActive() ? [] : state.vouchers.filter(v => !hpSum(v.id) && (v.entries || []).some(e => !S.has(e.ledgerId))).map(v => ({ v:v.id })) }; },
+  tb(){ let o = 0, m = 0; state.ledgers.forEach(l => { if(!l.virtual) o += rbAmt(l.opening); }); state.vouchers.forEach(v => (v.entries || []).forEach(e => { m += rbAmt(e.dr) - rbAmt(e.cr); })); o = r2(o); m = r2(m); return Math.abs(m) > 0.004 ? { bad:[{ t:fosM(m) }] } : Math.abs(o) > 0.004 ? { look:[{ t:xT('The opening balances differ by {a}', { a:fosM(o) }) }] } : {}; },
+  bs(){ const c = acxCl(acxPerNow()), r = c && c.R.filter(x => [1, 2].includes(x.n)), b = (r || []).filter(x => x.st==='bad'); return !r || !r.length ? { na:1 } : { bad:b.map(x => ({ t:x.why })) }; },
+  twin(){ const M = new Map(), O = new Map(), out = []; state.vouchers.forEach(v => { if(M.has(v.id)) out.push({ v:v.id }); M.set(v.id, 1); if(v.op){ if(O.has(v.op)) out.push({ v:v.id, t:v.op }); O.set(v.op, 1); } }); return { bad:out }; },
+  inv(){ return { look:gvFinds().filter(f => /^dup/.test(f.kind || f.k || '') && gvFOpen(f)).map(f => ({ v:(f.vs || f.ev || []).map(x => x.v || x)[0], t:f.t || f.title })) }; },
+  stk(){ if(!state.items.length || !bixMay('inv')) return { na:1 }; const C = iwLedCheck(); return Math.abs(C.gap) > 0.5 && !C.on ? { look:[{ t:xT('Item list {a}, ledgers {b}', { a:fosM(C.val), b:fosM(C.led) }) }] } : {}; },
+  neg(){ return { bad:iwStock().map(i => ({ i, q:stockValuation(i).closing })).filter(x => x.q < -1e-6).map(x => ({ i:x.i.id, t:`${x.i.name}: ${gvQ(x.q)}` })) }; },
+  loc(){ if(!state.warehouses.length) return { na:1 }; const out = [], off = state.warehouses.some(w => w.active===false); if(!off) iwStock().forEach(i => { const q = stockValuation(i).closing, w = enWhSum(i); if(Math.abs(w - q) > 1e-4) out.push({ i:i.id, t:`${i.name}: ${gvQ(w)} / ${gvQ(q)}` }); }); if(typeof wbCheck==='function') wbCheck().forEach(x => out.push(x)); return { bad:out }; },
+  ser(){ const R = serialRegister(); if(!R.length) return { na:1 }; return { bad:R.filter(x => x.qty > 1 + 1e-6 || x.qty < -1e-6).map(x => ({ i:x.itemId, t:`${x.item.name} ${x.serial}: ${gvQ(x.qty)}` })) }; },
+  wip(){ if(!mfoS().ords.length || !mfoS().acc.on) return { na:1 }; const l = mfoLed('wip'), a = l ? r2(ledgerBalance(l.id)) : 0, b = r2(mfoS().ords.reduce((s, o) => s + mfoWip(o.id), 0)); return Math.abs(a - b) > 0.5 ? { bad:[{ t:xT('Ledger {a}, orders {b}', { a:fosM(a), b:fosM(b) }) }] } : {}; },
+  mfg(){ const S = mfoS(); if(!S.ops.length) return { na:1 }; const V = new Map(state.vouchers.map(v => [v.id, v])), arc = (currentCompany.archivedFYs || []).map(a => fyBoundsForLabel(a.fy || a)); return { bad:S.ops.filter(p => p.vid && !V.has(p.vid) && !arc.some(b => p.d >= b.start && p.d <= b.end)).map(p => ({ t:`${(mfoOrd(p.ord) || {}).no || ''} ${p.no}` })) }; },
+  ar(){ return enParty(rbIsCustomer, 1); }, ap(){ return enParty(rbIsSupplier, -1); },
+  fx(){ return { look:state.vouchers.filter(v => v.currency && v.fxRate && v.foreignAmount && Math.abs(r2(v.foreignAmount * v.fxRate) - voucherAmount(v)) > Math.max(1, voucherAmount(v) * 0.005) && !v.fxr).map(v => ({ v:v.id, t:`${v.foreignAmount} × ${v.fxRate}` })) }; },
+  set(){ const M = new Map(), out = []; (state.bankClears || []).forEach(c => { const k = c.ledgerId + '|' + c.voucherId; if(M.has(k)) out.push({ v:c.voucherId }); M.set(k, 1); }); return { bad:out }; },
+  rev(){ const V = new Map(state.vouchers.map(v => [v.id, v])); return { bad:state.vouchers.filter(v => /^v_rev_/.test(v.id)).filter(v => { const o = V.get(v.id.slice(6)); if(!o) return false; const m = {}; [o, v].forEach(x => x.entries.forEach(e => { m[e.ledgerId] = r2((m[e.ledgerId] || 0) + rbAmt(e.dr) - rbAmt(e.cr)); })); return Object.values(m).some(x => Math.abs(x) > 0.004); }).map(v => ({ v:v.id })) }; },
+  lock(){ const c = currentCompany.bookClose || {}, H = new Map((c.history || []).map(h => [h.period, h.lockedAt])), W = enS().win; enS().per.forEach(p => { if(['soft', 'hard'].includes(p.st)) H.set(p.id, p.at); }); if(!H.size) return { na:1 }; return { look:rbLogAll(false).filter(e => e.voucherId && (e.after || e.before || {}).date && H.has(enM((e.after || e.before).date)) && e.at > H.get(enM((e.after || e.before).date)) && !W.some(w => w.m===enM((e.after || e.before).date) && e.at >= w.at && e.at <= (w.x || w.until))).slice(0, 200).map(e => ({ v:e.voucherId, t:`${gvWhen(e.at)} ${e.byName || ''}` })) }; },
+  appr(){ const R = enS().rul.filter(r => r.on); if(!R.length) return { na:1 }; const from = enS().rul0 || (gvB().log.find(l => l.rec===xT('Approval rules')) || {}).at || ''; const A = new Set(enS().ap.filter(a => a.st==='used').map(a => a.vid)); return { look:state.vouchers.filter(v => v.createdAt && v.createdAt > from && !v.approvedBy && !A.has(v.id) && !enEdge(v) && enVNeedN(v) > 0).slice(0, 200).map(v => ({ v:v.id })) }; },
+  job(){ const L = enS().jr.filter(r => r.st==='fail' && !r.x); return { bad:L.slice(-50).map(r => ({ t:`${r.n || ''} ${gvWhen(r.at)}: ${r.err || ''}` })) }; },
+  ib(){ if(typeof ibCheck!=='function' || !enS().br.length) return { na:1 }; return { look:ibCheck() }; },
+  seal(){ const a = securityAuditResult && securityAuditResult.companyId===enCo() ? securityAuditResult : null, n = VSEAL.cid===enCo() ? VSEAL.bad.size + VSEAL.miss.size : 0; if(hpActive()) return { na:1 }; if(!a && !n) return { wait:1 }; return { bad:[...((a && a.issues) || []).map(i => ({ t:i.reason })), ...(n ? [{ t:xT('{n} entries were changed outside the app', { n }) }] : [])] }; } };
+const enWhSum = i => rbQ6(stockByWarehouseForItem(i).reduce((s, x) => s + (+x.qty || 0), 0) + (+pendingInTransitForItem(i.id) || 0));
+function enParty(f, sign){ const out = []; state.ledgers.filter(f).forEach(l => { const b = r2(ledgerBalance(l.id) * sign), o = r2(partyOutstandingInvoices(l.id).reduce((s, i) => s + (+i.remaining || 0), 0)); if(o > Math.max(b, 0) + 0.5) out.push({ l:l.id, t:`${bixDn(l)}: ${fosM(o)} / ${fosM(b)}` }); }); return { look:out }; }
+function enCheckAll(){ return gvGet('enInt', () => bixRun(() => EN_IT.map(([k, t]) => { let r; try{ r = EN_IV[k]() || {}; }catch(e){ console.error('check', k, e); r = { err:String(e.message || e).slice(0, 160) }; } const bad = r.bad || [], look = r.look || []; return { k, t, st:r.err ? 'unk' : bad.length ? 'bad' : look.length ? 'look' : r.na ? 'na' : r.wait ? 'wait' : 'ok', L:bad.concat(look), err:r.err || '' }; }))); }
+async function enCheckRun(){ if(!cosGuard()) return false; gvMemo.k = ''; const R = enCheckAll(), n = s => R.filter(x => x.st===s).length, K = rbKeep('aiBook'); enS().ir = enS().ir.slice(-59).concat({ id:uid('ei'), at:gvNow(), ...gvMe(), ok:n('ok'), bad:n('bad'), look:n('look'), na:n('na') + n('wait'), unk:n('unk'), L:R.filter(x => ['bad', 'look', 'unk'].includes(x.st)).map(x => [x.k, x.st, x.L.length]) }); return gvSave(K); }
+
+/* ---------- 6. one way for the newer parts to write a voucher ----------
+   Answers { st, id, why }: posted, twin (it was there already), refused (a rule), failed (not stored). Never "posted" before the database has it. */
+async function enPost(v, K){ const id = v.id || ('v_' + (v.op || uid('en'))); if(state.vouchers.some(x => x.id===id)) return { st:'twin', id }; const s = enShut(v.date); if(s) return { st:'refused', id, why:xT(s) }; K = K || rbKeep(); state.vouchers.push({ createdAt:gvNow(), ...v, id }); rbAuditSaved('create', id); try{ if(!(await saveVouchers(K))) return { st:'failed', id, why:xT(rbNotSaved) }; }catch(e){ if(!e || !e.rbSave) throw e; return { st:e.wrong ? 'refused' : 'failed', id, why:e.wrong || e.message }; } rbDataVersion++; gvMemo.k = ''; return { st:'posted', id }; }
+const enVOp = (a, b) => 'op_' + [a, b].join('_').replace(/[^\w-]+/g, '_').slice(0, 120);
+
+/* ---------- 7. incidents ---------- */
+const EN_IS = { open:['bad', 'Open'], work:['warn', 'Being worked on'], done:['ok', 'Solved'] }, EN_SV = [['c', 'Critical'], ['h', 'High'], ['m', 'Medium'], ['l', 'Low']];
+async function enIncNew(v){ if(!cosGuard() || !gvMay('hist')) return false; if(!enTxt(v.t)) return xT('Write what happened'); const K = rbKeep('aiBook'), L = enS().inc, x = { id:uid('ex'), no:enNo(L, 'IN'), t:enTxt(v.t, 160), sev:v.sev || 'm', who:enTxt(v.who, 80), st:'open', d:v.d || aiToday(), at:gvNow(), ...gvMe(), src:v.src || '', notes:v.note ? [{ at:gvNow(), ...gvMe(), t:enTxt(v.note, 500) }] : [] }; L.push(x); if(!(await gvSave(K))) return false; rbNoteX('incident', 'Incident', `${x.no}: ${x.t}`); return true; }
+async function enIncSet(id, v){ const x = enS().inc.find(y => y.id===id); if(!x || !gvMay('hist')) return false; if(v.st==='done' && !enTxt(v.note)) return xT('Write how it was solved'); const K = rbKeep('aiBook'); if(v.st) x.st = v.st; if(v.who!=null) x.who = enTxt(v.who, 80); if(v.sev) x.sev = v.sev; if(enTxt(v.note)) x.notes.push({ at:gvNow(), ...gvMe(), t:enTxt(v.note, 500), st:x.st }); if(v.st==='done'){ x.doneAt = gvNow(); x.res = enTxt(v.note, 500); } if(!(await gvSave(K))) return false; rbNoteX('incident', 'Incident', `${x.no}: ${EN_IS[x.st][1]}`, { why:v.note }); return true; }
+/* ---------- the Financial Integrity Centre: a report with seven parts ---------- */
+const EN_TABS = [['chk', 'Integrity'], ['per', 'Periods'], ['ap', 'Approvals'], ['aud', 'History'], ['inc', 'Incidents'], ['rec', 'Recovery'], ['adm', 'Controls']];
+const enSel = (k, v, L, t) => `<label>${xH(t)}<select data-gvset="${k}">${L.map(x => `<option value="${cosA(x[0])}"${String(x[0])===String(v || '') ? ' selected' : ''}${x[2] ? ' data-no-tr' : ''}>${x[2] ? cosE(x[1]) : xH(x[1])}</option>`).join('')}</select></label>`;
+const enDate = (k, v, t) => `<label>${xH(t)}<input type="date" data-gvset="${k}" value="${cosA(v || '')}"></label>`, enFind = (k, v, t) => `<form class="gv-flt" data-gvform="find"><input type="hidden" name="k" value="${k}"><label>${xH(t || 'Search')}<input type="search" name="q" value="${cosA(v || '')}"></label></form>`, enFlt = h => `<div class="gv-flt">${h}</div>`;
+const enSt = s => gvPill(...({ ok:['ok', 'In order'], bad:['bad', 'Wrong'], look:['warn', 'Please look'], na:['muted', 'Not used here'], wait:['muted', 'Still checking'], unk:['bad', 'Could not be checked'] })[s]);
+const enWho = x => gvU(x.byN || '—');
+const EN_V = {
+  chk(){ const R = enCheckAll(), n = s => R.filter(x => x.st===s).length, H = enS().ir.slice(-12).reverse(); if((!securityAuditResult || securityAuditResult.companyId!==enCo()) && !securityAuditBusy) setTimeout(securityRunAudit, 0);
+    return gvTiles([gvTile('In order', String(n('ok'))), gvTile('Wrong', String(n('bad')), n('bad') ? xH('Look at these first') : ''), gvTile('Please look', String(n('look'))), gvTile('Not used or not known', String(n('na') + n('wait') + n('unk')))])
+      + gvPnl('Checks of the books', gvTbl('enchk', ['Check', 'Result', 'Found', ''], R, { row:x => [xH(x.t) + (x.err ? `<small data-no-tr>${cosE(x.err)}</small>` : ''), enSt(x.st), x.L.length ? x.L.slice(0, 3).map(y => (y.v ? gvVou(y.v) + ' ' : '') + (y.t ? gvU(y.t) : '')).filter(Boolean).join('<br>') + (x.L.length > 3 ? `<small>${xH('and {n} more', { n:x.L.length - 3 })}</small>` : '') : '—', x.L.length > 3 ? gvBt('Show all', 'enChk', x.k) : ''] }) + gvN('Each check uses the same calculation as the page it belongs to. Nothing is corrected by itself. These checks are no certificate of an audit.'), gvBt('Check and keep the result', 'enRun', '', '') + gvBt('Export', 'enChkCsv', ''))
+      + (H.length ? gvPnl('Earlier results', bixTbl(['When', 'Who', 'In order', 'Wrong', 'Please look'], H.map(h => [gvU(gvWhen(h.at)), enWho(h), h.ok, h.bad ? `<b class="neg">${h.bad}</b>` : '0', h.look]), { num:[2, 3, 4] })) : ''); },
+  per(){ const t = aiToday(), y = gvUi().f.enY || fyLabelForDate(t), b = fyBoundsForLabel(y), M = []; for(let m = b.start.slice(0, 7); m <= b.end.slice(0, 7) && M.length < 14; m = aiAddMonths(m, 1)) M.push(m); const N = new Map(); state.vouchers.forEach(v => { const m = enM(v.date); N.set(m, (N.get(m) || 0) + 1); }); const Y = allKnownFYs().slice(-6).reverse(), bs = gvCan('ok');
+    return gvPnl('Months of the year', enFlt(enSel('enY', y, Y.map(x => [x, rbFY(x), 1]), 'Financial year')) + bixTbl(['Month', 'State', 'Entries', 'Changed', 'Why', ''], M.map(m => { const st = enPer(m), x = enPerRec(m), h = x && x.h && x.h[x.h.length - 1], w = enWin(m), fut = m > t.slice(0, 7), dl = currentCompany.lockDate && lastDateOfMonth(m) <= currentCompany.lockDate; return [gvU(rbMon(m, 'long')), gvPill(...EN_PST[st]) + (w ? ' ' + gvPill('mid', 'Open for a correction until {t}', { t:gvWhen(w.until) }) : ''), N.get(m) || 0, h ? `${gvU(gvWhen(h.at))} ${enWho(h)}` : dl ? xH('Lock date of the company') : '—', h ? cosE(h.why || '—') : '—', bs && !dl && !fut ? (st==='open' || st==='review' ? gvBt(st==='open' ? 'Start review' : 'Back to open', 'enPst', m + '~' + (st==='open' ? 'review' : 'open')) + gvBt('Soft lock', 'enPst', m + '~soft') + gvBt('Hard lock', 'enPst', m + '~hard') : st==='soft' ? gvBt('Open for a correction', 'enWin', m) + gvBt('Hard lock', 'enPst', m + '~hard') + gvBt('Open again', 'enPst', m + '~open') : gvBt('Back to soft lock', 'enPst', m + '~soft') + gvBt('Open again', 'enPst', m + '~open')) : ''] }), { num:[2] })
+      + gvN('Soft lock: nobody can change the month, but an approver can open it for some hours. Hard lock: it has to be opened again with a reason. Both also hold for imports, repeating entries, payroll, stock, production, bank matching and reversals.'), gvBt('Closing checks', 'enGo', 'close'))
+      + gvPnl('What happened with the months', bixTbl(['When', 'Month', 'From', 'To', 'Why', 'Who'], enS().per.flatMap(p => (p.h || []).map(h => ({ p, h }))).concat(enS().win.map(w => ({ p:{ id:w.m }, h:{ ...w, from:'soft', to:'win' } }))).sort((a, b) => a.h.at < b.h.at ? 1 : -1).slice(0, 60).map(x => [gvU(gvWhen(x.h.at)), gvU(rbMon(x.p.id)), xH((EN_PST[x.h.from] || EN_PST.open)[1]), x.h.to==='win' ? xH('Open for a correction') : xH((EN_PST[x.h.to] || EN_PST.open)[1]), cosE(x.h.why || '—') + (x.h.ap ? `<small data-no-tr>${cosE((enAp(x.h.ap) || {}).no || '')}</small>` : ''), enWho(x.h)]), { none:'Nothing was changed yet' })); },
+  ap(){ enLate(); const S = enS(), f = gvUi().f.enAs || 'wait', L = S.ap.filter(a => f==='all' || (f==='wait' ? ['wait', 'ok', 'back'].includes(a.st) : a.st===f)).slice().reverse(), P = state.pendingVouchers || [], me = (currentUser || {}).id, bs = gvCan('pol');
+    return gvPnl('Requests', enFlt(enSel('enAs', f, [['wait', 'Open'], ['used', 'Done'], ['no', 'Rejected'], ['late', 'Expired'], ['all', 'All']], 'Show')) + gvTbl('enap', ['No.', 'What', 'Amount', 'Asked by', 'Approved', 'Valid until', 'State', ''], L, { row:a => [gvLk(cosE(a.no), 'enAp', a.id) + (a.v > 1 ? `<small>${xH('version {n}', { n:a.v })}</small>` : ''), `${gvU(a.t)}<small>${xH(EN_AK[a.k][0])}</small>`, a.amt ? gvMn(a.amt) : '—', enWho(a), `${a.oks.length} / ${a.need}` + (a.oks.length ? `<small data-no-tr>${cosE(a.oks.map(o => o.byN).join(', '))}</small>` : ''), gvU(gvWhen(a.exp)), gvPill(...EN_AST[a.st]), a.st==='wait' ? (enMayOk(a.k, a.amt) && !(a.sep && a.by===me) && !a.oks.some(o => o.by===me) ? gvBt('Approve', 'enOk', a.id, '') + gvBt('Send back', 'enNo', a.id + '~back') + gvBt('Reject', 'enNo', a.id) : a.by===me ? gvBt('Cancel', 'enNo', a.id) : '') : a.st==='ok' && a.by===me ? gvBt('Cancel', 'enNo', a.id) : ''], num:[2], none:'No request is open' }))
+      + (P.length ? gvPnl('Entries that wait', gvTbl('enpv', ['Entry', 'Amount', 'Entered by', 'Approved', ''], P.filter(gvSeeV), { row:p => { const need = enPvNeed(p), O = (p.oks || []).filter(x => x.sig===enPvSig(p)); return [`${xH(p.type)} ${gvD(p.date)}<small data-no-tr>${cosE(p.narration || '')}</small>` + (p.back ? `<small class="neg">${xH('Sent back')}: <span data-no-tr>${cosE(p.back.why)}</span></small>` : ''), gvMn(voucherAmount(p)), gvU(p.submittedByName || '—'), `${O.length} / ${need}`, (canApproveVouchers() || enVKinds(p).some(k => enNeedN(k, voucherAmount(p)) && enMayOk(k, voucherAmount(p))) ? gvBt('Approve', 'enPv', p.id, '') + (gvBoss() ? gvBt('Send back', 'enPvB', p.id) + gvBt('Reject', 'enPvN', p.id) : '') : '') + (p.submittedBy===me || gvBoss() ? gvBt('Correct', 'enPvE', p.id) : '')]; }, num:[1, 3] })) : '')
+      + gvPnl('Rules', bixTbl(['For', 'On', 'From amount', 'People', 'Another person than the one who asks', 'Valid for'], Object.keys(EN_AK).map(k => { const r = S.rul.find(x => x.k===k) || {}; return [xH(EN_AK[k][0]), r.on ? gvPill('ok', 'On') : gvPill('muted', 'Off'), EN_AK[k][1] ? (r.on ? gvMn(+r.from || 0) : '—') : xH('Always'), r.on ? r.n : '—', r.on ? xH(r.sep===0 ? 'No' : 'Yes') : '—', r.on ? xH('{n} days', { n:r.days || 7 }) : '—']; }), { num:[2, 3] }) + gvN('All rules are off until you switch them on, and nothing changed for this company. An approval is for exactly one content: another amount, ledger or date needs a new one. It works once.') + gvN('The app checks this. Who may write to the database is decided by the database rules, so this is no protection against somebody with own access to the database.'), bs ? gvBt('Change the rules', 'enRul', '', '') : '')
+      + gvPnl('Who may approve for somebody else', bixTbl(['Person', 'For', 'Up to', 'Time', 'Given by', ''], S.dl.slice().reverse().slice(0, 30).map(d => [gvU(d.toN), d.ks.map(k => xH(EN_AK[k][0])).join(', '), gvMn(d.max), `${gvD(d.from)} – ${gvD(d.until)}`, enWho(d), d.x ? gvPill('muted', 'Ended') : d.until < aiToday() ? gvPill('muted', 'Expired') : bs ? gvBt('End', 'enDlX', d.id) : '']), { num:[2], none:'Nobody' }) + gvN('Only a person who can already work in this company can be chosen. It ends by itself.'), bs ? gvBt('Let somebody approve', 'enDl', '') : ''); },
+  aud(){ if(!gvCan('hist')) return gvNo('Your role does not allow this: {n}', { n:xT('See the history') }); const u = gvUi(), f = u.f, F = { q:f.enq, from:f.enA, to:f.enB, who:f.enW, act:f.enK, vid:f.enVid }, L = enHist(F), W = new Map(); rbLogAll(false).forEach(e => { const k = e.by || e.byName; if(k && !W.has(k)) W.set(k, e.byName || '—'); }); const K = [...new Set(rbLogAll(false).map(e => e.action))]; const a = securityAuditResult && securityAuditResult.companyId===enCo() ? securityAuditResult : null;
+    return gvPnl('Who did what', enFlt(enDate('enA', f.enA, 'From') + enDate('enB', f.enB, 'To') + enSel('enW', f.enW, [['', 'Everybody'], ...[...W].map(x => [x[0], x[1], 1])], 'Who') + enSel('enK', f.enK, [['', 'All'], ...K.map(k => [k, EN_HA[k] || k])], 'What') + enFind('enq', f.enq)) + (f.enVid ? gvRow(`${gvVou(f.enVid)} ${gvBt('Show everything again', 'enVid', '')}`) : '')
+      + gvTbl('enaud', ['When', 'Who', 'What', 'Record', 'Why', ''], L, { row:e => { const s = e.after || e.before || {}, m = enHm(e); return [gvU(gvWhen(e.at)), gvU(e.byName || '—') + (m.r ? `<small>${xH(gvCap(m.r))}</small>` : ''), xH(EN_HA[e.action] || gvCap(e.action)), `<span>${xH(s.type || '—')} ${s.date && e.voucherId ? gvD(s.date) : ''}${s.total ? ' ' + gvMn(s.total) : ''}<small data-no-tr>${cosE(String(s.narration || '').slice(0, 120))}</small></span>`, cosE(m.why || '—') + (m.ap ? `<small data-no-tr>${cosE(m.ap)}</small>` : ''), gvBt('Details', 'enHs', e.id)]; }, none:'Nothing fits' })
+      + gvN(a ? a.issues.length ? '{n} problems were found in the chain of the history. The Security Centre shows them.' : 'The chain of the history is complete: no line was changed or taken out.' : 'The chain of the history is still being checked.', { n:a ? a.issues.length : 0 }) + gvN('Every line is joined to the one before it, so a change is noticed. Somebody with full access to the database could still replace the whole history. A fingerprint kept outside the app, or the database rules for the history, close that gap.'), gvBt('File for the auditor', 'enAudX', '', '') + gvBt('Export', 'enAudC', '')) + gvPnl('How long the history is kept', `<p class="bix-n">${xH('{n} years. The app never deletes history.', { n:+enS().set.keep || 8 })}</p>`, gvCan('pol') ? gvBt('Change', 'enKeep', '') : ''); },
+  inc(){ if(!gvCan('hist')) return gvNo('Your role does not allow this: {n}', { n:xT('See the history') }); const f = gvUi().f.enIs || 'open', L = enS().inc.filter(x => f==='all' || (f==='open' ? x.st!=='done' : x.st===f)).slice().reverse(), E = secEvents().filter(e => !secAck(e) && !enS().inc.some(x => x.src===e.k)).slice(0, 12);
+    return gvPnl('Incidents', enFlt(enSel('enIs', f, [['open', 'Open'], ['done', 'Solved'], ['all', 'All']], 'Show')) + gvTbl('eninc', ['No.', 'What happened', 'How bad', 'Date', 'Responsible', 'State', ''], L, { row:x => [gvLk(cosE(x.no), 'enInc', x.id), gvU(x.t), gvPill(x.sev==='c' || x.sev==='h' ? 'bad' : x.sev==='m' ? 'warn' : 'muted', EN_SV.find(s => s[0]===x.sev)[1]), gvD(x.d), gvU(x.who || '—'), gvPill(...EN_IS[x.st]), x.st!=='done' ? gvBt('Work on it', 'enIncE', x.id, '') : ''], none:'No incident is open' }), gvBt('Write down an incident', 'enIncN', '', ''))
+      + gvPnl('Noticed by the app', bixTbl(['What', 'How bad', 'When', ''], E.map(e => [xH(e.t), gvPill(e.s==='c' || e.s==='h' ? 'bad' : e.s==='m' ? 'warn' : 'muted', SEC_SEV[e.s]), gvU(gvWhen(e.at)), gvBt('Make an incident', 'enIncF', e.k)]), { none:'Nothing new' }) + gvN('Only what this company’s own records show. Attacks from outside are recorded by the hosting service, not here.')); },
+  rec(){ const T = enS().rt.slice(-10).reverse(), i = bkInfo().last, l = T[0]; return gvTiles([gvTile('Last backup', i ? gvWhen(i.at) : '—', i ? '' : xH('No backup is on record')), gvTile('Could be lost', i ? xT('{n} hours of work', { n:Math.max(0, Math.round((Date.now() - Date.parse(i.at)) / 3600000)) }) : '—', xH('Time since the last backup')), gvTile('Time to restore', l && l.ms!=null ? (l.ms / 1000).toFixed(1) + ' s' : '—', l ? xH('Measured in the last test') : xH('Not measured yet')), gvTile('Last test', l ? xT(l.bad ? 'Differences' : 'Everything agrees') : '—', l ? gvU(gvWhen(l.at)) : '')])
+      + gvPnl('Test a restore', `<p class="bix-n">${xH('The books are written into a backup file, read back into a separate copy in memory and compared: number of records, trial balance, Balance Sheet, stock, batches, orders, work in progress, approvals and history. Your real books are not touched.')}</p>` + gvTbl('enrt', ['When', 'Who', 'Backup', 'Time', 'Compared', 'Result', ''], T, { row:t => [gvU(gvWhen(t.at)), enWho(t), gvU(t.src), (t.ms / 1000).toFixed(1) + ' s', t.R.length, t.bad ? gvPill('bad', '{n} differences', { n:t.bad }) : gvPill('ok', 'Everything agrees'), gvBt('Details', 'enRtS', t.id)], num:[3, 4], none:'No test yet' }), gvBt('Test now', 'enRt', '', '') + gvBt('Test a backup file', 'enRtF', ''))
+      + gvPnl('Only what is new since the last full backup', `<p class="bix-n">${xH('Choose your last full backup. The app makes a small file with only the records that were added, changed or taken out since then. To go back, both files are put together again.')}</p>`, gvBt('Make a small file', 'enIncB', '') + gvBt('Put two files together', 'enIncJ', '')); },
+  adm(){ const S = enS(), z = gvB().pz.all, bs = gvCan('pol'), rows = [['Automatic sign-out', xH('{n} minutes', { n:idleClamp(currentCompany.idleMin) }), gvBt('Security Centre', 'enGo', 'sec')], ['Approval rules', String(S.rul.filter(r => r.on).length), gvBt('Open', 'enTab', 'ap')], ['Locked months', String(S.per.filter(p => ['soft', 'hard'].includes(p.st)).length + ((currentCompany.bookClose || {}).history || []).filter(h => !S.per.some(p => p.id===h.period)).length), gvBt('Open', 'enTab', 'per')], ['People who may approve for somebody else', String(S.dl.filter(d => !d.x && d.until >= aiToday()).length), gvBt('Open', 'enTab', 'ap')], ['All automation', z && z.on ? gvPill('bad', 'Stopped') : gvPill('ok', 'Allowed'), bs ? z && z.on ? gvBt('Allow again', 'unpause', 'all') : gvBt('Stop everything', 'pause', 'all', 'danger') : ''], ['Policy of the assistants', gvPol().v ? xH('version {n}', { n:gvPol().v }) : xH('As delivered'), gvBt('Open', 'go', 'ctl')], ['A second copy of the history that nobody can change in the app', enSrvSay() + `<small>${xH('Needs the new database rules. The owner of The Reckoning Books publishes them.')}</small>`, bs ? enS().set.ev==='on' ? gvBt('Compare', 'enEvC', '') : gvBt('Try to switch on', 'enEvOn', '') : ''], ['Checks by a server', gvPill('muted', 'Not installed') + `<small>${xH('Until then the app checks every step. That is no protection against somebody with own access to the database.')}</small>`, '']];
+    return gvPnl('Controls of this company', bixTbl(['Control', 'Now', ''], rows.map(r => [xH(r[0]), r[1], r[2]]))) + gvPnl('What your role may do', bixTbl(['Right', 'You'], Object.keys(GV_CANT).map(k => [xH(GV_CANT[k]), gvCan(k) ? gvPill('ok', 'Yes') : gvPill('muted', 'No')])) + gvN('The roles are the ones the app always had. Nobody got a new right.')); }
+};
+const enSrvSay = () => enS().set.ev==='on' ? SRV.bad ? gvPill('bad', 'The database refused a line') : gvPill('ok', 'The history is protected') : gvPill('muted', 'Not switched on');
+function enReport(){ const u = gvUi(), k = EN_V[u.en] ? u.en : 'chk', S = enS(), w = S.ap.filter(a => a.st==='wait').length + (state.pendingVouchers || []).length, nav = gvNav(EN_TABS.map(([a, t]) => [a, t, a==='ap' ? w : a==='inc' ? S.inc.filter(x => x.st!=='done').length : 0]), k, 'enTab', 'Financial Integrity Centre'); let b; try{ b = bixRun(() => EN_V[k]()); }catch(e){ console.error(e); b = gvNo('This part could not be shown. Your books are not changed. Go to another part and come back.'); } return `${reportHeader(xT('Financial Integrity Centre'))}${nav}<div class="bix gv-pg" data-no-tr>${b}</div>`; }
+function enGo(k){ gvUi().en = k || 'chk'; xpShut(true); modal = null; openPinnedReport('finIntegrity'); scrollTo(0, 0); }
+const enCsvT = v => String(v==null ? '' : v);
+
+/* ---------- recovery: a backup is read back into a separate copy and compared ---------- */
+function enBooksSum(d){ // figures of a set of books, from its own records only
+  const s = bkSums(d), L = {}, n = k => Array.isArray(d[k]) ? d[k].length : 0; BOOK_LISTS.forEach(k => { L[k] = n(k); }); const q = {}, B = {}; (d.items || []).forEach(i => { q[i.id] = +i.openingQty || 0; }); const add = (i, x, b) => { if(!i) return; q[i] = (q[i] || 0) + x; if(b) B[i + '|' + b] = (B[i + '|' + b] || 0) + x; };
+  (d.vouchers || []).forEach(v => { const dir = itemVoucherDirection(v.type); if(dir) (v.items || []).forEach(i => add(i.itemId, dir * (+i.qty || 0), i.batch)); }); (d.stockAdjustments || []).forEach(a => add(a.itemId, (a.type==='out' || a.dir==='out' ? -1 : 1) * (+a.qty || 0), a.batch)); const M = (d.mfg || {}), O = (M.mo || M).ords || [], P = (M.mo || M).ops || [], G = ((d.aiBook || {}).gv) || {}, E = G.en || {}; const sum = o => rbQ6(Object.values(o).reduce((a, b) => a + b, 0));
+  return { L, 'Debit':s.dr, 'Credit':s.cr, 'Trial balance':s.all, 'Result':s.profit, 'Cash and bank':s.cash, 'Customers':s.cust, 'Suppliers':s.supp, 'Balance of every ledger':bkHashS([...s.bal].map(x => [x[0], r2(x[1])])), 'Stock quantity':sum(q), 'Stock of every item':bkHashS(Object.entries(q).map(x => [x[0], rbQ6(x[1])])), 'Batches':bkHashS(Object.entries(B).map(x => [x[0], rbQ6(x[1])])), 'Production orders':O.length, 'Production steps':P.length, 'Work in progress':r2(P.reduce((a, p) => a + (+p.amt || 0), 0)), 'Approvals':(E.ap || []).length + n('pendingVouchers'), 'History':bkHashS((d.voucherAuditLog || []).map(e => [e.id, e.hash || ''])), 'Years in the archive':(d.archives || []).length }; }
+const bkHashS = v => { const s = JSON.stringify(v); let a = 0x811c9dc5, b = 0x9747b28c; for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 0x5bd1e995); b ^= b >>> 15; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + s.length.toString(36); }, enCmpSum = (a, b) => { const out = []; for(const k of Object.keys(a)){ if(k==='L'){ for(const f of new Set([...Object.keys(a.L), ...Object.keys(b.L)])) if(a.L[f] || b.L[f]) out.push([f, a.L[f] || 0, b.L[f] || 0]); } else out.push([k, a[k], b[k]]); } return out.map(r => ({ k:r[0], a:r[1], b:r[2], ok:r[1]===r[2] })); };
+async function enRtRun(file){ // file: an opened backup; without it a fresh one of these books is made
+  if(!gvMay('hist') || !cosGuard()) return false; const made = Date.now(), live = file ? null : await buildFullCompanyBackup(); let d = file ? file.d : await bkDress(live), src = file ? file.n : xT('Fresh copy of these books'); const text = file ? '' : JSON.stringify(d); void made;
+  const t0 = performance.now(); if(!file) d = JSON.parse(text); const q = bkReadable(d); if(!q.ok) return xT(q.error); const I = await bkInspect(d), copy = rbCopy(d), B = enBooksSum(copy), ms = Math.round(performance.now() - t0), A = enBooksSum(file ? { ...(await buildFullCompanyBackup()) } : live), R = enCmpSum(A, B); R.unshift({ k:'The file is complete and unchanged', a:'ok', b:I.st==='none' ? 'ok' : I.st, ok:I.st!=='changed' });
+  if(copy.archives) for(const a of copy.archives) if(a && Array.isArray(a.vouchers) && a.vouchers.length!==(a.voucherCount==null ? a.vouchers.length : a.voucherCount)) R.push({ k:'Year ' + a.fy, a:a.voucherCount, b:a.vouchers.length, ok:false });
+  const K = rbKeep('aiBook'), t = { id:uid('er'), at:gvNow(), ...gvMe(), src, file:file ? 1 : 0, ms, size:text.length, bad:R.filter(r => !r.ok).length, R:R.map(r => [r.k, typeof r.a==='string' ? r.a.slice(0, 40) : r.a, typeof r.b==='string' ? r.b.slice(0, 40) : r.b, r.ok ? 1 : 0]) }; enS().rt = enS().rt.slice(-29).concat(t); if(!(await gvSave(K))) return false; rbNoteX('recovery', 'Recovery test', `${src}: ${t.bad} differences, ${(ms / 1000).toFixed(1)} s`); return t; }
+/* A small file: only the records that differ from a full backup. Put together again it gives the same books, which is checked with the list of contents. */
+function enDelta(a, b){ const out = { set:{}, rows:{} }, W = JSON.stringify; for(const k of new Set([...Object.keys(a), ...Object.keys(b)])){ if(k==='_manifest' || k==='_exportedAt') continue; const x = a[k], y = b[k]; if(W(x)===W(y)) continue; if(Array.isArray(x) && Array.isArray(y) && x.concat(y).every(r => r && r.id!=null) && new Set(y.map(r => r.id)).size===y.length && new Set(x.map(r => r.id)).size===x.length){ const M = new Map(x.map(r => [r.id, W(r)])), put = y.filter(r => M.get(r.id)!==W(r)), ids = new Set(y.map(r => r.id)), same = x.filter(r => ids.has(r.id)).map(r => r.id), ord = y.map(r => r.id), plain = W(same.concat(put.filter(r => !M.has(r.id)).map(r => r.id)))===W(ord); out.rows[k] = { put, del:x.filter(r => !ids.has(r.id)).map(r => r.id), ...(plain ? {} : { ord }) }; } else out.set[k] = y===undefined ? null : y; } return out; }
+function enJoin(a, D){ const d = rbCopy(a); for(const k in D.set){ if(D.set[k]===null) delete d[k]; else d[k] = rbCopy(D.set[k]); } for(const k in D.rows){ const r = D.rows[k], del = new Set(r.del), P = new Map(r.put.map(x => [x.id, x])), L = (d[k] || []).filter(x => !del.has(x.id)).map(x => P.has(x.id) ? P.get(x.id) : x), have = new Set(L.map(x => x.id)); r.put.forEach(x => { if(!have.has(x.id)) L.push(x); }); if(r.ord){ const M = new Map(L.map(x => [x.id, x])); d[k] = r.ord.map(i => M.get(i)); } else d[k] = L; } return d; }
+async function enIncMake(base){ const b = await bkInspect(base); if(b.st==='changed') return xT('This backup file was changed or is not complete'); if((base._manifest || {}).company && base._manifest.company.id!==enCo()) return xT('This backup belongs to another company'); const now = await bkDress(await buildFullCompanyBackup()), D = enDelta(base, now); return { _backupFormat:'reckoning-books-part-v1', base:(base._manifest || {}).sum || '', at:gvNow(), company:{ id:enCo(), name:currentCompany.name }, manifest:now._manifest, D }; }
+async function enIncBack(base, part){ if(!part || part._backupFormat!=='reckoning-books-part-v1') return xT('The second file is not a small backup file'); if(((base._manifest || {}).sum || '')!==part.base) return xT('The two files do not belong together'); const d = enJoin(base, part.D); d._manifest = part.manifest; const i = await bkInspect(d); if(i.st!=='ok') return xT('The two files do not give complete books') + ': ' + i.where.join(', '); return d; }
+function enPick(n){ return new Promise(r => { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,.rbenc'; i.multiple = n > 1; i.style.display = 'none'; document.body.append(i); i.addEventListener('change', () => { r([...i.files].slice(0, n)); i.remove(); }); i.addEventListener('cancel', () => { r([]); i.remove(); }); i.click(); }); }
+async function enOpenBk(f){ if(!f) return null; if(f.size > 300e6) throw new Error(xT('This file is too large')); let d; try{ d = JSON.parse(await f.text()); }catch(e){ throw new Error(xT('This file cannot be read')); } if(d && d.format===ENC_BACKUP_MAGIC){ const p = await rbAsk(xT('This file is locked. Enter its password.'), { input:'', ok:xT('Open'), no:xT('Cancel'), type:'password' }); if(p===null) return null; d = await decryptBackupEnvelope(d, p); } return d; }
+const enDown = (o, n) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([typeof o==='string' ? o : JSON.stringify(o)], { type:'application/json' })); a.download = n; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+const enFile = s => String(s || 'books').replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 40);
+
+const enSaid = async (p, ok) => { const r = await p; if(typeof r==='string') toast(r, { type:'error', duration:9000 }); else if(r && ok) toast(xT(ok), { type:'success' }); gvDraw(); return r; };
+Object.assign(GV_DO, {
+  enTab:k => { gvUi().en = k; if(reportsSelected!=='finIntegrity' || view!=='reports') return enGo(k); gvDraw(); scrollTo(0, 0); }, enGo:k => k==='close' ? acxGo('close') : k==='sec' ? openPinnedReport('securityCentre') : k==='int' ? openPinnedReport('integrationCentre') : enGo(k),
+  enRun:() => enSaid(enCheckRun(), 'The result is kept'), enChk:k => { const x = enCheckAll().find(y => y.k===k); xpWin('en-chk', xH(x.t), bixTbl(['Entry', 'What was found'], x.L.slice(0, 300).map(y => [y.v ? gvVou(y.v) || '—' : y.l ? gvU(bixDn(ledgerOf(y.l))) : '—', gvU(y.t || '')])), { cls:'gv-win is-w' }); }, enChkCsv:() => gvCsv('Integrity', ['Check', 'Result', 'Found'], enCheckAll().map(x => [xT(x.t), xT(({ ok:'In order', bad:'Wrong', look:'Please look', na:'Not used here', wait:'Still checking', unk:'Could not be checked' })[x.st]), x.L.length])),
+  enPst:async a => { const [m, st] = a.split('~'), was = enPer(m), O = ['open', 'review', 'soft', 'hard'], up = O.indexOf(st) < O.indexOf(was) || st==='hard' || st==='soft'; let w = ''; if(up){ w = await gvAskWhy(O.indexOf(st) < O.indexOf(was) ? 'Why is the month opened again?' : 'Note for the history', EN_PST[st][1]); if(w===null) return; } const r = await enPerSet(m, st, w); if(typeof r==='string') await gvSave(); return enSaid(Promise.resolve(r), 'Saved'); },
+  enWin:m => gvOpen('ew', xT('Open {m} for a correction', { m:rbMon(m) }), [['h', 'For how many hours', 'num'], ['why', 'Reason', 'text', 200]], { h:'4' }, { ok:'Open', go:v => enWinOpen(m, v.h, v.why) }),
+  enOk:async id => { const a = enAp(id); if(!a || !(await gvAsk('Approve: {t}?', { x:{ t:a.t + (a.amt ? ' ' + fosM(a.amt) : '') }, ok:'Approve' }))) return; return enSaid(enApOk(id), 'Approved'); }, enNo:async a => { const [id, b] = a.split('~'), x = enAp(id), mine = x && x.by===(currentUser || {}).id; const w = await gvAskWhy(mine ? 'Cancel this request?' : b ? 'What has to be corrected?' : 'Why is it rejected?', mine ? 'Cancel the request' : b ? 'Send back' : 'Reject'); if(w===null) return; return enSaid(enApNo(id, w, !!b)); },
+  enAp:id => { const a = enAp(id); if(!a) return; const v = a.d && a.d.v; xpWin('en-ap', gvU(a.no), `<dl class="gv-dl"><dt>${xH('What')}</dt><dd>${gvU(a.t)}</dd><dt>${xH('Amount')}</dt><dd>${a.amt ? gvMn(a.amt) : '—'}</dd><dt>${xH('Why')}</dt><dd data-no-tr>${cosE(a.why || '—')}</dd><dt>${xH('State')}</dt><dd>${gvPill(...EN_AST[a.st])} ${a.oks.length} / ${a.need}</dd><dt>${xH('Policy')}</dt><dd>${a.pv ? xH('version {n}', { n:a.pv }) : '—'}</dd></dl>${v ? bixTbl(['Ledger', 'Debit', 'Credit'], v.entries.map(e => [gvU(enLN(e.ledgerId)), rbAmt(e.dr) ? gvMn(rbAmt(e.dr)) : '', rbAmt(e.cr) ? gvMn(rbAmt(e.cr)) : '']), { num:[1, 2] }) : a.k==='bank' ? bixTbl(['Field', 'Before', 'New'], a.d.c.map(c => [xH(({ bankAccountNumber:'Account number', bankIFSC:'IFSC', iban:'IBAN' })[c[0]]), gvU(enMask(c[1])), gvU(enMask(c[2]))])) : a.k==='pol' && a.d.rul ? bixTbl(['For', 'From amount', 'People'], a.d.rul.filter(r => r.on).map(r => [xH(EN_AK[r.k][0]), gvMn(r.from), r.n]), { num:[1, 2] }) : ''}<ul class="bix-hist">${a.h.map(h => `<li>${gvU(gvWhen(h.at))} ${xH(gvCap(h.a))} <span data-no-tr>${cosE(h.byN || '')}${h.why ? ': ' + cosE(h.why) : ''}</span></li>`).join('')}</ul>`, { cls:'gv-win' }); },
+  enPv:async id => { await approvePendingVoucher(id); gvDraw(); }, enPvN:async id => { await rejectPendingVoucher(id); gvDraw(); }, enPvB:async id => { const w = await gvAskWhy('What has to be corrected?', 'Send back'); if(w===null) return; return enSaid(enPvBack(id, w)); },
+  enPvE:id => { const p = (state.pendingVouchers || []).find(x => x.id===id); if(!p) return; gvOpen('pve', xT('Correct the entry'), [['date', 'Date', 'date'], ['narration', 'Text', 'text', 300, '', 'w'], ['L', 'Lines', 'rows', [['l', 'Ledger', 'sel', () => gvLeds()], ['dr', 'Debit', 'num'], ['cr', 'Credit', 'num']]]], { date:p.date, narration:p.narration || '', L:p.entries.map(e => ({ l:e.ledgerId, dr:e.dr || '', cr:e.cr || '' })) }, { wide:1, top:gvN('A change takes the approvals away. The entry has to be approved again.'), go:v => { const E = v.L.filter(x => x.l && (gvNum(x.dr) || gvNum(x.cr))).map(x => ({ ledgerId:x.l, dr:r2(gvNum(x.dr) || 0), cr:r2(gvNum(x.cr) || 0) })), d = r2(E.reduce((s, e) => s + e.dr, 0)), c = r2(E.reduce((s, e) => s + e.cr, 0)); if(E.length < 2 || E.some(e => isNaN(e.dr) || isNaN(e.cr)) || Math.abs(d - c) > 0.004) return xT('Debit and credit must be equal'); if(p.items && p.items.length && d!==voucherAmount(p)) return xT('This entry has items. Reject it and enter it again with the new amount.'); return enPvEdit(id, { date:v.date, narration:v.narration, entries:E }); } }); },
+  enRul:() => { const S = enS().rul, V = {}; Object.keys(EN_AK).forEach(k => { const r = S.find(x => x.k===k) || {}; V['o_' + k] = !!r.on; V['f_' + k] = r.from || ''; V['n_' + k] = String(r.n || 1); V['s_' + k] = r.sep!==0; V['d_' + k] = r.days || 7; }); gvOpen('erl', xT('Approval rules'), [...Object.keys(EN_AK).flatMap(k => [EN_AK[k][0], ['o_' + k, 'Approval needed', 'chk'], ...(EN_AK[k][1] ? [['f_' + k, 'From amount', 'num']] : []), ['n_' + k, 'How many people', 'sel', [['1', '1', 1], ['2', '2', 1], ['3', '3', 1]]], ['s_' + k, 'Not the person who asks', 'chk'], ['d_' + k, 'Valid for days', 'num']]), ['why', 'Why the policy changes', 'text', 200, '', 'w']], V, { wide:1, go:v => enRulSave(Object.keys(EN_AK).map(k => ({ k, on:v['o_' + k], from:v['f_' + k], n:v['n_' + k], sep:v['s_' + k] ? 1 : 0, days:v['d_' + k] })), v.why) }); },
+  enDl:() => gvOpen('edl', xT('Let somebody approve'), [['to', 'Person', 'sel', () => [['', 'Choose'], ...enFolk().filter(p => p.id!==currentUser.id).map(p => [p.id, p.n, 1])]], ['max', 'Up to this amount', 'num'], ['from', 'From', 'date'], ['until', 'To', 'date'], 'For', ...Object.keys(EN_AK).filter(k => EN_AK[k][1]).map(k => ['k_' + k, EN_AK[k][0], 'chk']), ['why', 'Reason', 'text', 200, '', 'w']], { from:aiToday(), until:addDays(aiToday(), 7), k_big:true }, { go:enDlSave }), enDlX:async id => { const d = enS().dl.find(x => x.id===id); if(!d || !gvMay('pol')) return; const K = rbKeep('aiBook'); d.x = gvNow(); if(await gvSave(K)) rbNoteX('access', 'Approval by another person', `${d.toN}: ended`); gvDraw(); },
+  enVid:id => { gvUi().f.enVid = id || ''; enGo('aud'); }, enHs:id => { const e = rbLogAll(false).find(x => x.id===id); if(!e) return; const s = e.after || e.before || {}, m = enHm(e), R = enDiffRows(e), show = (v, n) => v==null || v==='' ? '—' : n ? gvMn(v) : gvU(v); xpWin('en-hs', xH(EN_HA[e.action] || gvCap(e.action)), `<dl class="gv-dl"><dt>${xH('When')}</dt><dd>${gvU(gvWhen(e.at))}</dd><dt>${xH('Who')}</dt><dd>${gvU(e.byName || '—')}${m.r ? ' · ' + xH(gvCap(m.r)) : ''}</dd><dt>${xH('Record')}</dt><dd>${xH(s.type || '—')} ${e.voucherId ? gvVou(e.voucherId) : ''}<br><span data-no-tr>${cosE(s.narration || '')}</span></dd>${m.why ? `<dt>${xH('Why')}</dt><dd data-no-tr>${cosE(m.why)}</dd>` : ''}${m.ap ? `<dt>${xH('Approval')}</dt><dd data-no-tr>${cosE(m.ap)}</dd>` : ''}<dt>${xH('Where')}</dt><dd data-no-tr>${cosE(m.m || '—')}</dd><dt>${xH('Belongs together')}</dt><dd data-no-tr>${cosE(m.c || '—')}</dd><dt>${xH('Policy')}</dt><dd>${m.p ? xH('version {n}', { n:m.p }) : '—'}</dd><dt>${xH('Number')}</dt><dd data-no-tr>${cosE(e.id)}</dd><dt>${xH('Seal')}</dt><dd data-no-tr>${cosE((e.hash || '—').slice(0, 24))}</dd></dl>${e.before && e.after && e.voucherId ? bixTbl(['', 'Before', 'After'], R.map(r => [xH(r[0]), show(r[1], r[3]), show(r[2], r[3])]), { none:'No difference' }) : ''}${e.voucherId ? gvRow(gvBt('Everything about this entry', 'enVid', e.voucherId)) : ''}`, { cls:'gv-win is-w' }); },
+  enAudC:() => gvCsv('History', ['When', 'Who', 'Role', 'What', 'Record', 'Date', 'Amount', 'Text', 'Why', 'Approval', 'Number', 'Seal'], enHist(enF()).slice(0, 50000).map(e => { const s = e.after || e.before || {}, m = enHm(e); return [e.at, e.byName || '', m.r || '', xT(EN_HA[e.action] || e.action), s.type || '', s.date || '', s.total || '', s.narration || '', m.why || '', m.ap || '', e.id, e.hash || '']; })),
+  enAudX:async () => { if(!gvMay('hist')) return; let c = null; try{ c = await verifyAuditChain(); }catch(e){ console.warn(e); } const L = enHist(enF()); enDown({ format:'reckoning-books-history-v1', company:currentCompany.name, made:gvNow(), by:gvMe().byN, filter:enF(), chain:c ? { lines:c.total, sealed:c.sealed, problems:c.issues.length, last:c.head } : null, note:'Every line carries the seal of the line before it (prev) and its own (hash). The seals can be calculated again with SHA-256.', lines:L }, enFile(currentCompany.name) + '_history.json'); },
+  enKeep:() => gvOpen('ekp', xT('How long the history is kept'), [['n', 'Years', 'num', 0, 'At least 8. In India, company law asks for eight years.']], { n:String(+enS().set.keep || 8) }, { go:async v => { const n = Math.round(gvNum(v.n)); if(!(n >= 8 && n <= 99)) return xT('At least 8 years'); if(!gvMay('pol')) return false; const K = rbKeep('aiBook'); enS().set.keep = n; if(!(await gvSave(K))) return false; rbNoteX('setting', 'How long the history is kept', String(n)); return true; } }),
+  enIncN:() => gvOpen('ein', xT('Write down an incident'), [['t', 'What happened', 'text', 160, '', 'w'], ['sev', 'How bad', 'sel', EN_SV], ['d', 'Date', 'date'], ['who', 'Responsible', 'text', 80], ['note', 'Details', 'area', 0, 'Leave out passwords and customer details.', 'w']], { sev:'m', d:aiToday() }, { go:enIncNew }), enIncF:k => { const e = secEvents().find(x => x.k===k); if(!e) return; return enSaid(enIncNew({ t:xT(e.t), sev:e.s==='i' ? 'l' : e.s, d:String(e.at).slice(0, 10), note:xT(e.todo || ''), src:e.k })); },
+  enIncE:id => { const x = enS().inc.find(y => y.id===id); gvOpen('eie', x.no, [['st', 'State', 'sel', [['open', 'Open'], ['work', 'Being worked on'], ['done', 'Solved']]], ['sev', 'How bad', 'sel', EN_SV], ['who', 'Responsible', 'text', 80], ['note', 'Note', 'area', 0, '', 'w']], { st:x.st, sev:x.sev, who:x.who }, { go:v => enIncSet(id, v) }); }, enInc:id => { const x = enS().inc.find(y => y.id===id); xpWin('en-inc', gvU(x.no), `<p><b data-no-tr>${cosE(x.t)}</b> ${gvPill(...EN_IS[x.st])}</p><ul class="bix-hist">${x.notes.map(n => `<li>${gvU(gvWhen(n.at))} <span data-no-tr>${cosE(n.byN || '')}: ${cosE(n.t)}</span></li>`).join('') || `<li>${xH('No notes yet')}</li>`}</ul>`, { cls:'gv-win' }); },
+  enRt:() => enSaid(enRtRun(), 'The test is done'), enRtF:async () => { const [f] = await enPick(1); if(!f) return; let d; try{ d = await enOpenBk(f); }catch(e){ toast(e.message, { type:'error' }); return; } if(d) return enSaid(enRtRun({ d, n:f.name.slice(0, 80) }), 'The test is done'); }, enRtS:id => { const t = enS().rt.find(x => x.id===id); xpWin('en-rt', xH('Recovery test'), bixTbl(['What', 'In the books', 'In the copy', ''], t.R.map(r => [xH(EN_RN[r[0]] || r[0]), gvU(r[1]), gvU(r[2]), r[3] ? gvPill('ok', 'Same') : gvPill('bad', 'Different')]), { num:[1, 2] }), { cls:'gv-win is-w' }); },
+  enIncB:async () => { const [f] = await enPick(1); if(!f) return; try{ const d = await enOpenBk(f); if(!d) return; const r = await enIncMake(d); if(typeof r==='string') return toast(r, { type:'error', duration:9000 }); const p = await rbAsk(xT('Choose a password for the small file. Leave it empty for no lock.'), { input:'', ok:xT('Download'), no:xT('Cancel'), type:'password' }); if(p===null) return; enDown(p ? await encryptBackupEnvelope(r, p) : r, enFile(currentCompany.name) + '_part_' + aiToday() + (p ? '.rbenc' : '.json')); rbNote('backup', p ? 'Locked backup downloaded' : 'Backup downloaded without a password', 'only what is new'); }catch(e){ toast(e.message || xT('This file cannot be read'), { type:'error' }); } },
+  enIncJ:async () => { const F = await enPick(2); if(F.length!==2) return toast(xT('Choose both files: the full backup and the small one'), { type:'error' }); try{ const a = await enOpenBk(F[0]), b = await enOpenBk(F[1]); if(!a || !b) return; const [base, part] = a._backupFormat==='reckoning-books-part-v1' ? [b, a] : [a, b], r = await enIncBack(base, part); if(typeof r==='string') return toast(r, { type:'error', duration:9000 }); enDown(r, enFile(currentCompany.name) + '_Backup_joined.json'); toast(xT('The file is complete. Restore it under Backup and restore.'), { type:'success' }); }catch(e){ toast(e.message, { type:'error' }); } }
+});
+const EN_RN = Object.fromEntries(BK_LISTS_SAID.map(x => [x[0], x[1]])), enF = () => { const f = gvUi().f; return { q:f.enq, from:f.enA, to:f.enB, who:f.enW, act:f.enK, vid:f.enVid }; }, enMask = s => { const t = String(s || ''); return !t ? '—' : t.length < 5 ? t : '•••• ' + t.slice(-4); };
+REPORT_CARDS.push({ id:'finIntegrity', icon:'fact_check', title:'Financial Integrity Centre', desc:'Checks of the books, locked months, approvals, history, incidents and recovery tests in one place.', group:'Compliance & Data Quality' });
+gvCmds = (o => function(){ return o.apply(this, arguments).concat([['encheck', 'Financial Integrity Centre', 'Checks, locked months, approvals and history', 'integrity audit check lock period incident recovery control', 'grid', () => deskAllowed('reports'), () => enGo('chk')], ['enap', 'Approvals', 'Requests that wait and the rules', 'approve maker checker limit delegate', 'grid', () => deskAllowed('reports'), () => enGo('ap')], ['enper', 'Locked months', 'Open, review, soft lock, hard lock', 'period close lock reopen month', 'grid', () => deskAllowed('reports'), () => enGo('per')], ['enaud', 'History of the books', 'Who changed what, and why', 'audit trail log who changed', 'grid', () => deskAllowed('reports'), () => enGo('aud')]]); })(gvCmds);
+reportSecurityCentre = (o => function(){ const h = o.apply(this, arguments), m = '<div id="securityBody" class="sc">'; return h.replace(m, () => m + `<div class="gv-bts" data-agent-noexport="1">${gvBt('Financial Integrity Centre', 'enGo', 'chk')}${gvBt('Approvals', 'enGo', 'ap')}${gvBt('Incidents', 'enGo', 'inc')}</div>`); })(reportSecurityCentre);
+
+/* ---------- a second copy of the history ----------
+   With the new database rules every line of the history also gets a short record of its own (who, when, what, its seal) that nobody can
+   change or remove in the app. Switched on by hand for one company, and only when the database accepts it. Without it nothing changes. */
+const SRV = { bad:'', q:new Map(), busy:null }, srvEv = cid => db.collection('companies').doc(cid).collection('events'), srvId = e => String(e.id).replace(/[^\w-]/g, '_').slice(0, 120);
+const srvRec = e => ({ v:1, by:currentUser.id, at:firebase.firestore.FieldValue.serverTimestamp(), a:String(e.action || '').slice(0, 40), ref:String(e.voucherId || '').slice(0, 160), h:e.hash, p:String(e.prev || '').slice(0, 64) });
+function srvPush(){ if(SRV.busy) return SRV.busy; const cid = enCo(); return SRV.busy = (async () => { for(const [k, e] of [...SRV.q]){ if(e.cid!==cid || enCo()!==cid) { if(e.cid!==enCo()) SRV.q.delete(k); continue; } if(!e.e.hash) continue; try{ await srvEv(cid).doc(k).set(srvRec(e.e)); SRV.q.delete(k); SRV.bad = ''; }catch(x){ if(/permission|denied/i.test(String(x && (x.code || x.message)))){ const there = await srvEv(cid).doc(k).get().then(d => d.exists, () => false); if(there){ SRV.q.delete(k); continue; } SRV.bad = k; } break; } } })().finally(() => { SRV.busy = null; }); }
+sealAuditEntryAndSave = (o => function(entry){ const r = o.apply(this, arguments), cid = enCo(); if(cid && enS().set.ev==='on' && entry && entry.id){ SRV.q.set(srvId(entry), { cid, e:entry }); Promise.resolve(r).then(srvPush).catch(e => console.warn('history copy', e)); } return r; })(sealAuditEntryAndSave);
+async function srvOn(){ if(!gvMay('pol')) return false; const cid = enCo(), id = 'start_' + Date.now(); try{ await srvEv(cid).doc(id).set({ v:1, by:currentUser.id, at:firebase.firestore.FieldValue.serverTimestamp(), a:'start', ref:'', h:'0'.repeat(64), p:'' }); }catch(e){ return xT('The database does not accept it yet. The new rules are not published. Nothing was changed.'); }
+  let safe = false; try{ await srvEv(cid).doc(id).update({ a:'x' }); }catch(e){ safe = true; } if(!safe) return xT('The database would let people change these lines. It stays off until the new rules are published.'); const K = rbKeep('aiBook'); enS().set.ev = 'on'; enS().set.evAt = gvNow(); if(!(await gvSave(K))) return false; rbNoteX('setting', 'Second copy of the history', 'on'); return true; }
+async function srvCompare(){ const cid = enCo(), from = enS().set.evAt || '', s = await srvEv(cid).orderBy('at', 'desc').limit(1000).get(), M = new Map(s.docs.map(d => [d.id, d.data()])), L = rbLogAll(false), have = new Map(L.map(e => [srvId(e), e])), out = []; M.forEach((v, k) => { if(v.a==='start') return; const e = have.get(k); if(!e) out.push({ k, why:'This line is missing in the history' }); else if(e.hash!==v.h) out.push({ k, why:'This line was changed in the history' }); }); L.forEach(e => { const k = srvId(e); if(e.at > from && !M.has(k) && s.docs.length < 1000 && !SRV.q.has(k)) out.push({ k, why:'This line has no second copy' }); }); return { n:M.size, bad:out }; }
+Object.assign(GV_DO, { enEvOn:() => enSaid(srvOn(), 'Switched on'), enEvC:async () => { try{ const r = await srvCompare(); xpWin('en-ev', xH('Second copy of the history'), r.bad.length ? bixTbl(['Line', 'What is wrong'], r.bad.slice(0, 200).map(x => [gvU(x.k), xH(x.why)])) : gvN('{n} lines were compared. They agree.', { n:r.n }), { cls:'gv-win' }); }catch(e){ toast(xT('The second copy could not be read'), { type:'error' }); } } });
+/* ---------- the words of the pages above, in the same two lists as before: a pair of languages is fetched only when it is used ---------- */
+const GV_TH2 = [
+["In review","சரிபார்ப்பில்","जाँच में"],
+["Soft lock","மென் பூட்டு","नरम लॉक"],
+["Hard lock","உறுதியான பூட்டு","पक्का लॉक"],
+["Choose the month","மாதத்தைத் தேர்வு செய்யவும்","महीना चुनें"],
+["Nothing changes","எதுவும் மாறவில்லை","कुछ नहीं बदलता"],
+["This month is before the lock date in the company settings. Change the lock date there first.","இந்த மாதம் நிறுவன அமைப்பில் உள்ள பூட்டு தேதிக்கு முந்தையது. முதலில் அங்கே பூட்டு தேதியை மாற்றவும்.","यह महीना कंपनी सेटिंग की लॉक तारीख से पहले का है। पहले वहाँ लॉक तारीख बदलें।"],
+["Open {m} again","{m} மீண்டும் திற","{m} फिर खोलें"],
+["Only a soft lock can be opened for a correction","மென் பூட்டை மட்டுமே திருத்தத்திற்காகத் திறக்க முடியும்","सुधार के लिए केवल नरम लॉक खोला जा सकता है"],
+["Month closed","மாதம் மூடப்பட்டது","महीना बंद"],
+["Why is the month opened again?","மாதம் ஏன் மீண்டும் திறக்கப்படுகிறது?","महीना फिर क्यों खोला जा रहा है?"],
+["This month is locked","இந்த மாதம் பூட்டப்பட்டுள்ளது","यह महीना लॉक है"],
+["this step was recorded already","இந்தப் படி ஏற்கனவே பதிவாகியுள்ளது","यह कदम पहले ही दर्ज है"],
+["Large entries","பெரிய பதிவுகள்","बड़ी एंट्रियाँ"],
+["Journal entries","ஜர்னல் பதிவுகள்","जर्नल एंट्रियाँ"],
+["Entries an assistant prepared","உதவியாளர் தயாரித்த பதிவுகள்","सहायक की तैयार एंट्रियाँ"],
+["Corrections in production","உற்பத்தித் திருத்தங்கள்","उत्पादन में सुधार"],
+["Stock written off or taken out","தள்ளுபடி செய்த அல்லது வெளியே எடுத்த சரக்கு","बट्टे खाते या निकाला गया स्टॉक"],
+["Bank details of a supplier","வழங்குநரின் வங்கி விவரங்கள்","सप्लायर का बैंक विवरण"],
+["Payment lists","கட்டணப் பட்டியல்கள்","भुगतान सूचियाँ"],
+["Opening a closed month","மூடிய மாதத்தைத் திறத்தல்","बंद महीना खोलना"],
+["Policies and approval rules","கொள்கைகளும் ஒப்புதல் விதிகளும்","नीतियाँ और मंज़ूरी के नियम"],
+["To be corrected","திருத்த வேண்டும்","सुधारना है"],
+["Approved. Do the step once more and it goes through.","ஒப்புதல் கிடைத்தது. அதே படியை மீண்டும் செய்யவும், அது நிறைவேறும்.","मंज़ूर। वही कदम फिर करें, वह पूरा हो जाएगा।"],
+["This needs an approval. The request {n} was sent.","இதற்கு ஒப்புதல் தேவை. கோரிக்கை {n} அனுப்பப்பட்டது.","इसके लिए मंज़ूरी चाहिए। अनुरोध {n} भेजा गया।"],
+["This request is not waiting any more","இந்தக் கோரிக்கை இனி காத்திருப்பில் இல்லை","यह अनुरोध अब प्रतीक्षा में नहीं है"],
+["The person who asked cannot approve","கேட்டவரே ஒப்புதல் அளிக்க முடியாது","माँगने वाला खुद मंज़ूरी नहीं दे सकता"],
+["You approved this already. Another person is needed.","நீங்கள் ஏற்கனவே ஒப்புதல் அளித்துவிட்டீர்கள். இன்னொருவர் தேவை.","आप पहले ही मंज़ूरी दे चुके हैं। एक और व्यक्ति चाहिए।"],
+["The content changed after the request. It has to be asked again.","கோரிக்கைக்குப் பின் உள்ளடக்கம் மாறியுள்ளது. மீண்டும் கேட்க வேண்டும்.","अनुरोध के बाद सामग्री बदल गई। फिर से माँगना होगा।"],
+["This ledger does not exist any more","இந்த லெட்ஜர் இப்போது இல்லை","यह लेजर अब नहीं है"],
+["This request is older than the rule allows. It has to be handed in again.","இந்தக் கோரிக்கை விதி அனுமதிக்கும் காலத்தைக் கடந்துவிட்டது. மீண்டும் சமர்ப்பிக்க வேண்டும்.","यह अनुरोध नियम की समय सीमा से पुराना है। इसे फिर देना होगा।"],
+["Approved by {n} of {m}. Another person is needed.","{m} பேரில் {n} பேர் ஒப்புதல் அளித்தனர். இன்னொருவர் தேவை.","{m} में से {n} ने मंज़ूरी दी। एक और व्यक्ति चाहिए।"],
+["Bank details of {n}","{n} வங்கி விவரங்கள்","{n} का बैंक विवरण"],
+["Take {q} of {n} out of stock","{n} {q} சரக்கிலிருந்து எடு","{n} का {q} स्टॉक से निकालें"],
+["You are the only person here who can approve. Add a second approver first, or allow one person.","இங்கே ஒப்புதல் அளிக்கக்கூடியவர் நீங்கள் மட்டுமே. முதலில் இரண்டாவது ஒப்புதலாளரைச் சேர்க்கவும், அல்லது ஒருவரே போதும் என அனுமதிக்கவும்.","यहाँ केवल आप मंज़ूरी दे सकते हैं। पहले दूसरा मंज़ूरी देने वाला जोड़ें, या एक व्यक्ति की अनुमति दें।"],
+["Approval rules","ஒப்புதல் விதிகள்","मंज़ूरी के नियम"],
+["Choose the person","நபரைத் தேர்வு செய்யவும்","व्यक्ति चुनें"],
+["Enter the largest amount","அதிகபட்சத் தொகையை உள்ளிடவும்","सबसे बड़ी राशि भरें"],
+["Three months at the most","அதிகபட்சம் மூன்று மாதங்கள்","ज़्यादा से ज़्यादा तीन महीने"],
+["Choose at least one kind","குறைந்தது ஒரு வகையைத் தேர்வு செய்யவும்","कम से कम एक प्रकार चुनें"],
+["Approval by another person","மற்றொருவரின் ஒப்புதல்","दूसरे व्यक्ति की मंज़ूरी"],
+["Sealed again","மீண்டும் முத்திரையிடப்பட்டது","फिर से सील किया"],
+["Setting","அமைப்பு","सेटिंग"],
+["Recovery test","மீட்புச் சோதனை","रिकवरी जाँच"],
+["Incident","சம்பவம்","घटना"],
+["Integration","இணைப்பு","इंटीग्रेशन"],
+["Every entry has equal sides","ஒவ்வொரு பதிவின் இரு பக்கமும் சமம்","हर एंट्री के दोनों पक्ष बराबर हैं"],
+["Every ledger that is used exists","பயன்படும் ஒவ்வொரு லெட்ஜரும் உள்ளது","इस्तेमाल होने वाला हर लेजर मौजूद है"],
+["The trial balance is zero","இருப்புச் சோதனை பூஜ்ஜியம்","ट्रायल बैलेंस शून्य है"],
+["The Balance Sheet agrees","இருப்புநிலைக் குறிப்பு ஒத்துப்போகிறது","बैलेंस शीट मेल खाती है"],
+["No entry is there twice","எந்தப் பதிவும் இருமுறை இல்லை","कोई एंट्री दो बार नहीं है"],
+["No supplier invoice is there twice","வழங்குநர் பில் எதுவும் இருமுறை இல்லை","सप्लायर का कोई बिल दो बार नहीं है"],
+["Stock value and ledgers agree","சரக்கு மதிப்பும் லெட்ஜர்களும் ஒத்துப்போகின்றன","स्टॉक का मूल्य और लेजर मेल खाते हैं"],
+["No stock is below zero","எந்தச் சரக்கும் பூஜ்ஜியத்திற்குக் கீழ் இல்லை","कोई स्टॉक शून्य से नीचे नहीं है"],
+["Places add up to the stock","இடங்களின் கூட்டுத்தொகை சரக்குக்குச் சமம்","जगहों का जोड़ स्टॉक के बराबर है"],
+["No serial number is there twice","எந்த வரிசை எண்ணும் இருமுறை இல்லை","कोई सीरियल नंबर दो बार नहीं है"],
+["Work in progress agrees","நடப்பு வேலை ஒத்துப்போகிறது","चालू काम मेल खाता है"],
+["Production steps have their entries","உற்பத்திப் படிகளுக்குப் பதிவுகள் உள்ளன","उत्पादन के कदमों की एंट्रियाँ हैं"],
+["Foreign amounts and rates agree","வெளிநாட்டுத் தொகைகளும் விகிதங்களும் ஒத்துப்போகின்றன","विदेशी राशि और दरें मेल खाती हैं"],
+["No bank line is used twice","எந்த வங்கி வரியும் இருமுறை பயன்படவில்லை","बैंक की कोई पंक्ति दो बार इस्तेमाल नहीं हुई"],
+["Reversals cancel out","திரும்பப் பெற்றவை சமன் ஆகின்றன","वापसी की एंट्रियाँ बराबर होती हैं"],
+["Nothing changed in locked months","பூட்டிய மாதங்களில் எதுவும் மாறவில்லை","लॉक महीनों में कुछ नहीं बदला"],
+["Nothing was posted without its approval","ஒப்புதல் இல்லாமல் எதுவும் பதிவாகவில்லை","बिना मंज़ूरी कुछ दर्ज नहीं हुआ"],
+["No automation is stuck","எந்தத் தானியக்கமும் சிக்கவில்லை","कोई ऑटोमेशन अटका नहीं है"],
+["Branches agree with each other","கிளைகள் ஒன்றோடொன்று ஒத்துப்போகின்றன","शाखाएँ आपस में मेल खाती हैं"],
+["The history is complete","வரலாறு முழுமையாக உள்ளது","इतिहास पूरा है"],
+["The opening balances differ by {a}","தொடக்க இருப்புகளில் {a} வித்தியாசம்","शुरुआती बैलेंस में {a} का अंतर है"],
+["Item list {a}, ledgers {b}","பொருள் பட்டியல் {a}, லெட்ஜர்கள் {b}","आइटम सूची {a}, लेजर {b}"],
+["{n} entries were changed outside the app","{n} பதிவுகள் செயலிக்கு வெளியே மாற்றப்பட்டன","{n} एंट्रियाँ ऐप के बाहर बदली गईं"],
+["Being worked on","வேலை நடக்கிறது","काम चल रहा है"],
+["Solved","தீர்க்கப்பட்டது","सुलझा"],
+["Write how it was solved","எப்படித் தீர்க்கப்பட்டது என எழுதவும்","कैसे सुलझा, लिखें"],
+["Integrity","நம்பகத்தன்மை","सटीकता"],
+["Periods","காலங்கள்","अवधियाँ"],
+["Incidents","சம்பவங்கள்","घटनाएँ"],
+["Recovery","மீட்பு","रिकवरी"],
+["Controls","கட்டுப்பாடுகள்","नियंत्रण"],
+["Please look","பார்க்கவும்","कृपया देखें"],
+["Not used here","இங்கே பயன்படவில்லை","यहाँ इस्तेमाल नहीं"],
+["Still checking","இன்னும் சரிபார்க்கிறது","अभी जाँच हो रही है"],
+["Could not be checked","சரிபார்க்க முடியவில்லை","जाँच नहीं हो सकी"],
+["Look at these first","முதலில் இவற்றைப் பார்க்கவும்","पहले इन्हें देखें"],
+["Not used or not known","பயன்படவில்லை அல்லது தெரியவில்லை","इस्तेमाल नहीं या पता नहीं"],
+["Checks of the books","கணக்குகளின் சரிபார்ப்புகள்","बही की जाँच"],
+["Each check uses the same calculation as the page it belongs to. Nothing is corrected by itself. These checks are no certificate of an audit.","ஒவ்வொரு சரிபார்ப்பும் அதற்குரிய பக்கத்தின் கணக்கீட்டையே பயன்படுத்துகிறது. எதுவும் தானாகத் திருத்தப்படாது. இவை தணிக்கைச் சான்றிதழ் அல்ல.","हर जाँच वही गणना इस्तेमाल करती है जो उसके पेज पर है। कुछ भी अपने आप नहीं सुधरता। ये जाँच ऑडिट का प्रमाण पत्र नहीं है।"],
+["Check and keep the result","சரிபார்த்து முடிவைச் சேமி","जाँचें और नतीजा रखें"],
+["Earlier results","முந்தைய முடிவுகள்","पिछले नतीजे"],
+["Months of the year","ஆண்டின் மாதங்கள்","साल के महीने"],
+["Open for a correction until {t}","{t} வரை திருத்தத்திற்குத் திறந்துள்ளது","{t} तक सुधार के लिए खुला"],
+["Lock date of the company","நிறுவனத்தின் பூட்டு தேதி","कंपनी की लॉक तारीख"],
+["Start review","சரிபார்ப்பைத் தொடங்கு","जाँच शुरू करें"],
+["Back to open","மீண்டும் திறந்த நிலைக்கு","वापस खुला करें"],
+["Open for a correction","திருத்தத்திற்குத் திற","सुधार के लिए खोलें"],
+["Back to soft lock","மீண்டும் மென் பூட்டுக்கு","वापस नरम लॉक"],
+["Soft lock: nobody can change the month, but an approver can open it for some hours. Hard lock: it has to be opened again with a reason. Both also hold for imports, repeating entries, payroll, stock, production, bank matching and reversals.","மென் பூட்டு: யாரும் மாதத்தை மாற்ற முடியாது, ஆனால் ஒப்புதலாளர் சில மணி நேரம் திறக்கலாம். உறுதியான பூட்டு: காரணத்துடன் மீண்டும் திறக்க வேண்டும். இறக்குமதி, தொடர் பதிவுகள், சம்பளம், சரக்கு, உற்பத்தி, வங்கி ஒப்பீடு, திரும்பப் பெறுதல் ஆகியவற்றுக்கும் இவை பொருந்தும்.","नरम लॉक: कोई महीना नहीं बदल सकता, पर मंज़ूरी देने वाला कुछ घंटों के लिए खोल सकता है। पक्का लॉक: कारण देकर फिर खोलना होता है। दोनों इम्पोर्ट, दोहराने वाली एंट्री, वेतन, स्टॉक, उत्पादन, बैंक मिलान और वापसी पर भी लागू हैं।"],
+["What happened with the months","மாதங்களுக்கு என்ன நடந்தது","महीनों के साथ क्या हुआ"],
+["Nothing was changed yet","இன்னும் எதுவும் மாற்றப்படவில்லை","अभी कुछ नहीं बदला"],
+["Asked by","கேட்டவர்","किसने माँगा"],
+["No request is open","திறந்த கோரிக்கை எதுவும் இல்லை","कोई अनुरोध खुला नहीं है"],
+["Entries that wait","காத்திருக்கும் பதிவுகள்","प्रतीक्षा वाली एंट्रियाँ"],
+["Correct","திருத்து","सुधारें"],
+["From amount","இந்தத் தொகை முதல்","राशि से"],
+["Another person than the one who asks","கேட்பவர் அல்லாத வேறொருவர்","माँगने वाले से अलग व्यक्ति"],
+["Valid for","செல்லுபடி காலம்","कब तक मान्य"],
+["All rules are off until you switch them on, and nothing changed for this company. An approval is for exactly one content: another amount, ledger or date needs a new one. It works once.","நீங்கள் இயக்கும் வரை எல்லா விதிகளும் அணைந்திருக்கும், இந்த நிறுவனத்தில் எதுவும் மாறவில்லை. ஒப்புதல் ஒரே உள்ளடக்கத்திற்கு மட்டுமே: தொகை, லெட்ஜர் அல்லது தேதி மாறினால் புதிய ஒப்புதல் தேவை. அது ஒருமுறை மட்டுமே செல்லும்.","जब तक आप चालू न करें, सभी नियम बंद हैं, और इस कंपनी में कुछ नहीं बदला। मंज़ूरी ठीक एक ही सामग्री के लिए है: दूसरी राशि, लेजर या तारीख के लिए नई चाहिए। वह एक बार चलती है।"],
+["The app checks this. Who may write to the database is decided by the database rules, so this is no protection against somebody with own access to the database.","இதைச் செயலி சரிபார்க்கிறது. தரவுத்தளத்தில் யார் எழுதலாம் என்பதைத் தரவுத்தள விதிகள் தீர்மானிக்கின்றன. எனவே தரவுத்தளத்திற்கு நேரடி அணுகல் உள்ளவரிடமிருந்து இது பாதுகாக்காது.","यह जाँच ऐप करता है। डेटाबेस में कौन लिख सकता है, यह डेटाबेस के नियम तय करते हैं। इसलिए जिसके पास डेटाबेस की सीधी पहुँच है, उससे यह सुरक्षा नहीं देता।"],
+["Change the rules","விதிகளை மாற்று","नियम बदलें"],
+["Who may approve for somebody else","மற்றவருக்காக யார் ஒப்புதல் அளிக்கலாம்","दूसरे की ओर से कौन मंज़ूरी दे सकता है"],
+["Up to","வரை","तक"],
+["Given by","வழங்கியவர்","किसने दिया"],
+["Nobody","யாரும் இல்லை","कोई नहीं"],
+["Only a person who can already work in this company can be chosen. It ends by itself.","இந்த நிறுவனத்தில் ஏற்கனவே வேலை செய்யக்கூடியவரை மட்டுமே தேர்வு செய்யலாம். அது தானாக முடிவடையும்.","केवल वही चुना जा सकता है जो इस कंपनी में पहले से काम कर सकता है। यह अपने आप खत्म होता है।"],
+["Let somebody approve","ஒருவருக்கு ஒப்புதல் உரிமை கொடு","किसी को मंज़ूरी का हक दें"],
+["Who did what","யார் என்ன செய்தார்","किसने क्या किया"],
+["Show everything again","மீண்டும் அனைத்தையும் காட்டு","फिर सब दिखाएँ"],
+["Nothing fits","பொருந்துவது எதுவும் இல்லை","कुछ मेल नहीं खाता"],
+["{n} problems were found in the chain of the history. The Security Centre shows them.","வரலாற்றுச் சங்கிலியில் {n} சிக்கல்கள் உள்ளன. பாதுகாப்பு மையம் அவற்றைக் காட்டும்.","इतिहास की कड़ी में {n} समस्याएँ मिलीं। सुरक्षा केंद्र उन्हें दिखाता है।"],
+["The chain of the history is complete: no line was changed or taken out.","வரலாற்றுச் சங்கிலி முழுமையாக உள்ளது: எந்த வரியும் மாற்றப்படவோ எடுக்கப்படவோ இல்லை.","इतिहास की कड़ी पूरी है: कोई पंक्ति बदली या हटाई नहीं गई।"],
+["The chain of the history is still being checked.","வரலாற்றுச் சங்கிலி இன்னும் சரிபார்க்கப்படுகிறது.","इतिहास की कड़ी की जाँच अभी चल रही है।"],
+["Every line is joined to the one before it, so a change is noticed. Somebody with full access to the database could still replace the whole history. A fingerprint kept outside the app, or the database rules for the history, close that gap.","ஒவ்வொரு வரியும் முந்தைய வரியுடன் இணைக்கப்பட்டுள்ளதால் மாற்றம் கண்டறியப்படும். தரவுத்தளத்தின் முழு அணுகல் உள்ளவர் முழு வரலாற்றையும் மாற்றிவிட முடியும். செயலிக்கு வெளியே வைத்த கைரேகை அல்லது வரலாற்றுக்கான தரவுத்தள விதிகள் அந்த இடைவெளியை மூடும்.","हर पंक्ति पिछली से जुड़ी है, इसलिए बदलाव पकड़ में आता है। जिसके पास डेटाबेस की पूरी पहुँच है, वह पूरा इतिहास बदल सकता है। ऐप के बाहर रखा फिंगरप्रिंट या इतिहास के डेटाबेस नियम यह कमी दूर करते हैं।"],
+["File for the auditor","தணிக்கையாளருக்கான கோப்பு","ऑडिटर के लिए फ़ाइल"],
+["How long the history is kept","வரலாறு எவ்வளவு காலம் வைக்கப்படும்","इतिहास कितने समय रखा जाता है"],
+["{n} years. The app never deletes history.","{n} ஆண்டுகள். செயலி வரலாற்றை ஒருபோதும் நீக்காது.","{n} साल। ऐप इतिहास कभी नहीं हटाता।"],
+["How bad","எவ்வளவு தீவிரம்","कितना गंभीर"],
+["Responsible","பொறுப்பாளர்","ज़िम्मेदार"],
+["Work on it","வேலை செய்","इस पर काम करें"],
+["No incident is open","திறந்த சம்பவம் எதுவும் இல்லை","कोई घटना खुली नहीं है"],
+["Write down an incident","சம்பவத்தைப் பதிவு செய்","घटना लिखें"],
+["Noticed by the app","செயலி கவனித்தவை","ऐप ने देखा"],
+["Make an incident","சம்பவமாகப் பதிவு செய்","घटना बनाएँ"],
+["Only what this company’s own records show. Attacks from outside are recorded by the hosting service, not here.","இந்த நிறுவனத்தின் பதிவுகள் காட்டுவது மட்டுமே. வெளியிலிருந்து வரும் தாக்குதல்களை ஹோஸ்டிங் சேவை பதிவு செய்கிறது, இங்கே அல்ல.","केवल वही जो इस कंपनी के रिकॉर्ड दिखाते हैं। बाहर के हमले होस्टिंग सेवा दर्ज करती है, यहाँ नहीं।"],
+["No backup is on record","காப்புப் பிரதி எதுவும் பதிவில் இல்லை","कोई बैकअप दर्ज नहीं है"],
+["Could be lost","இழக்கக்கூடியது","खो सकता है"],
+["{n} hours of work","{n} மணி நேர வேலை","{n} घंटे का काम"],
+["Time since the last backup","கடைசி காப்புப் பிரதிக்குப் பின் கடந்த நேரம்","पिछले बैकअप के बाद का समय"],
+["Time to restore","மீட்க ஆகும் நேரம்","वापस लाने का समय"],
+["Measured in the last test","கடைசிச் சோதனையில் அளந்தது","पिछली जाँच में नापा गया"],
+["Not measured yet","இன்னும் அளக்கவில்லை","अभी नापा नहीं"],
+["Last test","கடைசிச் சோதனை","पिछली जाँच"],
+["Test a restore","மீட்பைச் சோதி","रिस्टोर की जाँच"],
+["The books are written into a backup file, read back into a separate copy in memory and compared: number of records, trial balance, Balance Sheet, stock, batches, orders, work in progress, approvals and history. Your real books are not touched.","கணக்குகள் காப்புப் கோப்பில் எழுதப்பட்டு, நினைவகத்தில் தனி நகலாக மீண்டும் படிக்கப்பட்டு ஒப்பிடப்படும்: பதிவுகளின் எண்ணிக்கை, இருப்புச் சோதனை, இருப்புநிலைக் குறிப்பு, சரக்கு, தொகுதிகள், ஆர்டர்கள், நடப்பு வேலை, ஒப்புதல்கள், வரலாறு. உங்கள் உண்மையான கணக்குகள் தொடப்படாது.","बही एक बैकअप फ़ाइल में लिखी जाती है, मेमोरी में अलग कॉपी में वापस पढ़ी जाती है और मिलाई जाती है: रिकॉर्ड की संख्या, ट्रायल बैलेंस, बैलेंस शीट, स्टॉक, बैच, ऑर्डर, चालू काम, मंज़ूरियाँ और इतिहास। आपकी असली बही को छुआ नहीं जाता।"],
+["Compared","ஒப்பிட்டது","मिलाया गया"],
+["{n} differences","{n} வித்தியாசங்கள்","{n} अंतर"],
+["No test yet","இன்னும் சோதனை இல்லை","अभी कोई जाँच नहीं"],
+["Test now","இப்போது சோதி","अभी जाँचें"],
+["Test a backup file","காப்புப் கோப்பைச் சோதி","बैकअप फ़ाइल जाँचें"],
+["Only what is new since the last full backup","கடைசி முழு காப்புக்குப் பின் புதியவை மட்டும்","पिछले पूरे बैकअप के बाद का नया ही"],
+["Choose your last full backup. The app makes a small file with only the records that were added, changed or taken out since then. To go back, both files are put together again.","கடைசி முழு காப்பைத் தேர்வு செய்யவும். அதன் பின் சேர்த்த, மாற்றிய, எடுத்த பதிவுகளை மட்டும் கொண்ட சிறிய கோப்பை செயலி உருவாக்கும். மீட்க இரு கோப்புகளும் மீண்டும் ஒன்று சேர்க்கப்படும்.","अपना पिछला पूरा बैकअप चुनें। ऐप एक छोटी फ़ाइल बनाता है जिसमें केवल तब से जोड़े, बदले या हटाए गए रिकॉर्ड हैं। वापस जाने के लिए दोनों फ़ाइलें फिर जोड़ी जाती हैं।"],
+["Make a small file","சிறிய கோப்பை உருவாக்கு","छोटी फ़ाइल बनाएँ"],
+["Put two files together","இரு கோப்புகளை ஒன்று சேர்","दो फ़ाइलें जोड़ें"],
+["Locked months","பூட்டிய மாதங்கள்","लॉक महीने"],
+["People who may approve for somebody else","மற்றவருக்காக ஒப்புதல் அளிக்கக்கூடியவர்கள்","दूसरे की ओर से मंज़ूरी देने वाले"],
+["Stopped","நிறுத்தப்பட்டது","रोका गया"],
+["Allow again","மீண்டும் அனுமதி","फिर अनुमति दें"],
+["Policy of the assistants","உதவியாளர்களின் கொள்கை","सहायकों की नीति"],
+["As delivered","வழங்கியபடி","जैसा मिला"],
+["A second copy of the history that nobody can change in the app","செயலியில் யாரும் மாற்ற முடியாத வரலாற்றின் இரண்டாம் நகல்","इतिहास की दूसरी कॉपी जिसे ऐप में कोई नहीं बदल सकता"],
+["Needs the new database rules. The owner of The Reckoning Books publishes them.","புதிய தரவுத்தள விதிகள் தேவை. The Reckoning Books உரிமையாளர் அவற்றை வெளியிடுவார்.","डेटाबेस के नए नियम चाहिए। The Reckoning Books के मालिक उन्हें प्रकाशित करते हैं।"],
+["Try to switch on","இயக்க முயற்சி செய்","चालू करके देखें"],
+["Checks by a server","சேவையகத்தின் சரிபார்ப்பு","सर्वर की जाँच"],
+["Not installed","நிறுவப்படவில்லை","इंस्टॉल नहीं है"],
+["Until then the app checks every step. That is no protection against somebody with own access to the database.","அதுவரை ஒவ்வொரு படியையும் செயலி சரிபார்க்கிறது. தரவுத்தளத்திற்கு நேரடி அணுகல் உள்ளவரிடமிருந்து அது பாதுகாக்காது.","तब तक हर कदम की जाँच ऐप करता है। जिसके पास डेटाबेस की सीधी पहुँच है, उससे यह सुरक्षा नहीं देता।"],
+["Controls of this company","இந்த நிறுவனத்தின் கட்டுப்பாடுகள்","इस कंपनी के नियंत्रण"],
+["What your role may do","உங்கள் பங்கு என்ன செய்யலாம்","आपकी भूमिका क्या कर सकती है"],
+["The roles are the ones the app always had. Nobody got a new right.","பங்குகள் செயலியில் எப்போதும் இருந்தவையே. யாருக்கும் புதிய உரிமை கிடைக்கவில்லை.","भूमिकाएँ वही हैं जो ऐप में हमेशा थीं। किसी को नया अधिकार नहीं मिला।"],
+["The database refused a line","தரவுத்தளம் ஒரு வரியை மறுத்தது","डेटाबेस ने एक पंक्ति ठुकराई"],
+["The history is protected","வரலாறு பாதுகாக்கப்பட்டுள்ளது","इतिहास सुरक्षित है"],
+["Not switched on","இயக்கப்படவில்லை","चालू नहीं है"],
+["Financial Integrity Centre","நிதி நம்பகத்தன்மை மையம்","वित्तीय सटीकता केंद्र"],
+["Balance of every ledger","ஒவ்வொரு லெட்ஜரின் இருப்பு","हर लेजर का बैलेंस"],
+["Stock quantity","சரக்கு அளவு","स्टॉक की मात्रा"],
+["Stock of every item","ஒவ்வொரு பொருளின் சரக்கு","हर आइटम का स्टॉक"],
+["Production steps","உற்பத்திப் படிகள்","उत्पादन के कदम"],
+["Years in the archive","காப்பகத்தில் உள்ள ஆண்டுகள்","आर्काइव के साल"],
+["Fresh copy of these books","இந்தக் கணக்குகளின் புதிய நகல்","इस बही की ताज़ा कॉपी"],
+["The file is complete and unchanged","கோப்பு முழுமையாகவும் மாறாமலும் உள்ளது","फ़ाइल पूरी है और बदली नहीं गई"],
+["This backup file was changed or is not complete","இந்தக் காப்புக் கோப்பு மாற்றப்பட்டது அல்லது முழுமையாக இல்லை","यह बैकअप फ़ाइल बदली गई है या पूरी नहीं है"],
+["This backup belongs to another company","இந்தக் காப்பு வேறு நிறுவனத்துடையது","यह बैकअप दूसरी कंपनी का है"],
+["The second file is not a small backup file","இரண்டாவது கோப்பு சிறிய காப்புக் கோப்பு அல்ல","दूसरी फ़ाइल छोटी बैकअप फ़ाइल नहीं है"],
+["The two files do not belong together","இரு கோப்புகளும் ஒன்றுக்கொன்று சேராதவை","दोनों फ़ाइलें एक साथ की नहीं हैं"],
+["The two files do not give complete books","இரு கோப்புகளும் முழுமையான கணக்குகளைத் தரவில்லை","दोनों फ़ाइलों से पूरी बही नहीं बनती"],
+["This file is too large","இந்தக் கோப்பு மிகப் பெரியது","यह फ़ाइल बहुत बड़ी है"],
+["This file cannot be read","இந்தக் கோப்பைப் படிக்க முடியவில்லை","यह फ़ाइल पढ़ी नहीं जा सकती"],
+["This file is locked. Enter its password.","இந்தக் கோப்பு பூட்டப்பட்டுள்ளது. அதன் கடவுச்சொல்லை உள்ளிடவும்.","यह फ़ाइल लॉक है। इसका पासवर्ड डालें।"],
+["The result is kept","முடிவு சேமிக்கப்பட்டது","नतीजा रख लिया गया"],
+["Note for the history","வரலாற்றுக்கான குறிப்பு","इतिहास के लिए नोट"],
+["Open {m} for a correction","{m} திருத்தத்திற்காகத் திற","{m} सुधार के लिए खोलें"],
+["For how many hours","எத்தனை மணி நேரம்","कितने घंटों के लिए"],
+["Cancel this request?","இந்தக் கோரிக்கையை ரத்து செய்யவா?","यह अनुरोध रद्द करें?"],
+["Cancel the request","கோரிக்கையை ரத்து செய்","अनुरोध रद्द करें"],
+["Field","புலம்","फ़ील्ड"],
+["Correct the entry","பதிவைத் திருத்து","एंट्री सुधारें"],
+["A change takes the approvals away. The entry has to be approved again.","மாற்றம் செய்தால் ஒப்புதல்கள் நீங்கும். பதிவுக்கு மீண்டும் ஒப்புதல் தேவை.","बदलाव से मंज़ूरियाँ हट जाती हैं। एंट्री को फिर मंज़ूरी चाहिए।"],
+["This entry has items. Reject it and enter it again with the new amount.","இந்தப் பதிவில் பொருட்கள் உள்ளன. நிராகரித்து, புதிய தொகையுடன் மீண்டும் உள்ளிடவும்.","इस एंट्री में आइटम हैं। इसे ठुकराएँ और नई राशि के साथ फिर भरें।"],
+["How many people","எத்தனை பேர்","कितने लोग"],
+["Not the person who asks","கேட்பவர் அல்ல","माँगने वाला नहीं"],
+["Valid for days","எத்தனை நாட்கள் செல்லும்","कितने दिन मान्य"],
+["Up to this amount","இந்தத் தொகை வரை","इस राशि तक"],
+["Belongs together","ஒன்றாகச் சேர்ந்தவை","एक साथ के"],
+["Seal","முத்திரை","सील"],
+["Everything about this entry","இந்தப் பதிவைப் பற்றிய அனைத்தும்","इस एंट्री के बारे में सब कुछ"],
+["Every line carries the seal of the line before it (prev) and its own (hash). The seals can be calculated again with SHA-256.","ஒவ்வொரு வரியிலும் முந்தைய வரியின் முத்திரையும் (prev) அதன் சொந்த முத்திரையும் (hash) உள்ளன. SHA-256 மூலம் முத்திரைகளை மீண்டும் கணக்கிடலாம்.","हर पंक्ति में पिछली पंक्ति की सील (prev) और अपनी सील (hash) है। सील SHA-256 से फिर निकाली जा सकती हैं।"],
+["Years","ஆண்டுகள்","साल"],
+["At least 8. In India, company law asks for eight years.","குறைந்தது 8. இந்தியாவில் நிறுவனச் சட்டம் எட்டு ஆண்டுகளைக் கேட்கிறது.","कम से कम 8। भारत में कंपनी कानून आठ साल माँगता है।"],
+["At least 8 years","குறைந்தது 8 ஆண்டுகள்","कम से कम 8 साल"],
+["Leave out passwords and customer details.","கடவுச்சொற்களையும் வாடிக்கையாளர் விவரங்களையும் எழுத வேண்டாம்.","पासवर्ड और ग्राहक का विवरण न लिखें।"],
+["No notes yet","இன்னும் குறிப்புகள் இல்லை","अभी कोई नोट नहीं"],
+["The test is done","சோதனை முடிந்தது","जाँच पूरी हुई"],
+["In the copy","நகலில்","कॉपी में"],
+["Same","அதே","वही"],
+["Different","வேறுபட்டது","अलग"],
+["Choose a password for the small file. Leave it empty for no lock.","சிறிய கோப்புக்குக் கடவுச்சொல்லைத் தேர்வு செய்யவும். பூட்டு வேண்டாம் எனில் காலியாக விடவும்.","छोटी फ़ाइल के लिए पासवर्ड चुनें। लॉक नहीं चाहिए तो खाली छोड़ें।"],
+["only what is new","புதியவை மட்டும்","केवल नया"],
+["Choose both files: the full backup and the small one","இரு கோப்புகளையும் தேர்வு செய்யவும்: முழு காப்பும் சிறிய கோப்பும்","दोनों फ़ाइलें चुनें: पूरा बैकअप और छोटी फ़ाइल"],
+["The file is complete. Restore it under Backup and restore.","கோப்பு முழுமையாக உள்ளது. காப்பு மற்றும் மீட்பு பக்கத்தில் அதை மீட்கவும்.","फ़ाइल पूरी है। इसे बैकअप और रिस्टोर में वापस लाएँ।"],
+["Checks of the books, locked months, approvals, history, incidents and recovery tests in one place.","கணக்குச் சரிபார்ப்புகள், பூட்டிய மாதங்கள், ஒப்புதல்கள், வரலாறு, சம்பவங்கள், மீட்புச் சோதனைகள் ஒரே இடத்தில்.","बही की जाँच, लॉक महीने, मंज़ूरियाँ, इतिहास, घटनाएँ और रिकवरी जाँच एक जगह।"],
+["Checks, locked months, approvals and history","சரிபார்ப்புகள், பூட்டிய மாதங்கள், ஒப்புதல்கள், வரலாறு","जाँच, लॉक महीने, मंज़ूरियाँ और इतिहास"],
+["Requests that wait and the rules","காத்திருக்கும் கோரிக்கைகளும் விதிகளும்","प्रतीक्षा वाले अनुरोध और नियम"],
+["Open, review, soft lock, hard lock","திறந்தது, சரிபார்ப்பு, மென் பூட்டு, உறுதியான பூட்டு","खुला, जाँच, नरम लॉक, पक्का लॉक"],
+["History of the books","கணக்குகளின் வரலாறு","बही का इतिहास"],
+["Who changed what, and why","யார் எதை, ஏன் மாற்றினார்","किसने क्या बदला, और क्यों"],
+["The database does not accept it yet. The new rules are not published. Nothing was changed.","தரவுத்தளம் இதை இன்னும் ஏற்கவில்லை. புதிய விதிகள் வெளியிடப்படவில்லை. எதுவும் மாற்றப்படவில்லை.","डेटाबेस अभी इसे स्वीकार नहीं करता। नए नियम प्रकाशित नहीं हैं। कुछ नहीं बदला।"],
+["The database would let people change these lines. It stays off until the new rules are published.","தரவுத்தளம் இந்த வரிகளை மாற்ற அனுமதிக்கும். புதிய விதிகள் வெளியாகும் வரை இது அணைந்தே இருக்கும்.","डेटाबेस लोगों को ये पंक्तियाँ बदलने देगा। नए नियम प्रकाशित होने तक यह बंद रहता है।"],
+["Second copy of the history","வரலாற்றின் இரண்டாம் நகல்","इतिहास की दूसरी कॉपी"],
+["This line is missing in the history","இந்த வரி வரலாற்றில் இல்லை","यह पंक्ति इतिहास में नहीं है"],
+["This line was changed in the history","இந்த வரி வரலாற்றில் மாற்றப்பட்டுள்ளது","यह पंक्ति इतिहास में बदली गई है"],
+["This line has no second copy","இந்த வரிக்கு இரண்டாம் நகல் இல்லை","इस पंक्ति की दूसरी कॉपी नहीं है"],
+["Switched on","இயக்கப்பட்டது","चालू किया"],
+["What is wrong","என்ன தவறு","क्या गलत है"],
+["{n} lines were compared. They agree.","{n} வரிகள் ஒப்பிடப்பட்டன. அவை ஒத்துப்போகின்றன.","{n} पंक्तियाँ मिलाई गईं। वे मेल खाती हैं।"],
+["The second copy could not be read","இரண்டாம் நகலைப் படிக்க முடியவில்லை","दूसरी कॉपी पढ़ी नहीं जा सकी"],
+["Restored","மீட்கப்பட்டது","वापस लाया गया"],
+["Valid until","வரை செல்லும்","कब तक मान्य"],
+["Entered by","உள்ளிட்டவர்","किसने भरा"],
+["End","முடி","खत्म करें"],
+["Account number","கணக்கு எண்","खाता नंबर"],
+["Approval needed","ஒப்புதல் தேவை","मंज़ूरी चाहिए"]
+];
+const GV_AR2 = [
+["In review","قيد المراجعة","На проверке"],
+["Soft lock","قفل مرن","Мягкая блокировка"],
+["Hard lock","قفل كامل","Полная блокировка"],
+["Choose the month","اختر الشهر","Выберите месяц"],
+["Nothing changes","لا شيء يتغير","Ничего не меняется"],
+["This month is before the lock date in the company settings. Change the lock date there first.","هذا الشهر قبل تاريخ القفل في إعدادات الشركة. غيّر تاريخ القفل هناك أولا.","Этот месяц раньше даты блокировки в настройках компании. Сначала измените дату там."],
+["Open {m} again","إعادة فتح {m}","Снова открыть {m}"],
+["Only a soft lock can be opened for a correction","يمكن فتح القفل المرن فقط للتصحيح","Для исправления можно открыть только мягкую блокировку"],
+["Month closed","أُغلق الشهر","Месяц закрыт"],
+["Why is the month opened again?","لماذا يُفتح الشهر من جديد؟","Почему месяц открывают снова?"],
+["This month is locked","هذا الشهر مقفل","Этот месяц заблокирован"],
+["this step was recorded already","سُجلت هذه الخطوة من قبل","этот шаг уже записан"],
+["Large entries","القيود الكبيرة","Крупные записи"],
+["Journal entries","قيود اليومية","Журнальные записи"],
+["Entries an assistant prepared","قيود أعدها المساعد","Записи, подготовленные помощником"],
+["Corrections in production","تصحيحات الإنتاج","Исправления в производстве"],
+["Stock written off or taken out","مخزون مشطوب أو مسحوب","Списанный или изъятый запас"],
+["Bank details of a supplier","بيانات بنك المورد","Банковские реквизиты поставщика"],
+["Payment lists","قوائم الدفع","Списки платежей"],
+["Opening a closed month","فتح شهر مغلق","Открытие закрытого месяца"],
+["Policies and approval rules","السياسات وقواعد الموافقة","Политики и правила согласования"],
+["To be corrected","يحتاج إلى تصحيح","Нужно исправить"],
+["Approved. Do the step once more and it goes through.","تمت الموافقة. كرر الخطوة مرة أخرى وستتم.","Согласовано. Повторите шаг, и он пройдёт."],
+["This needs an approval. The request {n} was sent.","هذا يحتاج إلى موافقة. أُرسل الطلب {n}.","Нужно согласование. Запрос {n} отправлен."],
+["This request is not waiting any more","هذا الطلب لم يعد في الانتظار","Этот запрос больше не ожидает"],
+["The person who asked cannot approve","لا يمكن لمن طلب أن يوافق","Тот, кто просил, не может согласовать"],
+["You approved this already. Another person is needed.","لقد وافقت من قبل. يلزم شخص آخر.","Вы уже согласовали. Нужен ещё один человек."],
+["The content changed after the request. It has to be asked again.","تغير المحتوى بعد الطلب. يجب الطلب من جديد.","Содержание изменилось после запроса. Нужно запросить снова."],
+["This ledger does not exist any more","هذا الحساب لم يعد موجودا","Этого счёта больше нет"],
+["This request is older than the rule allows. It has to be handed in again.","هذا الطلب أقدم مما تسمح به القاعدة. يجب تقديمه من جديد.","Запрос старше, чем разрешает правило. Его нужно подать снова."],
+["Approved by {n} of {m}. Another person is needed.","وافق {n} من {m}. يلزم شخص آخر.","Согласовали {n} из {m}. Нужен ещё один человек."],
+["Bank details of {n}","بيانات بنك {n}","Банковские реквизиты: {n}"],
+["Take {q} of {n} out of stock","إخراج {q} من {n} من المخزون","Изъять {q} «{n}» из запаса"],
+["You are the only person here who can approve. Add a second approver first, or allow one person.","أنت الشخص الوحيد هنا الذي يمكنه الموافقة. أضف موافقا ثانيا أولا أو اسمح بشخص واحد.","Здесь согласовать можете только вы. Сначала добавьте второго согласующего или разрешите одного."],
+["Approval rules","قواعد الموافقة","Правила согласования"],
+["Choose the person","اختر الشخص","Выберите человека"],
+["Enter the largest amount","أدخل أكبر مبلغ","Введите наибольшую сумму"],
+["Three months at the most","ثلاثة أشهر على الأكثر","Не больше трёх месяцев"],
+["Choose at least one kind","اختر نوعا واحدا على الأقل","Выберите хотя бы один вид"],
+["Approval by another person","موافقة من شخص آخر","Согласование другим человеком"],
+["Sealed again","خُتم من جديد","Заново опечатано"],
+["Setting","إعداد","Настройка"],
+["Recovery test","اختبار الاستعادة","Проверка восстановления"],
+["Incident","حادثة","Происшествие"],
+["Integration","تكامل","Интеграция"],
+["Every entry has equal sides","طرفا كل قيد متساويان","У каждой записи стороны равны"],
+["Every ledger that is used exists","كل حساب مستخدم موجود","Каждый используемый счёт существует"],
+["The trial balance is zero","ميزان المراجعة صفر","Пробный баланс равен нулю"],
+["The Balance Sheet agrees","الميزانية العمومية متوازنة","Баланс сходится"],
+["No entry is there twice","لا قيد مكرر","Нет повторных записей"],
+["No supplier invoice is there twice","لا فاتورة مورد مكررة","Нет повторных счетов поставщиков"],
+["Stock value and ledgers agree","قيمة المخزون والحسابات متطابقة","Стоимость запаса и счета сходятся"],
+["No stock is below zero","لا مخزون أقل من الصفر","Нет запаса ниже нуля"],
+["Places add up to the stock","مجموع الأماكن يساوي المخزون","Сумма по местам равна запасу"],
+["No serial number is there twice","لا رقم تسلسلي مكرر","Нет повторных серийных номеров"],
+["Work in progress agrees","الإنتاج تحت التشغيل متطابق","Незавершённое производство сходится"],
+["Production steps have their entries","لخطوات الإنتاج قيودها","У шагов производства есть записи"],
+["Foreign amounts and rates agree","المبالغ الأجنبية والأسعار متطابقة","Валютные суммы и курсы сходятся"],
+["No bank line is used twice","لا سطر بنكي مستخدم مرتين","Ни одна строка банка не использована дважды"],
+["Reversals cancel out","القيود العكسية تلغي أصلها","Сторно полностью закрывают записи"],
+["Nothing changed in locked months","لم يتغير شيء في الأشهر المقفلة","В закрытых месяцах ничего не менялось"],
+["Nothing was posted without its approval","لم يُرحّل شيء دون موافقته","Ничего не проведено без согласования"],
+["No automation is stuck","لا أتمتة متوقفة","Нет зависшей автоматики"],
+["Branches agree with each other","الفروع متطابقة فيما بينها","Филиалы сходятся между собой"],
+["The history is complete","السجل كامل","История полная"],
+["The opening balances differ by {a}","الأرصدة الافتتاحية تختلف بمقدار {a}","Начальные остатки расходятся на {a}"],
+["Item list {a}, ledgers {b}","قائمة الأصناف {a}، الحسابات {b}","Список товаров {a}, счета {b}"],
+["{n} entries were changed outside the app","تغير {n} من القيود خارج التطبيق","Записей изменено вне приложения: {n}"],
+["Being worked on","قيد المعالجة","В работе"],
+["Solved","حُلّ","Решено"],
+["Write how it was solved","اكتب كيف حُلّ","Напишите, как это решили"],
+["Integrity","السلامة","Целостность"],
+["Periods","الفترات","Периоды"],
+["Incidents","الحوادث","Происшествия"],
+["Recovery","الاستعادة","Восстановление"],
+["Controls","الضوابط","Контроль"],
+["Please look","يرجى الاطلاع","Посмотрите"],
+["Not used here","غير مستخدم هنا","Здесь не используется"],
+["Still checking","ما زال الفحص جاريا","Ещё проверяется"],
+["Could not be checked","تعذر الفحص","Не удалось проверить"],
+["Look at these first","ابدأ بهذه","Сначала посмотрите это"],
+["Not used or not known","غير مستخدم أو غير معروف","Не используется или неизвестно"],
+["Checks of the books","فحوص الدفاتر","Проверки учёта"],
+["Each check uses the same calculation as the page it belongs to. Nothing is corrected by itself. These checks are no certificate of an audit.","يستخدم كل فحص الحساب نفسه الذي تستخدمه صفحته. لا شيء يُصحح تلقائيا. هذه الفحوص ليست شهادة تدقيق.","Каждая проверка считает так же, как страница, к которой она относится. Ничего не исправляется само. Это не аудиторское заключение."],
+["Check and keep the result","افحص واحفظ النتيجة","Проверить и сохранить результат"],
+["Earlier results","النتائج السابقة","Прошлые результаты"],
+["Months of the year","أشهر السنة","Месяцы года"],
+["Open for a correction until {t}","مفتوح للتصحيح حتى {t}","Открыт для исправления до {t}"],
+["Lock date of the company","تاريخ قفل الشركة","Дата блокировки компании"],
+["Start review","بدء المراجعة","Начать проверку"],
+["Back to open","إعادة إلى مفتوح","Вернуть в открытые"],
+["Open for a correction","فتح للتصحيح","Открыть для исправления"],
+["Back to soft lock","إعادة إلى القفل المرن","Вернуть мягкую блокировку"],
+["Soft lock: nobody can change the month, but an approver can open it for some hours. Hard lock: it has to be opened again with a reason. Both also hold for imports, repeating entries, payroll, stock, production, bank matching and reversals.","القفل المرن: لا يمكن لأحد تغيير الشهر، لكن يمكن لموافق فتحه لبضع ساعات. القفل الكامل: يجب فتحه من جديد مع ذكر السبب. ينطبق الاثنان أيضا على الاستيراد والقيود المتكررة والرواتب والمخزون والإنتاج ومطابقة البنك والقيود العكسية.","Мягкая блокировка: месяц никто не меняет, но согласующий может открыть его на несколько часов. Полная: месяц нужно открыть снова с указанием причины. Обе действуют и для импорта, повторяющихся записей, зарплаты, запаса, производства, сверки банка и сторно."],
+["What happened with the months","ما الذي جرى للأشهر","Что было с месяцами"],
+["Nothing was changed yet","لم يتغير شيء بعد","Пока ничего не менялось"],
+["Asked by","طلبه","Кто просил"],
+["No request is open","لا يوجد طلب مفتوح","Открытых запросов нет"],
+["Entries that wait","قيود في الانتظار","Записи в ожидании"],
+["Correct","تصحيح","Исправить"],
+["From amount","من مبلغ","От суммы"],
+["Another person than the one who asks","شخص غير الذي يطلب","Другой человек, не тот, кто просит"],
+["Valid for","صالح لمدة","Действует"],
+["All rules are off until you switch them on, and nothing changed for this company. An approval is for exactly one content: another amount, ledger or date needs a new one. It works once.","كل القواعد متوقفة حتى تشغلها، ولم يتغير شيء لهذه الشركة. الموافقة لمحتوى واحد بعينه: أي مبلغ أو حساب أو تاريخ آخر يحتاج إلى موافقة جديدة. وتُستخدم مرة واحدة.","Все правила выключены, пока вы их не включите, и для этой компании ничего не изменилось. Согласование относится ровно к одному содержанию: для другой суммы, счёта или даты нужно новое. Оно действует один раз."],
+["The app checks this. Who may write to the database is decided by the database rules, so this is no protection against somebody with own access to the database.","التطبيق هو من يتحقق من هذا. أما من يكتب في قاعدة البيانات فتحدده قواعدها، لذلك لا يحمي هذا من شخص لديه وصول مباشر إليها.","Это проверяет приложение. Кто может писать в базу, решают правила базы, поэтому это не защита от человека с прямым доступом к базе."],
+["Change the rules","تغيير القواعد","Изменить правила"],
+["Who may approve for somebody else","من يمكنه الموافقة نيابة عن غيره","Кто может согласовать за другого"],
+["Up to","حتى","До"],
+["Given by","منحه","Кто дал"],
+["Nobody","لا أحد","Никто"],
+["Only a person who can already work in this company can be chosen. It ends by itself.","لا يمكن اختيار إلا من يعمل في هذه الشركة أصلا. وينتهي ذلك تلقائيا.","Можно выбрать только того, кто уже работает в этой компании. Это заканчивается само."],
+["Let somebody approve","السماح لشخص بالموافقة","Разрешить кому-то согласовать"],
+["Who did what","من فعل ماذا","Кто что сделал"],
+["Show everything again","عرض الكل من جديد","Снова показать всё"],
+["Nothing fits","لا شيء يطابق","Ничего не подходит"],
+["{n} problems were found in the chain of the history. The Security Centre shows them.","عُثر على {n} من المشكلات في سلسلة السجل. يعرضها مركز الأمان.","В цепочке истории найдено проблем: {n}. Их показывает Центр безопасности."],
+["The chain of the history is complete: no line was changed or taken out.","سلسلة السجل كاملة: لم يُغيَّر أي سطر ولم يُحذف.","Цепочка истории полная: ни одна строка не изменена и не убрана."],
+["The chain of the history is still being checked.","ما زال فحص سلسلة السجل جاريا.","Цепочка истории ещё проверяется."],
+["Every line is joined to the one before it, so a change is noticed. Somebody with full access to the database could still replace the whole history. A fingerprint kept outside the app, or the database rules for the history, close that gap.","كل سطر مرتبط بالذي قبله، لذلك يُلاحظ أي تغيير. لكن من لديه وصول كامل إلى قاعدة البيانات يمكنه استبدال السجل كله. بصمة محفوظة خارج التطبيق أو قواعد قاعدة البيانات للسجل تسد هذه الثغرة.","Каждая строка связана с предыдущей, поэтому изменение заметно. Но человек с полным доступом к базе может заменить всю историю. Это закрывает отпечаток, хранимый вне приложения, или правила базы для истории."],
+["File for the auditor","ملف للمدقق","Файл для аудитора"],
+["How long the history is kept","مدة حفظ السجل","Сколько хранится история"],
+["{n} years. The app never deletes history.","{n} سنوات. لا يحذف التطبيق السجل أبدا.","Лет: {n}. Приложение никогда не удаляет историю."],
+["How bad","مدى الخطورة","Насколько серьёзно"],
+["Responsible","المسؤول","Ответственный"],
+["Work on it","ابدأ المعالجة","Взять в работу"],
+["No incident is open","لا توجد حادثة مفتوحة","Открытых происшествий нет"],
+["Write down an incident","تسجيل حادثة","Записать происшествие"],
+["Noticed by the app","لاحظها التطبيق","Замечено приложением"],
+["Make an incident","إنشاء حادثة","Создать происшествие"],
+["Only what this company’s own records show. Attacks from outside are recorded by the hosting service, not here.","فقط ما تظهره سجلات هذه الشركة. تسجل خدمة الاستضافة الهجمات الخارجية، لا هنا.","Только то, что видно по записям этой компании. Атаки извне записывает служба хостинга, а не эта страница."],
+["No backup is on record","لا نسخة احتياطية مسجلة","Резервных копий не записано"],
+["Could be lost","ما قد يُفقد","Может пропасть"],
+["{n} hours of work","عمل {n} ساعات","Часов работы: {n}"],
+["Time since the last backup","الوقت منذ آخر نسخة احتياطية","Время с последней копии"],
+["Time to restore","وقت الاستعادة","Время восстановления"],
+["Measured in the last test","قيس في آخر اختبار","Измерено в последней проверке"],
+["Not measured yet","لم يُقس بعد","Ещё не измерено"],
+["Last test","آخر اختبار","Последняя проверка"],
+["Test a restore","اختبار استعادة","Проверить восстановление"],
+["The books are written into a backup file, read back into a separate copy in memory and compared: number of records, trial balance, Balance Sheet, stock, batches, orders, work in progress, approvals and history. Your real books are not touched.","تُكتب الدفاتر في ملف نسخة احتياطية، ثم تُقرأ في نسخة منفصلة في الذاكرة وتُقارن: عدد السجلات وميزان المراجعة والميزانية والمخزون والدفعات والأوامر والإنتاج تحت التشغيل والموافقات والسجل. لا تُمس دفاترك الحقيقية.","Учёт записывается в файл копии, читается обратно в отдельную копию в памяти и сравнивается: число записей, пробный баланс, баланс, запас, партии, заказы, незавершённое производство, согласования и история. Настоящий учёт не затрагивается."],
+["Compared","تمت المقارنة","Сравнено"],
+["{n} differences","{n} فروق","Различий: {n}"],
+["No test yet","لا اختبار بعد","Проверок ещё не было"],
+["Test now","اختبر الآن","Проверить сейчас"],
+["Test a backup file","اختبار ملف نسخة احتياطية","Проверить файл копии"],
+["Only what is new since the last full backup","الجديد فقط منذ آخر نسخة كاملة","Только новое с последней полной копии"],
+["Choose your last full backup. The app makes a small file with only the records that were added, changed or taken out since then. To go back, both files are put together again.","اختر آخر نسخة كاملة. ينشئ التطبيق ملفا صغيرا فيه فقط السجلات التي أُضيفت أو تغيرت أو حُذفت منذ ذلك الحين. وللعودة يُجمع الملفان من جديد.","Выберите последнюю полную копию. Приложение сделает маленький файл только с тем, что добавили, изменили или убрали с тех пор. Для возврата оба файла снова соединяются."],
+["Make a small file","إنشاء ملف صغير","Сделать маленький файл"],
+["Put two files together","جمع الملفين","Соединить два файла"],
+["Locked months","الأشهر المقفلة","Закрытые месяцы"],
+["People who may approve for somebody else","من يمكنهم الموافقة نيابة عن غيرهم","Люди, которые согласуют за других"],
+["Stopped","متوقف","Остановлено"],
+["Allow again","السماح من جديد","Снова разрешить"],
+["Policy of the assistants","سياسة المساعدين","Политика помощников"],
+["As delivered","كما سُلّم","Как поставлено"],
+["A second copy of the history that nobody can change in the app","نسخة ثانية من السجل لا يمكن لأحد تغييرها في التطبيق","Вторая копия истории, которую никто не может изменить в приложении"],
+["Needs the new database rules. The owner of The Reckoning Books publishes them.","يحتاج إلى قواعد قاعدة البيانات الجديدة. ينشرها مالك The Reckoning Books.","Нужны новые правила базы. Их публикует владелец The Reckoning Books."],
+["Try to switch on","محاولة التشغيل","Попробовать включить"],
+["Checks by a server","فحوص بواسطة خادم","Проверки на сервере"],
+["Not installed","غير مثبت","Не установлено"],
+["Until then the app checks every step. That is no protection against somebody with own access to the database.","حتى ذلك الحين يتحقق التطبيق من كل خطوة. وهذا لا يحمي من شخص لديه وصول مباشر إلى قاعدة البيانات.","До этого каждый шаг проверяет приложение. Это не защита от человека с прямым доступом к базе."],
+["Controls of this company","ضوابط هذه الشركة","Контроль в этой компании"],
+["What your role may do","ما يسمح به دورك","Что разрешает ваша роль"],
+["The roles are the ones the app always had. Nobody got a new right.","الأدوار هي نفسها كما كانت دائما. لم يحصل أحد على صلاحية جديدة.","Роли те же, что были всегда. Новых прав никто не получил."],
+["The database refused a line","رفضت قاعدة البيانات سطرا","База отклонила строку"],
+["The history is protected","السجل محمي","История защищена"],
+["Not switched on","غير مشغّل","Не включено"],
+["Financial Integrity Centre","مركز السلامة المالية","Центр финансовой целостности"],
+["Balance of every ledger","رصيد كل حساب","Остаток каждого счёта"],
+["Stock quantity","كمية المخزون","Количество запаса"],
+["Stock of every item","مخزون كل صنف","Запас каждого товара"],
+["Production steps","خطوات الإنتاج","Шаги производства"],
+["Years in the archive","السنوات في الأرشيف","Годы в архиве"],
+["Fresh copy of these books","نسخة جديدة من هذه الدفاتر","Свежая копия этого учёта"],
+["The file is complete and unchanged","الملف كامل ولم يتغير","Файл полный и не изменён"],
+["This backup file was changed or is not complete","تغير ملف النسخة الاحتياطية أو هو غير كامل","Этот файл копии изменён или неполный"],
+["This backup belongs to another company","هذه النسخة تخص شركة أخرى","Эта копия относится к другой компании"],
+["The second file is not a small backup file","الملف الثاني ليس ملف نسخة صغيرا","Второй файл не является маленьким файлом копии"],
+["The two files do not belong together","الملفان لا ينتميان إلى بعضهما","Эти файлы не подходят друг к другу"],
+["The two files do not give complete books","الملفان لا يعطيان دفاتر كاملة","Из двух файлов не получается полный учёт"],
+["This file is too large","هذا الملف كبير جدا","Файл слишком большой"],
+["This file cannot be read","لا يمكن قراءة هذا الملف","Файл не читается"],
+["This file is locked. Enter its password.","هذا الملف مقفل. أدخل كلمة مروره.","Файл закрыт. Введите его пароль."],
+["The result is kept","حُفظت النتيجة","Результат сохранён"],
+["Note for the history","ملاحظة للسجل","Заметка для истории"],
+["Open {m} for a correction","فتح {m} للتصحيح","Открыть {m} для исправления"],
+["For how many hours","لكم ساعة","На сколько часов"],
+["Cancel this request?","إلغاء هذا الطلب؟","Отменить этот запрос?"],
+["Cancel the request","إلغاء الطلب","Отменить запрос"],
+["Field","الحقل","Поле"],
+["Correct the entry","تصحيح القيد","Исправить запись"],
+["A change takes the approvals away. The entry has to be approved again.","أي تغيير يلغي الموافقات. يجب اعتماد القيد من جديد.","Изменение снимает согласования. Запись нужно согласовать снова."],
+["This entry has items. Reject it and enter it again with the new amount.","يحتوي هذا القيد على أصناف. ارفضه وأدخله من جديد بالمبلغ الجديد.","В записи есть товары. Отклоните её и введите заново с новой суммой."],
+["How many people","كم شخصا","Сколько человек"],
+["Not the person who asks","ليس من يطلب","Не тот, кто просит"],
+["Valid for days","صالح لعدد أيام","Действует дней"],
+["Up to this amount","حتى هذا المبلغ","До этой суммы"],
+["Belongs together","ينتمي معا","Связано вместе"],
+["Seal","الختم","Печать"],
+["Everything about this entry","كل ما يخص هذا القيد","Всё об этой записи"],
+["Every line carries the seal of the line before it (prev) and its own (hash). The seals can be calculated again with SHA-256.","يحمل كل سطر ختم السطر السابق (prev) وختمه الخاص (hash). يمكن حساب الأختام من جديد بواسطة SHA-256.","В каждой строке есть печать предыдущей (prev) и своя (hash). Печати можно пересчитать с помощью SHA-256."],
+["Years","السنوات","Годы"],
+["At least 8. In India, company law asks for eight years.","8 على الأقل. في الهند يطلب قانون الشركات ثماني سنوات.","Не меньше 8. В Индии закон о компаниях требует восемь лет."],
+["At least 8 years","8 سنوات على الأقل","Не меньше 8 лет"],
+["Leave out passwords and customer details.","لا تكتب كلمات المرور ولا بيانات العملاء.","Не пишите пароли и данные клиентов."],
+["No notes yet","لا ملاحظات بعد","Заметок ещё нет"],
+["The test is done","انتهى الاختبار","Проверка завершена"],
+["In the copy","في النسخة","В копии"],
+["Same","مطابق","Одинаково"],
+["Different","مختلف","Отличается"],
+["Choose a password for the small file. Leave it empty for no lock.","اختر كلمة مرور للملف الصغير. اتركها فارغة لعدم القفل.","Выберите пароль для маленького файла. Оставьте пустым, если защита не нужна."],
+["only what is new","الجديد فقط","только новое"],
+["Choose both files: the full backup and the small one","اختر الملفين: النسخة الكاملة والملف الصغير","Выберите оба файла: полную копию и маленький"],
+["The file is complete. Restore it under Backup and restore.","الملف كامل. استعده من صفحة النسخ والاستعادة.","Файл готов. Восстановите его в разделе «Копия и восстановление»."],
+["Checks of the books, locked months, approvals, history, incidents and recovery tests in one place.","فحوص الدفاتر والأشهر المقفلة والموافقات والسجل والحوادث واختبارات الاستعادة في مكان واحد.","Проверки учёта, закрытые месяцы, согласования, история, происшествия и проверки восстановления в одном месте."],
+["Checks, locked months, approvals and history","الفحوص والأشهر المقفلة والموافقات والسجل","Проверки, закрытые месяцы, согласования и история"],
+["Requests that wait and the rules","الطلبات المنتظرة والقواعد","Ожидающие запросы и правила"],
+["Open, review, soft lock, hard lock","مفتوح، مراجعة، قفل مرن، قفل كامل","Открыт, проверка, мягкая и полная блокировка"],
+["History of the books","سجل الدفاتر","История учёта"],
+["Who changed what, and why","من غيّر ماذا ولماذا","Кто что изменил и почему"],
+["The database does not accept it yet. The new rules are not published. Nothing was changed.","قاعدة البيانات لا تقبله بعد. القواعد الجديدة غير منشورة. لم يتغير شيء.","База пока это не принимает. Новые правила не опубликованы. Ничего не изменено."],
+["The database would let people change these lines. It stays off until the new rules are published.","ستسمح قاعدة البيانات بتغيير هذه الأسطر. يبقى متوقفا حتى تُنشر القواعد الجديدة.","База позволила бы менять эти строки. Это остаётся выключенным, пока не опубликуют новые правила."],
+["Second copy of the history","النسخة الثانية من السجل","Вторая копия истории"],
+["This line is missing in the history","هذا السطر غير موجود في السجل","Этой строки нет в истории"],
+["This line was changed in the history","تغير هذا السطر في السجل","Эта строка изменена в истории"],
+["This line has no second copy","لا نسخة ثانية لهذا السطر","У этой строки нет второй копии"],
+["Switched on","تم التشغيل","Включено"],
+["What is wrong","ما الخطأ","Что не так"],
+["{n} lines were compared. They agree.","قورن {n} من الأسطر. وهي متطابقة.","Сравнено строк: {n}. Они сходятся."],
+["The second copy could not be read","تعذرت قراءة النسخة الثانية","Не удалось прочитать вторую копию"],
+["Restored","تمت الاستعادة","Восстановлено"],
+["Valid until","صالح حتى","Действует до"],
+["Entered by","أدخله","Кто ввёл"],
+["End","إنهاء","Завершить"],
+["Account number","رقم الحساب","Номер счёта"],
+["Approval needed","تلزم موافقة","Нужно согласование"]
+];
+const enWm = {};
+function enWord(s){ const i = { ta:1, hi:2, ar:1, ru:2 }[rbLang]; if(!i) return ''; const k = rbLang==='ta' || rbLang==='hi' ? 'th' : 'ar', m = enWm[k] || (enWm[k] = new Map((k==='th' ? GV_TH2 : GV_AR2).map(r => [r[0], r]))), r = m.get(s); return r ? r[i] : ''; }
+gvWord = (o => function(s){ return o.apply(this, arguments) || enWord(s); })(gvWord);
+// texts that the page itself writes in English, such as the report cards
+rbTrOne = (o => function(s){ return o.apply(this, arguments) || (rbLang==='en' ? null : enWord(String(s).replace(/\s+/g, ' ').trim()) || null); })(rbTrOne);
+/* h174-end */
 
 </script>
 </body>

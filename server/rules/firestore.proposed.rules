@@ -1,0 +1,553 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    // h134: "blocked" counts in the database too, not only on the login page. An account without a profile is not blocked.
+    function isActive() {
+      return isSignedIn() && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || myProfile().get('blocked', false) != true);
+    }
+    // h137: Team Access is only for people who (still) have an account. A deleted account opens nothing, even if a company lists it.
+    function hasAccount() { return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isAdmin() { return isActive() && myProfile().role == 'admin'; }
+    // Support is a scoped group admin — they may only touch their own group (the users whose
+    // users/{uid}.groupOwnerId equals their own uid), never the whole platform like isAdmin() can.
+    function isSupport() { return isActive() && myProfile().role == 'support'; }
+    // Cross-document lookup used to decide whether some OTHER uid (the owner of a company, a
+    // support ticket, or the target of an audit-log entry) belongs to the requesting Support user's
+    // group. Guarded with exists() so a stray/missing uid can never error the whole rule evaluation.
+    function groupOwnerOf(uid) {
+      return uid != null && exists(/databases/$(database)/documents/users/$(uid))
+        ? get(/databases/$(database)/documents/users/$(uid)).data.groupOwnerId
+        : null;
+    }
+    // Closes the self-create privilege-escalation gap flagged in the 2026-09-12 security fix: at
+    // account-creation time, a groupOwnerId can no longer be set to an arbitrary or made-up uid --
+    // it must reference a real, existing account whose role is actually 'support'. Before this check,
+    // ANY uid (even one that didn't exist) was accepted at face value by the create rule below, which
+    // (while it never granted the new account any privilege by itself) let a crafted profile claim
+    // group membership under an owner that was never actually verified to be a Support user at all.
+    function isSupportUid(uid) {
+      return uid != null && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.role == 'support';
+    }
+    // h134: a new account joins a group only with an invitation that this group's Support account wrote for exactly
+    // this account, in the last 15 minutes (the app writes it while it creates the member's account).
+    function invitedBy(ownerUid) {
+      return exists(/databases/$(database)/documents/groupInvites/$(request.auth.uid))
+        && get(/databases/$(database)/documents/groupInvites/$(request.auth.uid)).data.groupOwnerId == ownerUid
+        && request.time < get(/databases/$(database)/documents/groupInvites/$(request.auth.uid)).data.at + duration.value(15, 'm');
+    }
+    function soundsLikeAdmin(name) { return string(name).lower().matches('(?s).*administrator.*'); }
+
+    match /groupInvites/{uid} {
+      allow create, update: if isSupport() && uid != request.auth.uid && request.resource.data.keys().hasOnly(['groupOwnerId','at'])
+        && request.resource.data.groupOwnerId == request.auth.uid && request.resource.data.at == request.time;
+      allow delete: if isAdmin() || (isSupport() && resource.data.groupOwnerId == request.auth.uid);
+      allow get, list: if isAdmin();
+    }
+
+    match /users/{uid} {
+      // A Support user may fetch/list their own group's member docs (groupOwnerId lives right on
+      // the doc being read, so no extra lookup is needed here).
+      allow get:    if isOwner(uid) || isAdmin() || (isSupport() && resource.data.groupOwnerId == request.auth.uid);
+      allow list:   if isAdmin() || (isSupport() && resource.data.groupOwnerId == request.auth.uid);
+      // A user may only ever create their OWN profile doc, and only as an ordinary free 'user'
+      // account with no Feature Overrides — role can never be anything but 'user' and plan can
+      // never be anything but 'free' at creation time, whether the doc is self-signed-up or created
+      // on someone's behalf via a secondary, momentarily-signed-in-as-them app instance (the pattern
+      // adminCreateUserAccount()/groupCreateUserAccount() both use). groupOwnerId IS allowed here —
+      // that's how a Support user's group invite legitimately attaches a new member to their group —
+      // but role=='admin'/'support' and any paid/lifetime plan can only ever be granted afterwards,
+      // by an existing Administrator. (The very first Administrator account is created by a one-time
+      // manual write in the Firebase Console, never through this client-facing rule.)
+      // groupOwnerId, if present, must reference a real account whose role is actually 'support' --
+      // see isSupportUid() above -- and that Support account must have invited this account (see invitedBy()).
+      // Dec 2026: the Administrator's "Pause new sign-ups" switch (settings/platform.signupsOff) is enforced here.
+      allow create: if isOwner(uid)
+        && !(exists(/databases/$(database)/documents/settings/platform) && get(/databases/$(database)/documents/settings/platform).data.get('signupsOff', false) == true)
+        && (!('role' in request.resource.data) || request.resource.data.role == 'user')
+        && (!('plan' in request.resource.data) || request.resource.data.plan == 'free')
+        && request.resource.data.keys().hasOnly(['id','name','username','usernameLower','mobile','email','role','plan','planExpiry','createdAt','lastLoginAt','groupOwnerId','teamOwnerId'])
+        && request.resource.data.get('planExpiry', null) == null
+        && (!('groupOwnerId' in request.resource.data) || request.resource.data.groupOwnerId == null ||
+          (isSupportUid(request.resource.data.groupOwnerId) && invitedBy(request.resource.data.groupOwnerId)));
+      // A Support user may edit their own group members' everyday profile fields — including
+      // block/unblock and Feature Overrides — but never role, groupOwnerId or groupUserLimit, so a
+      // Support user can never promote themselves, re-home a member into someone else's group, or
+      // raise their own seat cap.
+      // The plain owner branch is likewise restricted to harmless, everyday self-service fields —
+      // role, plan, planExpiry, blocked, groupOwnerId, groupUserLimit and featureOverrides can NEVER
+      // be changed by the account itself, only by an Administrator (or, for the fields listed above,
+      // the Support user administering that account's group). Without this restriction any signed-in
+      // user could grant themselves admin/support access or a paid/lifetime plan directly.
+      // A company owner who invited this account via Company Team Access (teamOwnerId -- see
+      // companyTeamCreateUserAccount()) may flip ONLY its 'blocked' field, and only to revoke it --
+      // this is the real enforcement behind "Remove from this company" auto-blocking that teammate's
+      // login (see removeCompanyTeamMemberBtn's handler). Deliberately as narrow as the Support
+      // branch above: never role, plan, teamOwnerId or anything else, and an owner can never touch
+      // an account that isn't one of their own Team Access invitees.
+      allow update: if isAdmin() || (
+        isSupport() && resource.data.groupOwnerId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','mobile','email','blocked','featureOverrides'])
+      ) || (
+        isActive() && resource.data.teamOwnerId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blocked']) &&
+        request.resource.data.blocked == true
+      ) || (
+        isOwner(uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','mobile','email','lastLoginAt','forceLogoutRequested','groupName','diLastSeen','lastActiveAt','quickReplies'])
+      );
+      // A doc with protected==true can never be deleted through this rule, by anyone — not even a
+      // full Administrator. This is meant for the one primary/root Administrator account, so it can
+      // never be accidentally (or maliciously) deleted from the app itself; recovering from that
+      // would otherwise mean losing admin access to the whole platform. There is deliberately no
+      // client-facing way to set protected==true (see the update rule above's allowlist), so it can
+      // only ever be turned on by a direct write in the Firebase Console.
+      allow delete: if resource.data.get('protected', false) == false
+        && (isAdmin() || (isSupport() && resource.data.groupOwnerId == request.auth.uid));
+    }
+    match /usernames/{usernameLower} {
+      allow get:    if true;
+      allow list:   if false;
+      // Dec 2026: a username can only be claimed for the signed-in account itself, with its own email --
+      // before, any signed-in account could claim any free username and point it at any email.
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['email','uid'])
+        && request.resource.data.uid == request.auth.uid
+        && request.auth.token.email != null && request.resource.data.email is string
+        && request.resource.data.email.lower() == request.auth.token.email.lower();
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+    match /referrals/{newUserUid} {
+      // One doc per referred account, keyed by that account's own uid -- so it can only ever be
+      // written once, by the account it describes, and never re-attributed afterwards (see
+      // attributeReferralIfPending()). The referrer reads it back to see who's joined via their
+      // link (loadMyReferrals()'s query); the referred account can see its own; nobody else can.
+      allow get:    if isAdmin() || (isSignedIn() && (request.auth.uid == newUserUid || request.auth.uid == resource.data.referrerUid));
+      allow list:   if isAdmin() || (isSignedIn() && resource.data.referrerUid == request.auth.uid);
+      allow create: if isSignedIn() && request.auth.uid == newUserUid
+        && request.resource.data.newUserUid == newUserUid
+        && request.resource.data.referrerUid != newUserUid;
+      allow update, delete: if false;
+    }
+    match /auditLog/{entryId} {
+      // A Support user may read entries where they are the actor (their own actions) or where the
+      // target belongs to their group (actions taken on one of their members).
+      allow get:  if isAdmin() || (isSignedIn() && resource.data.actorUid == request.auth.uid) || (isSupport() && groupOwnerOf(resource.data.targetUid) == request.auth.uid);
+      allow list: if isAdmin() || (isSupport() && (resource.data.actorUid == request.auth.uid || groupOwnerOf(resource.data.targetUid) == request.auth.uid));
+      // Anyone signed in may log an event, but only as themselves — actorUid can never be spoofed
+      // to someone else's uid.
+      allow create: if isSignedIn() && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['action','actorUid','actorName','targetUid','targetName','detail','at'])
+        && request.resource.data.action is string && request.resource.data.action.size() <= 60
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 2000;
+      allow update, delete: if false;
+    }
+    match /companies/{companyId} {
+      // A company created inside a Support user's group carries a groupId equal to that Support
+      // user's own uid, whether the company was created by the Support user themselves or by any
+      // member of their group. Every one of those accounts gets full READ-WRITE on it, not just the
+      // original creator — the whole point of a group is that its books are a shared workspace.
+      // Deletion, though, stays with whoever administers the group (or a full Administrator) — see
+      // the "allow delete" rule below and the app's "Delete Company" menu item, which is hidden
+      // client-side for a grouped 'user' account as a matching defence-in-depth measure.
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      // Company Team Access (any owner, not just a Support group): a teammate explicitly invited to
+      // THIS ONE company is listed in its own teamMemberIds array (see companyTeamModal() /
+      // companyTeamCreateUserAccount() in the app) — deliberately narrower than groupId's whole-group
+      // sharing above, so inviting someone to one company never exposes an owner's other companies.
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in resource.data && request.auth.uid in resource.data.teamMemberIds; }
+      // h135: once a company has its copy without payroll (hpOn, see /teambooks below), a teammate whose Payroll is
+      // "Hidden" is not on teamMemberIds and cannot be put back there while it stays hidden.
+      function hiddenAt(d, i) { return d.teamMemberIds.size() > i && d.get(['teamMembers', d.teamMemberIds[i], 'permissions', 'payroll'], '') == 'hidden'; }
+      function opensPayroll(d) { return d.get('hpOn', false) == true && 'teamMemberIds' in d && (hiddenAt(d, 0) || hiddenAt(d, 1) || hiddenAt(d, 2) || hiddenAt(d, 3) || hiddenAt(d, 4)); }
+      allow get: if isActive() && (
+        companyId == 'co_demo' ||
+        companyId == 'co_skdemo' ||
+        companyId == 'co_uaedemo' ||
+        companyId == 'co_kedemo' ||
+        companyId == 'co_bwdemo' ||
+        companyId == 'co_ghdemo' ||
+        companyId == 'co_usdemo' ||
+        companyId == 'co_ukdemo' ||
+        companyId == 'co_iedemo' ||
+        companyId == 'co_ukstdemo' ||
+        companyId == 'co_iestdemo' ||
+        companyId == 'co_rudemo' ||
+        companyId == 'co_sademo' ||
+        companyId == 'co_ngdemo' ||
+        resource.data.ownerId == request.auth.uid ||
+        isAdmin() ||
+        (resource.data.groupId != null && resource.data.groupId == myGroupId()) ||
+        isTeamMember()
+      );
+      allow list: if isActive() && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.groupId != null && resource.data.groupId == myGroupId()) ||
+        isTeamMember()
+      );
+      // groupId can only ever be set to the CREATOR's own real group affiliation (or left null for
+      // an independent, ungrouped account) — never to an arbitrary value, so a company can't be
+      // planted inside a group its creator doesn't actually belong to.
+      // h134: the shared demo companies are put in place by the Administrator only.
+      allow create: if isActive() && (isAdmin() ||
+        (!(companyId in ['co_demo','co_skdemo','co_uaedemo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo']) &&
+         request.resource.data.ownerId == request.auth.uid &&
+         (request.resource.data.groupId == null || request.resource.data.groupId == myGroupId()))
+      );
+      // Nov 2026 hardening: a Company Team Access teammate is READ-ONLY on the server, not just in the
+      // app -- they appear in isTeamMember() for get/list above but are deliberately absent here, so a
+      // modified client or a direct API call can no longer write to the company's books. (Team Access
+      // has been view-only in the app since the view-only cap; this makes the database agree.)
+      // Non-administrators can also never re-assign a company: ownerId and groupId are immutable for
+      // them, so a group member or owner can't hand a company to another account or plant it in a
+      // group it doesn't belong to. Only an Administrator can move a company.
+      // Dec 2026: a company the Administrator has frozen (frozen == true) is read-only for everyone else.
+      allow update: if isActive() && (
+        isAdmin() ||
+        (resource.data.get('frozen', false) != true &&
+         (resource.data.ownerId == request.auth.uid ||
+          (resource.data.groupId != null && resource.data.groupId == myGroupId())) &&
+         request.resource.data.ownerId == resource.data.ownerId &&
+         request.resource.data.get('groupId', null) == resource.data.get('groupId', null) &&
+         !opensPayroll(request.resource.data))
+      );
+      // Deletion is deliberately narrower than read/write: only an Administrator, the Support user
+      // who administers this group, or a fully independent (ungrouped) owner may delete a company —
+      // an ordinary grouped 'user' account (or a Company Team Access teammate) cannot delete shared
+      // data outright. h134: a frozen company cannot be deleted either, except by an Administrator.
+      allow delete: if isActive() && (
+        isAdmin() || (resource.data.get('frozen', false) != true && (
+          (isSupport() && resource.data.groupId == request.auth.uid) ||
+          (resource.data.ownerId == request.auth.uid && resource.data.groupId == null)))
+      );
+    }
+    match /companies/{companyId}/attachments/{attachmentId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      // Same visibility and write access as the company document itself (owner, admin, a fellow group
+      // member/administering Support user, or a Company Team Access teammate) — this subcollection
+      // holds voucher attachments (scanned bills/receipts) AND encrypted employee documents (ID
+      // proofs, tax forms, increment letters — see docVaultKey/employeeDocumentsModal) as individual
+      // documents, kept off the main company document specifically so a handful of them can never
+      // blow past Firestore's 1 MiB cap. Employee documents are additionally encrypted client-side
+      // before they ever reach this collection, so even someone with direct rules-bypassing database
+      // access (a leaked service account, a raw export) gets ciphertext, not the document itself.
+      allow get, list: if isActive() && (
+        companyDoc().ownerId == request.auth.uid || isAdmin() ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
+        isTeamMember() ||
+        // h135: with Payroll hidden, only files of ordinary entries (payroll entries use payVoucherId, employees employeeId)
+        (hasAccount() && companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}) && resource.data.voucherId is string)
+      );
+      // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
+      // and nobody but the Administrator writes to a frozen company.
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+        companyDoc().ownerId == request.auth.uid ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
+      )));
+    }
+    match /companies/{companyId}/archives/{fyId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      // Financial Year Archiving (Nov 2026) -- one document per archived FY, holding that year's
+      // vouchers/stock adjustments plus the opening-balance snapshots the Archived Financial Year
+      // viewer needs (see archiveFY()/archivedFYModal()). Same visibility/write shape as the
+      // attachments subcollection right above: kept off the main company document so an older
+      // business's full voucher history can never blow past Firestore's 1 MiB cap on that one doc.
+      allow get, list: if isActive() && (
+        companyDoc().ownerId == request.auth.uid || isAdmin() ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
+        isTeamMember()
+      );
+      // Writes exclude Company Team Access teammates (view-only since Nov 2026 -- see /companies above),
+      // and nobody but the Administrator writes to a frozen company.
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+        companyDoc().ownerId == request.auth.uid ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
+      )));
+    }
+    match /companies/{companyId}/firmwork/{uid} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function isTeamMember() { return hasAccount() && (('teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds) ||
+        (companyDoc().get('hpOn', false) == true && request.auth.uid in companyDoc().get('teamMembers', {}))); }
+      // Firm Mode for staff (h119, Dec 2026) -- a teammate stays view-only on the company and its books. If the owner chose
+      // "Can update work", the teammate's changes to tasks, documents, notes and hours are kept here, in one record that
+      // only that teammate can write; the app puts them on top of the company's own Firm Mode records.
+      function canWork() { return isTeamMember() && companyDoc().get(['teamMembers', request.auth.uid, 'permissions', 'firm'], '') == 'work'; }
+      allow get, list: if isActive() && (
+        companyDoc().ownerId == request.auth.uid || isTeamMember() || isAdmin() ||
+        (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId())
+      );
+      allow create, update: if isActive() && uid == request.auth.uid && companyDoc().get('frozen', false) != true && canWork()
+        && request.resource.data.keys().hasOnly(['by','at','r'])
+        && request.resource.data.by is string && request.resource.data.by.size() <= 60
+        && request.resource.data.at is string && request.resource.data.r is map;
+      allow delete: if isActive() && (companyDoc().ownerId == request.auth.uid || isAdmin() || (isSupport() && companyDoc().get('groupId', null) == request.auth.uid));
+    }
+    match /teambooks/{companyId} {
+      // h135 (Dec 2026) -- the copy of a company without payroll, for Company Team Access teammates whose Payroll is
+      // "Hidden". The app of the people who can edit the company keeps it up to date. Such a teammate reads this copy and
+      // is refused the company itself (books, closed years and pieces).
+      function mainDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function canEdit() { return isAdmin() || (mainDoc().get('frozen', false) != true && (mainDoc().ownerId == request.auth.uid || (mainDoc().get('groupId', null) != null && mainDoc().groupId == myGroupId()))); }
+      allow get: if isActive() && (canEdit() || (hasAccount() && request.auth.uid in resource.data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {})));
+      allow list: if isActive() && (isAdmin() || (hasAccount() && request.auth.uid in resource.data.teamMemberIds));
+      allow create, update: if isActive() && canEdit() && request.resource.data.ownerId == mainDoc().ownerId && request.resource.data.hpCopy == true;
+      allow delete: if isActive() && canEdit();
+      match /st/{id} {
+        allow read, write: if isActive() && canEdit();
+      }
+      function reads() { return hasAccount() && request.auth.uid in get(/databases/$(database)/documents/teambooks/$(companyId)).data.teamMemberIds && request.auth.uid in mainDoc().get('teamMembers', {}); }
+      match /rbchunks/{id} {
+        allow get, list: if isActive() && (canEdit() || reads());
+        allow create, update, delete: if isActive() && canEdit();
+      }
+      match /archives/{id} {
+        allow get, list: if isActive() && (canEdit() || reads());
+        allow create, update, delete: if isActive() && canEdit();
+      }
+    }
+    match /companies/{companyId}/rbchunks/{pieceId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function isTeamMember() { return hasAccount() && 'teamMemberIds' in companyDoc() && request.auth.uid in companyDoc().teamMemberIds; }
+      // Compact storage (Dec 2026) -- a company's big lists (vouchers, payroll, ...) are kept compressed
+      // in pieces here, so the company is no longer limited by the 1 MiB cap on its own document (see
+      // RBZ in the app). Same visibility/write shape as the archives above; the shared demo companies'
+      // pieces are readable by every signed-in user, like the demo company documents themselves.
+      allow get, list: if isActive() && (
+        companyId in ['co_demo','co_skdemo','co_uaedemo','co_kedemo','co_bwdemo','co_ghdemo','co_usdemo','co_ukdemo','co_iedemo','co_ukstdemo','co_iestdemo','co_rudemo','co_sademo','co_ngdemo'] ||
+        companyDoc().ownerId == request.auth.uid || isAdmin() ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId()) ||
+        isTeamMember()
+      );
+      allow create, update, delete: if isActive() && (isAdmin() || (companyDoc().get('frozen', false) != true && (
+        companyDoc().ownerId == request.auth.uid ||
+        (companyDoc().groupId != null && companyDoc().groupId == myGroupId())
+      )));
+    }
+    // Sign-up step-1 details (name, username, mobile, email) saved for the email-verification link, so a link opened
+    // in another browser (e.g. the Gmail app) only asks for a password. The document id is a 48-character random
+    // token that only travels inside the emailed link. Anyone may create one (the person isn't signed in yet), but only
+    // the person signed in with that SAME verified email can read or delete it -- never list them.
+    match /signupDrafts/{token} {
+      allow create: if token.size() == 48
+        && request.resource.data.keys().hasOnly(['name','username','mobile','email','createdAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.username is string && request.resource.data.username.size() <= 40
+        && request.resource.data.mobile is string && request.resource.data.mobile.size() <= 20
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200
+        && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40;
+      allow get, delete: if request.auth != null && request.auth.token.email != null
+        && request.auth.token.email.lower() == resource.data.email;
+      allow list: if isAdmin();
+      allow update: if false;
+    }
+    match /publicInvoices/{token} {
+      // Online invoices (h105): the page a customer opens from a link, /i/<token>. The token is 40 random letters and
+      // digits, so only someone who was sent the link can open it; nobody can list them. Only people who can change
+      // the company's books can make, change or stop a link. A visitor can do one thing: record the time it was opened.
+      function canEditCompany(cid) {
+        let c = get(/databases/$(database)/documents/companies/$(cid)).data;
+        return isAdmin() || (c.get('frozen', false) != true && (
+          c.get('ownerId', null) == request.auth.uid ||
+          (c.get('groupId', null) != null && c.get('groupId', null) == (isSupport() ? request.auth.uid : myProfile().get('groupOwnerId', null)))
+        ));
+      }
+      function validInvoice(d) {
+        return d.keys().hasOnly(['cid','by','at','html','co','to','no','dateT','dueDate','dueDateT','total','totalT','due','dueT','paidT','status','upi','qr','link','bank','others','allDueT','seenAt'])
+          && d.cid is string && d.html is string && d.html.size() < 900000;
+      }
+      allow get: if true;
+      allow list: if false;
+      allow create: if isActive() && token.matches('^[A-Za-z0-9]{40}$') && validInvoice(request.resource.data) && canEditCompany(request.resource.data.cid);
+      allow update: if (isActive() && request.resource.data.cid == resource.data.cid && validInvoice(request.resource.data) && canEditCompany(resource.data.cid))
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenAt']) && request.resource.data.seenAt == request.time);
+      allow delete: if isActive() && canEditCompany(resource.data.cid);
+    }
+    match /settings/{docId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+    match /supportTickets/{ticketId} {
+      // A Support user may read tickets raised by one of their own group members.
+      allow get:    if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid) || (isSupport() && groupOwnerOf(resource.data.userId) == request.auth.uid);
+      // NOTE: a collection query (e.g. "my tickets" — .where('userId','==',myUid).get()) is
+      // evaluated against "list", not "get" — so without the self-clause below, an ordinary user
+      // (or a Support user checking their OWN raised tickets) could never actually query their own
+      // tickets back, even though "get" already allows reading one by its own id. This is what makes
+      // refreshMyTickets()/checkTicketUpdatesOnce() (which both query, not get-by-id) work at all.
+      allow list:   if isAdmin() || (isSupport() && groupOwnerOf(resource.data.userId) == request.auth.uid) || (isSignedIn() && resource.data.userId == request.auth.uid);
+      // h134: a new ticket starts open and without an answer; only the people who handle tickets can add those.
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'open' && request.resource.data.get('adminNote', '') == ''
+        && !request.resource.data.keys().hasAny(['approved','approvedAt','approvedBy','amountReceived','planApplied','validUntil','provisioned','provisionedAt','provisionedLimit','rejected','rejectedAt','escalated','escalatedAt','escalatedBy'])
+        && request.resource.data.subject is string && request.resource.data.subject.size() <= 500
+        && request.resource.data.message is string && request.resource.data.message.size() <= 20000;
+      // A Support user may update (status, admin note, escalate) tickets from their own group; the
+      // ticket's own author may still only flip seenByUser to dismiss the "updated" badge — every
+      // other field, including status and adminNote, stays admin/group-admin-only.
+      allow update: if isAdmin()
+        || (isSupport() && groupOwnerOf(resource.data.userId) == request.auth.uid)
+        || (isSignedIn() && resource.data.userId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenByUser']));
+      allow delete: if isAdmin();
+    }
+    match /newsletterSignups/{signupId} {
+      // Public, create-only: a landing-page visitor filling in "Stay Updated" has no account yet at
+      // all, so this can't require isSignedIn() the way supportTickets does. The client never reads,
+      // updates or deletes these — only a full Administrator can (e.g. from the Firebase Console),
+      // which is the entire reason this is its own narrow collection instead of piggybacking on
+      // something broader.
+      allow create: if request.resource.data.keys().hasOnly(['id','email','createdAt','source'])
+        && request.resource.data.email is string && request.resource.data.email.size() < 200
+        && request.resource.data.id == signupId && signupId.size() <= 60
+        && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40
+        && request.resource.data.source is string && request.resource.data.source.size() <= 40;
+      allow get, list, update, delete: if isAdmin();
+    }
+    match /errorLog/{entryId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['id','message','stack','url','userId','userName','at'])
+        && request.resource.data.message is string && request.resource.data.message.size() <= 500
+        && request.resource.data.stack is string && request.resource.data.stack.size() <= 2000
+        && request.resource.data.url is string && request.resource.data.url.size() <= 1000
+        && (request.resource.data.userId == null || request.resource.data.userId == request.auth.uid);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+    // Data Interchange (the floating 📨 messaging widget). Two threads per Support account: a
+    // "group" thread (id group_<supportUid>) shared by that Support account and everyone in its own
+    // group, and an "admin" thread (id admin_<supportUid>) private between that one Support account
+    // and any full Administrator. A plain 'user' account only ever touches its own group's thread.
+    match /interchangeThreads/{threadId} {
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      // Dec 2026: a team member sees only their group's thread -- never the summary (last message, who
+      // is typing) of the Support account's private line with the Administrator -- and an update can no
+      // longer move a thread into another group.
+      // h103 (Dec 2026): every account also has its OWN private line with the Administrator (type 'admin',
+      // groupOwnerId = that account's uid), so the Administrator can message anyone first. Nobody can read
+      // or write another person's line.
+      allow get, list: if isActive() && (isAdmin() ||
+        (isSupport() && resource.data.groupOwnerId == request.auth.uid) ||
+        (resource.data.type == 'admin' && resource.data.groupOwnerId == request.auth.uid) ||
+        (resource.data.type == 'group' && resource.data.groupOwnerId == myGroupId()));
+      // h134: a thread's id always follows from its type and owner, so nobody can take the id of another person's line,
+      // and only an Administrator can appear as "Administrator".
+      function nameOk() {
+        return isAdmin() || !soundsLikeAdmin(request.resource.data.get('lastSenderName', ''))
+          || (resource != null && request.resource.data.get('lastSenderName', '') == resource.data.get('lastSenderName', ''));
+      }
+      allow create: if isActive() && nameOk() && (isAdmin() || threadId == request.resource.data.type + '_' + request.resource.data.groupOwnerId) && (isAdmin() ||
+        (isSupport() && request.resource.data.groupOwnerId == request.auth.uid) ||
+        (request.resource.data.type == 'admin' && request.resource.data.groupOwnerId == request.auth.uid) ||
+        (request.resource.data.type == 'group' && request.resource.data.groupOwnerId == myGroupId()));
+      allow update: if isActive() && nameOk()
+        && request.resource.data.groupOwnerId == resource.data.groupOwnerId
+        && request.resource.data.get('type', null) == resource.data.get('type', null) && (isAdmin() ||
+        (isSupport() && resource.data.groupOwnerId == request.auth.uid) ||
+        (resource.data.type == 'admin' && resource.data.groupOwnerId == request.auth.uid) ||
+        (resource.data.type == 'group' && resource.data.groupOwnerId == myGroupId()));
+      allow delete: if false;
+    }
+    match /interchangeMessages/{messageId} {
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      // A 'group' message is visible to the whole group; an 'admin' message is visible only to that
+      // one Support account and to any full Administrator -- never to the Support account's own team,
+      // and never to a different Support account's admin thread.
+      allow get, list: if isActive() && (
+        isAdmin() ||
+        (resource.data.threadType == 'group' && resource.data.groupOwnerId == myGroupId()) ||
+        (resource.data.threadType == 'admin' && resource.data.groupOwnerId == request.auth.uid)
+      );
+      // senderId can never be spoofed to someone else's uid, and a message can only ever be created
+      // into a thread the sender actually belongs to (their own group, or their own admin line — an
+      // Administrator may post into ANY admin thread, replying as themselves). broadcast (the
+      // pinned group-wide-announcement flag) can only ever be set true by a Support account posting
+      // into its own group thread -- the client already gates this in the UI, but the rule is the
+      // real enforcement, same convention as everywhere else in this file.
+      allow create: if isActive() && request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.text is string && request.resource.data.text.size() < 4000 &&
+        (isAdmin() || (!soundsLikeAdmin(request.resource.data.get('senderName', '')) && request.resource.data.get('senderRole', 'user') != 'admin'
+          && (request.resource.data.get('senderRole', 'user') != 'support' || isSupport()))) &&
+        (!('broadcast' in request.resource.data) || request.resource.data.broadcast == false ||
+          (isSupport() && request.resource.data.threadType == 'group')) && (
+          isAdmin() ||
+          (request.resource.data.threadType == 'group' && request.resource.data.groupOwnerId == myGroupId()) ||
+          (request.resource.data.threadType == 'admin' && request.resource.data.groupOwnerId == request.auth.uid)
+        );
+      allow update, delete: if false;
+    }
+    match /interchangeReceipts/{receiptId} {
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      // A receipt records one viewer having seen one broadcast message -- readable by anyone who
+      // could read that group's messages (so the sender can see who's seen their announcement),
+      // writable only as a create-once record of the signed-in user's own view, and never editable
+      // or removable afterwards (not even by the viewer themselves).
+      allow get, list: if isActive() && (isAdmin() || resource.data.groupOwnerId == myGroupId() || resource.data.groupOwnerId == request.auth.uid);
+      allow create: if isActive() && request.resource.data.uid == request.auth.uid &&
+        (isAdmin() || request.resource.data.groupOwnerId == myGroupId() || request.resource.data.groupOwnerId == request.auth.uid);
+      allow update, delete: if false;
+    }
+    // Trusted Devices manager (Quick Unlock passkey registry) -- each doc records one browser that
+    // has registered a Quick Unlock passkey for its owner, so it can be listed and revoked from any
+    // other browser. Owner-only in both directions: nobody but the account itself can see or change
+    // its own device list, not even an Administrator or Support -- there's no legitimate reason for
+    // anyone else to read or revoke someone's Quick Unlock devices.
+    match /users/{uid}/trustedDevices/{deviceId} {
+      allow get, list: if isOwner(uid);
+      allow create, update: if isOwner(uid);
+      allow delete: if isOwner(uid);
+    }
+    // Public landing-page stats strip (task #230) -- a single doc, refreshed on-demand by an
+    // Administrator from the Admin Panel (see refreshPublicStats()), never written automatically or
+    // by anything client-facing a visitor could trigger. Publicly READABLE with no auth at all
+    // (the landing page shows it to a signed-out visitor), since it holds nothing more sensitive
+    // than rounded aggregate counts -- never a user's name, email, or company data.
+    match /appMeta/{docId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+    // ---- added with h174 (server part and protected history). Nothing above or below this block was changed. ----
+    // One line for each step in the books. The app may add a line in the name of the signed-in person with the time of the
+    // database; nobody can change or remove one through the app, not even an Administrator. (Somebody with access to the
+    // Firebase console still can.) The lines hold no amounts of single ledger lines and no names.
+    match /companies/{companyId}/events/{eventId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function edits() { return isAdmin() || companyDoc().ownerId == request.auth.uid || (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId()); }
+      allow get, list: if isActive() && edits();
+      allow create: if isActive() && edits()
+        && request.resource.data.keys().hasOnly(['v','by','at','a','ref','h','p','n'])
+        && request.resource.data.by == request.auth.uid && request.resource.data.at == request.time
+        && request.resource.data.a is string && request.resource.data.a.size() <= 40
+        && request.resource.data.get('ref', '') is string && request.resource.data.get('ref', '').size() <= 160
+        && request.resource.data.h is string && request.resource.data.h.size() == 64
+        && request.resource.data.get('p', '') is string && request.resource.data.get('p', '').size() <= 64;
+      allow update, delete: if false;
+    }
+    // Written by the server only (it does not pass these rules). People who can edit the company may read them.
+    match /companies/{companyId}/{kind}/{docId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      allow get, list: if kind in ['ops','approvals','jobs'] && isActive() && (isAdmin() || companyDoc().ownerId == request.auth.uid || (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId()));
+    }
+    match /serverStatus/{docId} {
+      allow get: if isAdmin();
+    }
+    // ---- end of the part added with h174 ----
+  }
+}

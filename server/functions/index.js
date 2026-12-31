@@ -1,0 +1,6 @@
+// The addresses of the server part. Not installed anywhere until the owner decides so: it needs a paid Firebase plan.
+const { onCall, HttpsError } = require('firebase-functions/v2/https'), { onSchedule } = require('firebase-functions/v2/scheduler'), { initializeApp } = require('firebase-admin/app'), { getFirestore } = require('firebase-admin/firestore'), E = require('./engine.js');
+if(!require('firebase-admin/app').getApps().length) initializeApp(); const db = getFirestore(), opt = { region:'asia-south1', maxInstances:5, enforceAppCheck:process.env.APP_CHECK==='on' };
+const call = f => onCall(opt, async r => { if(!r.auth || !r.auth.uid) throw new HttpsError('unauthenticated', 'Sign in first'); try{ return await f(db, r.auth.uid, r.data || {}); }catch(e){ console.error(f.name, e.code || '', String(e.message || e).slice(0, 200)); throw new HttpsError('internal', 'Nothing was stored. Try again.'); } });
+exports.postVoucher = call(E.postVoucher); exports.decideApproval = call(E.decide); exports.setPeriod = call(E.setPeriod); exports.setJob = call(E.setJob);
+exports.tick = onSchedule({ schedule:'every 60 minutes', timeZone:'Asia/Kolkata', region:'asia-south1', maxInstances:1, retryCount:0 }, () => E.tick(db));
