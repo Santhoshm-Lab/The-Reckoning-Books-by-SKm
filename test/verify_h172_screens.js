@@ -1,14 +1,14 @@
 // h172 — every page, window and button of the AI Accounting Centre, the stock pages and production, on a computer and on a phone.
 // Each kind of button is pressed once on every page, with a made-up company that has something in every part. Nothing may break,
 // show "undefined" or "NaN", leave a {gap} in a sentence, run over the edge of the screen, or have no name for a screen reader.
-const { kit } = require('./h145-kit'), seed = require('./h172-seed');
-const PAGES = ['home', 'draft', 'bank', 'rev', 'coll', 'pay', 'cfo', 'cash', 'bud', 'close', 'auto', 'sim', 'ctl'].map(p => ['ai', p]).concat(['', 'st', 'bat', 'item', 'val', 'buy', 'xf', 'cnt', 'lab', 'fc'].map(p => ['iw', p]), ['', 'ord', 'mo', 'bom', 'mrp', 'plan', 'wip', 'qc', 'jw', 'fig', 'set'].map(p => ['mf', p]), ['chk', 'per', 'ap', 'aud', 'inc', 'rec', 'adm'].map(p => ['en', p]));
+const { kit } = require('./h145-kit'), seed = require('./h172-seed'), seed2 = require('./h175-seed');
+const PAGES = ['home', 'draft', 'bank', 'fx', 'ib', 'rev', 'coll', 'pay', 'cfo', 'cash', 'bud', 'close', 'auto', 'sim', 'ctl'].map(p => ['ai', p]).concat(['', 'st', 'bat', 'item', 'val', 'buy', 'xf', 'cnt', 'lab', 'fc'].map(p => ['iw', p]), ['', 'ord', 'mo', 'bom', 'mrp', 'plan', 'wip', 'qc', 'jw', 'fig', 'set'].map(p => ['mf', p]), ['chk', 'per', 'ap', 'aud', 'inc', 'rec', 'adm'].map(p => ['en', p]));
 (async () => {
   let bad = 0, good = 0; const only = process.env.ONLY && new RegExp(process.env.ONLY);
   for (const [w, h] of [[1360, 900], [390, 844]]) {
     const k = await kit(process.argv[2], { viewport: { width: w, height: h } }), { page, errors } = k, say = (ok, m, x) => { if (ok) { good++; if (process.env.SHOW) console.log('  ok  ', m); } else { bad++; console.log('  FAIL', m, x === undefined ? '' : JSON.stringify(x).slice(0, 700)); } }; console.log(`${w} × ${h}`);
     const con = []; page.on('console', m => { if ((m.type() === 'error' && !/integrity|Failed to load resource/.test(m.text())) || /^seed/.test(m.text())) con.push(m.text().slice(0, 300)); });
-    const got = await page.evaluate(async () => { await shop([], []); }).then(() => page.evaluate(seed)); say(got.orders.length === 3 && got.sg === 4 && got.bud === 1 && got.counts === 1 && got.xf.length === 2 && !con.length, 'the made-up company has something everywhere', [got, con]);
+    const got = await page.evaluate(async () => { await shop([], []); }).then(() => page.evaluate(seed)); await page.evaluate(seed2); say(got.orders.length === 3 && got.sg === 4 && got.bud === 1 && got.counts === 1 && got.xf.length === 2 && !con.length, 'the made-up company has something everywhere', [got, con]);
     await page.evaluate(() => {
       window.open = () => ({ focus() {}, document: { write() {}, close() {} }, print() {}, close() {}, addEventListener() {} }); window.print = () => {}; URL.createObjectURL = () => 'blob:x'; HTMLAnchorElement.prototype.click = function () { }; try { navigator.clipboard.writeText = async () => {}; } catch (e) { }
       const F = ['ledgers', 'vouchers', 'items', 'warehouses', 'stockAdjustments', 'stockTransfers', 'cycleCounts', 'purchaseOrders', 'requisitions', 'pendingVouchers', 'budgets', 'bankClears', 'aiBook', 'mfg', 'finos', 'voucherAuditLog'].filter(f => state[f] !== undefined); window.SNAP = JSON.stringify(Object.fromEntries(F.map(f => [f, state[f]]))); window.LOCK = JSON.stringify([currentCompany.lockDate, currentCompany.periodLocks, currentCompany.lockedPeriods]);

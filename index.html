@@ -21371,8 +21371,8 @@ async function postForexRevaluation(overrideRates){
    creditor/payable ledger too -- see the two branches below, which always compute
    matched*(the Cr-side event's fxRate − the Dr-side event's fxRate) regardless of which side
    happened first or which party-type the ledger is. */
-function realizedForexEventsForLedger(l){
-  if(!l || !l.currency || l.currency==='inr') return [];
+function realizedForexEventsForLedger(l, all){ // all: every settled part, also at an equal rate, and what is still open on both sides
+  if(!l || !l.currency || l.currency==='inr') return all ? { M:[], dr:[], cr:[] } : [];
   const events = [];
   for(const v of state.vouchers){
     if(v.currency !== l.currency || !v.fxRate) continue;
@@ -21380,15 +21380,17 @@ function realizedForexEventsForLedger(l){
       if(e.ledgerId !== l.id) continue;
       const signed = ((Number(e.dr)||0) - (Number(e.cr)||0)) / v.fxRate;
       if(Math.abs(signed) < 0.005) continue;
-      events.push({ voucherId:v.id, date:v.date, fxRate:v.fxRate, amt:signed, createdAt:v.createdAt||'' });
+      events.push({ voucherId:v.id, date:v.date, fxRate:v.fxRate, amt:signed, createdAt:v.createdAt||'', to:Array.isArray(v.fxFor) ? v.fxFor : null });
     }
   }
   events.sort((a,b)=> a.date===b.date ? (a.createdAt||'').localeCompare(b.createdAt||'') : (a.date<b.date?-1:1));
   const drQueue=[], crQueue=[];
   const matches = [];
+  // h175: a payment that names its invoices (fxFor) settles those first; only the rest goes to the oldest
+  const first = (ev, Q, hit)=>{ let n = Math.abs(ev.amt); for(const id of ev.to||[]){ const i = Q.findIndex(q=>q.voucherId===id); if(i<0 || n<=0.005) continue; const lot = Q[i], m = r2(Math.min(n, lot.remaining)); matches.push(hit(lot, m)); lot.remaining = r2(lot.remaining-m); n = r2(n-m); if(lot.remaining<=0.005) Q.splice(i, 1); } return n; };
   for(const ev of events){
     if(ev.amt>0){
-      let rem = ev.amt;
+      let rem = !ev.to ? ev.amt : first(ev, crQueue, (lot, m)=>({ ledgerId:l.id, matchedForeign:m, drVoucherId:ev.voucherId, drFxRate:ev.fxRate, crVoucherId:lot.voucherId, crFxRate:lot.fxRate, date:ev.date, gainLoss:r2(m*(lot.fxRate-ev.fxRate)) }));
       while(rem>0.005 && crQueue.length){
         const lot = crQueue[0];
         const matched = Math.min(rem, lot.remaining);
@@ -21399,7 +21401,7 @@ function realizedForexEventsForLedger(l){
       }
       if(rem>0.005) drQueue.push({voucherId:ev.voucherId, date:ev.date, fxRate:ev.fxRate, remaining:rem});
     } else if(ev.amt<0){
-      let rem = -ev.amt;
+      let rem = !ev.to ? -ev.amt : first(ev, drQueue, (lot, m)=>({ ledgerId:l.id, matchedForeign:m, drVoucherId:lot.voucherId, drFxRate:lot.fxRate, crVoucherId:ev.voucherId, crFxRate:ev.fxRate, date:ev.date, gainLoss:r2(m*(ev.fxRate-lot.fxRate)) }));
       while(rem>0.005 && drQueue.length){
         const lot = drQueue[0];
         const matched = Math.min(rem, lot.remaining);
@@ -21411,6 +21413,7 @@ function realizedForexEventsForLedger(l){
       if(rem>0.005) crQueue.push({voucherId:ev.voucherId, date:ev.date, fxRate:ev.fxRate, remaining:rem});
     }
   }
+  if(all) return { M:matches, dr:drQueue, cr:crQueue };
   return matches.filter(m=>Math.abs(m.gainLoss)>=0.01);
 }
 // Every previously-posted realized-forex Journal records exactly which (dr voucher, cr voucher,
@@ -51377,7 +51380,7 @@ const bankSameWord = (a, b)=> a===b || (Math.min(a.length, b.length)>=4 && (a.st
    A name counts as the same only when all of it is on the line and nothing is added to it: "Anand" is not "Anandam", "ABC Traders" is not
    "ABC Traders 2", "Customer A" is not "Customer B". Numbers, initials and letters of every script count. "Mr", "and" and "Pvt Ltd" do not. */
 const BANK_LEGAL = new Set('pvt private ltd limited llp llc inc incorporated plc pte gmbh fze fzco ooo ooo. ооо зао'.split(' ')), BANK_LINK = new Set('and the mr mrs ms miss messrs shri sri shree smt'.split(' '));
-const BANK_EDGE = new Set('to by of in on at no dr cr rs re inv ref chq utr upi/p2p hdfc sbi axis kotak pnb citi hsbc idbi rbl federal indusind canara barclays lloyds natwest chase mpesa thanks thank ok paid salary rent fees fee charges order goods purchase purchases sale sales settled full part final loan emi mandate autopay collect request jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december'.split(' '));
+const BANK_EDGE = new Set('to by of in on at no dr cr rs re inv ref chq utr wire swift inward outward remittance upi/p2p hdfc sbi axis kotak pnb citi hsbc idbi rbl federal indusind canara barclays lloyds natwest chase mpesa thanks thank ok paid salary rent fees fee charges order goods purchase purchases sale sales settled full part final loan emi mandate autopay collect request jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december'.split(' '));
 function bankFold(t){ return String(t||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').normalize('NFC').toLowerCase().replace(/ß/g,'ss').replace(/ø/g,'o').replace(/æ/g,'ae').replace(/ł/g,'l'); }
 const bankLaw = T=>{ const w = T.filter(x=>BANK_LEGAL.has(x)); return !w.length ? '' : /^(pvt|private|ltd|limited)$/.test(w[0]) ? 'ltd' : w[0]; };
 // h145: bank words that are also parts of business names. Next to a name they may belong to it: "Kaveri" is not "Kaveri Mobile".
@@ -75304,7 +75307,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h174 · 31 Dec 2026';
+const RB_BUILD = 'h175 · 31 Dec 2026';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -134881,7 +134884,7 @@ const EN_IV = {
   lock(){ const c = currentCompany.bookClose || {}, H = new Map((c.history || []).map(h => [h.period, h.lockedAt])), W = enS().win; enS().per.forEach(p => { if(['soft', 'hard'].includes(p.st)) H.set(p.id, p.at); }); if(!H.size) return { na:1 }; return { look:rbLogAll(false).filter(e => e.voucherId && (e.after || e.before || {}).date && H.has(enM((e.after || e.before).date)) && e.at > H.get(enM((e.after || e.before).date)) && !W.some(w => w.m===enM((e.after || e.before).date) && e.at >= w.at && e.at <= (w.x || w.until))).slice(0, 200).map(e => ({ v:e.voucherId, t:`${gvWhen(e.at)} ${e.byName || ''}` })) }; },
   appr(){ const R = enS().rul.filter(r => r.on); if(!R.length) return { na:1 }; const from = enS().rul0 || (gvB().log.find(l => l.rec===xT('Approval rules')) || {}).at || ''; const A = new Set(enS().ap.filter(a => a.st==='used').map(a => a.vid)); return { look:state.vouchers.filter(v => v.createdAt && v.createdAt > from && !v.approvedBy && !A.has(v.id) && !enEdge(v) && enVNeedN(v) > 0).slice(0, 200).map(v => ({ v:v.id })) }; },
   job(){ const L = enS().jr.filter(r => r.st==='fail' && !r.x); return { bad:L.slice(-50).map(r => ({ t:`${r.n || ''} ${gvWhen(r.at)}: ${r.err || ''}` })) }; },
-  ib(){ if(typeof ibCheck!=='function' || !enS().br.length) return { na:1 }; return { look:ibCheck() }; },
+  ib(){ if(!enS().ibx.length) return { na:1 }; const C = ibCheck().filter(c => c.sev!=='info').map(c => ({ ...c, v:c.vid, t:`${xT(c.t)}: ${c.why}`, hard:/entry of a transfer|transfer ledger/.test(c.t) })); return { bad:C.filter(c => c.hard), look:C.filter(c => !c.hard) }; },
   seal(){ const a = securityAuditResult && securityAuditResult.companyId===enCo() ? securityAuditResult : null, n = VSEAL.cid===enCo() ? VSEAL.bad.size + VSEAL.miss.size : 0; if(hpActive()) return { na:1 }; if(!a && !n) return { wait:1 }; return { bad:[...((a && a.issues) || []).map(i => ({ t:i.reason })), ...(n ? [{ t:xT('{n} entries were changed outside the app', { n }) }] : [])] }; } };
 const enWhSum = i => rbQ6(stockByWarehouseForItem(i).reduce((s, x) => s + (+x.qty || 0), 0) + (+pendingInTransitForItem(i.id) || 0));
 function enParty(f, sign){ const out = []; state.ledgers.filter(f).forEach(l => { const b = r2(ledgerBalance(l.id) * sign), o = r2(partyOutstandingInvoices(l.id).reduce((s, i) => s + (+i.remaining || 0), 0)); if(o > Math.max(b, 0) + 0.5) out.push({ l:l.id, t:`${bixDn(l)}: ${fosM(o)} / ${fosM(b)}` }); }); return { look:out }; }
@@ -134994,6 +134997,237 @@ async function srvOn(){ if(!gvMay('pol')) return false; const cid = enCo(), id =
   let safe = false; try{ await srvEv(cid).doc(id).update({ a:'x' }); }catch(e){ safe = true; } if(!safe) return xT('The database would let people change these lines. It stays off until the new rules are published.'); const K = rbKeep('aiBook'); enS().set.ev = 'on'; enS().set.evAt = gvNow(); if(!(await gvSave(K))) return false; rbNoteX('setting', 'Second copy of the history', 'on'); return true; }
 async function srvCompare(){ const cid = enCo(), from = enS().set.evAt || '', s = await srvEv(cid).orderBy('at', 'desc').limit(1000).get(), M = new Map(s.docs.map(d => [d.id, d.data()])), L = rbLogAll(false), have = new Map(L.map(e => [srvId(e), e])), out = []; M.forEach((v, k) => { if(v.a==='start') return; const e = have.get(k); if(!e) out.push({ k, why:'This line is missing in the history' }); else if(e.hash!==v.h) out.push({ k, why:'This line was changed in the history' }); }); L.forEach(e => { const k = srvId(e); if(e.at > from && !M.has(k) && s.docs.length < 1000 && !SRV.q.has(k)) out.push({ k, why:'This line has no second copy' }); }); return { n:M.size, bad:out }; }
 Object.assign(GV_DO, { enEvOn:() => enSaid(srvOn(), 'Switched on'), enEvC:async () => { try{ const r = await srvCompare(); xpWin('en-ev', xH('Second copy of the history'), r.bad.length ? bixTbl(['Line', 'What is wrong'], r.bad.slice(0, 200).map(x => [gvU(x.k), xH(x.why)])) : gvN('{n} lines were compared. They agree.', { n:r.n }), { cls:'gv-win' }); }catch(e){ toast(xT('The second copy could not be read'), { type:'error' }); } } });
+
+/* ---------- h175 — Part 1: more languages for free questions, the way of paying, and more hints ----------
+   The question is turned into the English words the one reader of Reko knows. There is no second reader and nothing leaves the device. */
+const EN_SAY = `कितने पैसे देने हैं=how much do i owe;किसे पैसे देने हैं=who do i owe;किसको पैसे देने हैं=who do i owe;किसे भुगतान करना है=who do i owe;मुझे कौन पैसे देगा=who owes me;किससे पैसे लेने हैं=who owes me;बैंक में कितना पैसा=bank balance;हाथ में नकद=cash in hand;नकद कितना है=cash in hand;चालू वित्त वर्ष=this financial year;इस वित्त वर्ष=this financial year;पिछले वित्त वर्ष=last financial year;वित्त वर्ष=financial year;उत्पादन ऑर्डर=production orders;उत्पादन लागत=production cost;निर्माण लागत=production cost;अधूरा काम=work in progress;अधूरा उत्पादन=work in progress;देर से चल रहे=delayed;देर से=delayed;देर=delayed;वेतन=salary;तनख्वाह=salary;सैलरी=salary;टैक्स कितना=how much tax;जीएसटी=gst;आपूर्तिकर्ता=supplier;विक्रेता=supplier;दस्तावेज़=documents;दस्तावेज=documents;शाखा=branch;शाखाएं=branches;विदेशी मुद्रा लाभ=exchange gain;विनिमय लाभ=exchange gain;कल=yesterday;परसों=2 days ago;तिमाही=quarter;इस तिमाही=this quarter;पिछली तिमाही=last quarter;पिछले हफ्ते=last week;इस हफ्ते=this week;लाख=lakh;करोड़=crore;हज़ार=thousand;हजार=thousand;से ज़्यादा=above;से ज्यादा=above;से अधिक=above;से कम=below;और=and
+உற்பத்தி ஆர்டர்=production orders;உற்பத்தி ஆணை=production orders;உற்பத்திச் செலவு=production cost;உற்பத்தி செலவு=production cost;தயாரிப்புச் செலவு=production cost;முடியாத வேலை=work in progress;முடியாத உற்பத்தி=work in progress;தாமதமான=delayed;தாமதம்=delayed;சம்பளம்=salary;யாருக்குப் பணம் தர வேண்டும்=who do i owe;யாருக்கு பணம் தர வேண்டும்=who do i owe;நான் யாருக்குப் பணம் தர வேண்டும்=who do i owe;கையில் பணம்=cash in hand;ரொக்க இருப்பு=cash in hand;வங்கி இருப்பு=bank balance;இந்த நிதியாண்டு=this financial year;கடந்த நிதியாண்டு=last financial year;நிதியாண்டு=financial year;இந்தக் காலாண்டு=this quarter;இந்த காலாண்டு=this quarter;கடந்த காலாண்டு=last quarter;இந்த வாரம்=this week;கடந்த வாரம்=last week;நேற்று=yesterday;இன்று=today;கிளை=branch;ஆவணங்கள்=documents;ஆவணம்=documents;அந்நியச் செலாவணி லாபம்=exchange gain;லட்சம்=lakh;கோடி=crore;ஆயிரம்=thousand;மேல்=above;அதிகமான=above;குறைவான=below;மற்றும்=and;சரக்கு மதிப்பு=stock value
+أوامر الإنتاج=production orders;أمر إنتاج=production orders;تكلفة الإنتاج=production cost;تكلفة التصنيع=production cost;إنتاج غير مكتمل=work in progress;تحت التشغيل=work in progress;المتأخرة=delayed;متأخرة=delayed;الرواتب=salary;رواتب=salary;الراتب=salary;لمن أدين=who do i owe;لمن يجب أن أدفع=who do i owe;كم أدين=how much do i owe;النقد في الصندوق=cash in hand;النقد المتوفر=cash in hand;السنة المالية الحالية=this financial year;هذه السنة المالية=this financial year;السنة المالية الماضية=last financial year;السنة المالية=financial year;قيمة المخزون=stock value;أمس=yesterday;البارحة=yesterday;المستندات=documents;مستندات=documents;الفروع=branches;الفرع=branch;فرع=branch;أرباح الصرف=exchange gain;فروق العملة=exchange gain;ألف=thousand;مليون=million;أكثر من=above;أقل من=below;وماذا عن=what about;ماذا عن=what about
+остаток в банке=bank balance;сколько в банке=bank balance;остаток на счёте=bank balance;остаток на счете=bank balance;деньги в кассе=cash in hand;остаток в кассе=cash in hand;сколько денег=how much cash;стоимость запасов=stock value;остатки на складе=stock value;кому я должен=who do i owe;кому мы должны=who do i owe;сколько я должен=how much do i owe;кто должен=who owes me;производственные заказы=production orders;производственный заказ=production orders;заказы в производстве=production orders;себестоимость производства=production cost;стоимость производства=production cost;незавершённое производство=work in progress;незавершенное производство=work in progress;просроченные=delayed;опаздывают=delayed;зарплата=salary;зарплаты=salary;зарплату=salary;зарплате=salary;этот финансовый год=this financial year;в этом финансовом году=this financial year;прошлый финансовый год=last financial year;в прошлом финансовом году=last financial year;финансовый год=financial year;вчера=yesterday;сегодня=today;документы=documents;филиалы=branches;филиал=branch;филиалами=branches;курсовая разница=exchange gain;курсовая прибыль=exchange gain;тысяч=thousand;тыс=thousand;миллион=million;млн=million;больше=above;более=above;меньше=below;менее=below;а в этом месяце=and this month;а в прошлом месяце=and last month;а за=and;а=and
+ഉത്പാദന ഓർഡർ=production orders;ശമ്പളം=salary;സ്റ്റോക്ക് മൂല്യം=stock value;ശാഖ=branch;ഇന്നലെ=yesterday
+ఉత్పత్తి ఆర్డర్=production orders;జీతం=salary;జీతాలు=salary;స్టాక్ విలువ=stock value;శాఖ=branch;నిన్న=yesterday
+ಉತ್ಪಾದನಾ ಆದೇಶ=production orders;ಸಂಬಳ=salary;ಸ್ಟಾಕ್ ಮೌಲ್ಯ=stock value;ಶಾಖೆ=branch;ನಿನ್ನೆ=yesterday
+উৎপাদন অর্ডার=production orders;বেতন=salary;স্টকের মূল্য=stock value;শাখা=branch;গতকাল=yesterday
+تنخواہ=salary;پیداواری آرڈر=production orders;اسٹاک کی قیمت=stock value;شاخ=branch`;
+const EN_MON = `जनवरी,फरवरी|फ़रवरी,मार्च,अप्रैल,मई,जून,जुलाई,अगस्त,सितंबर|सितम्बर,अक्टूबर|अक्तूबर,नवंबर|नवम्बर,दिसंबर|दिसम्बर
+ஜனவரி,பிப்ரவரி,மார்ச்,ஏப்ரல்,மே,ஜூன்,ஜூலை,ஆகஸ்ட்,செப்டம்பர்,அக்டோபர்,நவம்பர்,டிசம்பர்
+يناير,فبراير,مارس,أبريل|ابريل,مايو,يونيو,يوليو,أغسطس|اغسطس,سبتمبر,أكتوبر|اكتوبر,نوفمبر,ديسمبر
+январь|января|январе,февраль|февраля|феврале,март|марта|марте,апрель|апреля|апреле,май|мая|мае,июнь|июня|июне,июль|июля|июле,август|августа|августе,сентябрь|сентября|сентябре,октябрь|октября|октябре,ноябрь|ноября|ноябре,декабрь|декабря|декабре`;
+{ const have = new Set(AB_XLATE.map(x => x[0])), R = []; EN_SAY.split(/[;\n]/).forEach(s => { const i = s.indexOf('='); if(i > 0 && !have.has(s.slice(0, i))) R.push([s.slice(0, i), s.slice(i + 1)]); }); EN_MON.split('\n').forEach(l => l.split(',').forEach((m, i) => m.split('|').forEach(w => { if(!have.has(w)) R.push([w, AB_MON[i]]); })));
+  R.sort((a, b) => b[0].length - a[0].length); AB_XLATE.unshift(...R.filter(r => r[0].includes(' '))); AB_XLATE.push(...R.filter(r => !r[0].includes(' '))); abXlateRe = null; }
+// Tamil and Hindi written with English letters
+const EN_LAT = [[/\b(indha|intha|inda) (maasam|maadham|matham|masam)\b/g, 'this month'], [/\b(pona|kadantha|kadandha|last) (maasam|maadham|matham|masam)\b/g, 'last month'], [/\b(indha|intha) (varusham|varudam|aandu)\b/g, 'this year'], [/\b(pona|kadantha) (varusham|varudam|aandu)\b/g, 'last year'], [/\b(indha|intha) (vaaram|varam)\b/g, 'this week'], [/\b(evlo|evalavu|evvalavu|ethana|ethanai)\b/g, 'how much'], [/\b(virpanai|vitpanai)\b/g, 'sales'], [/\b(selavu|chelavu)\b/g, 'expenses'], [/\b(laabam|labam)\b/g, 'profit'], [/\b(sambalam)\b/g, 'salary'], [/\b(sarakku)\b/g, 'stock'], [/\b(kaasu iruppu|kai iruppu)\b/g, 'cash in hand'], [/\b(vangi|bank) iruppu\b/g, 'bank balance'], [/\byaar enakku (panam|kaasu)( tharanum| thara vendum| tharanum)?\b/g, 'who owes me'], [/\bnaan yaarukku (panam|kaasu)( tharanum| thara vendum)?\b/g, 'who do i owe'], [/\b(tankhwah|tankha|vetan)\b/g, 'salary'], [/\bkis(e|ko) (paisa|paise) (dena|dene) (hai|hain)\b/g, 'who do i owe'], [/\b(kharcha|kharche|kharch)\b/g, 'expenses'], [/\b(munafa|labh)\b/g, 'profit'], [/\b(pichle|pichla) (saal|sal)\b/g, 'last year'], [/\b(is|iss) (saal|sal)\b/g, 'this year']];
+abTranslate = (o => function(q){ let r = o.apply(this, arguments); if(/[a-z]/.test(r)) EN_LAT.forEach(([a, b]) => { r = r.replace(a, b); }); return r; })(abTranslate);
+gvAskKey = (o => function(q){ const k = o.apply(this, arguments); if(k || !q || String(q).length > 200) return k; const t = abNorm0(q); return t && t!==bixFold(q) ? o(t) : ''; })(gvAskKey);
+
+/* questions the reader had no answer for: salaries, unfinished production, documents, branches and exchange differences. Each one keeps to the rights of the person who asks. */
+const EN_Q = [['wip', /\bwork in progress\b|\bwip\b|\bunfinished (production|goods|work)\b/], ['edi', /\bdocuments?\b.*\b(wait|open|pending|answer|new|today|how many|how much)\b|\b(wait|open|pending|new|how many|how much|which)\w*\b.*\b(edi )?documents?\b|\bedi\b/], ['ib', /\b(inter.?branch|between (the |my |our )?branches)\b|\bbranch(es)?\b.*\b(owe|balance|transfer)/], ['fx', /\bexchange (gain|loss|difference)s?\b|\b(forex|fx|currency) (gain|loss)/]];
+const enQMay = { wip:() => deskAllowed('mfg') && bixMay('inv'), edi:() => edxMay(), ib:() => deskAllowed('reports') && bixMay('party'), fx:() => deskAllowed('reports') };
+function enReply(q){ if(screen!=='app' || !currentUser || !currentCompany || !q || String(q).length > 200) return null; const n = abNorm0(q); if(/\b(how (do|can|to)|what is an?|explain|meaning|define|post|pay the|enter|create|draft|what if)\b/.test(n)) return null; const x = EN_Q.find(r => r[1].test(n)); if(!x) return null; const k = x[0], T = xT, L = [], act = [], row = (...a) => L.push('• ' + a.filter(Boolean).join(', '));
+  const P = abPeriod(n) || abDefaultPeriod(), per = `${rbDate(P.from)} – ${rbDate(P.to)}`, end = (title, how, at) => ({ kind:'watch', title:T(title), text:[...L, `${T('Company')}: ${currentCompany.name}, ${at || per}, ${rbCurCode()}`, how ? `${T('How it is worked out')}: ${T(how)}` : ''].filter(Boolean).join('\n'), sources:[], actions:act });
+  if(!enQMay[k]()) return { kind:'watch', title:T('Not open to you'), text:T('You cannot open this part of the books, so I cannot answer.'), sources:[], actions:[] };
+  if(k==='wip'){ const R = mfoWipRec('2000-01-01', aiToday(), '').filter(r => Math.abs(r.end) > 0.005), s = r2(R.reduce((a, r) => a + r.end, 0)); L.push(R.length ? T('Unfinished production: {a} on {n} orders', { a:bixM(s), n:R.length }) : T('No order has unfinished work.')); R.sort((a, b) => b.end - a.end).slice(0, 6).forEach(r => row(r.n, bixM(r.end))); act.push({ act:'tab:mfg', label:T('Open production'), primary:true }); return end('Work in progress', 'All costs of the open orders less what was finished, lost or taken back', rbDate(aiToday())); }
+  if(k==='edi'){ const D = edxLive().filter(r => !r.stop && r.date >= P.from && r.date <= P.to), W = edxTodo().filter(x => !x.t.done); L.push(T('Documents: {n}. Waiting for somebody: {m}', { n:D.length, m:W.length })); act.push({ act:'tab:orders', label:T('Open the documents'), primary:true }); return end('Business documents', 'The register of the Electronic Data Interchange Centre, only what you may see'); }
+  if(k==='ib'){ const B = ibNet(); if(!ibBrs().length) L.push(T('Your books do not record branches yet.')); else if(!B.length) L.push(T('No branch owes another branch anything.')); B.slice(0, 8).forEach(r => row(T('{a} owes {b}', { a:ibNm(r.o), b:ibNm(r.t) }), bixM(r.a))); act.push({ act:'bi', arg:'gv:ib', label:T('Show me'), primary:true }); return end('Between branches', 'All transfers between branches that are in the books, both directions against each other', rbDate(aiToday())); }
+  const E = fxGains(P.from, P.to), sum = r2(E.reduce((a, r) => a + r.gainLoss, 0)); L.push(E.length ? T('Exchange difference of settled invoices: {a}', { a:bixM(sum) }) : T('No invoice in another currency was settled in this period.')); act.push({ act:'bi', arg:'gv:fx', label:T('Show me'), primary:true }); return end('Exchange differences', 'The rate on the day of payment against the rate on the invoice'); }
+// salaries: only when the books have no better answer (budget, headcount, a person, a sum). A person without the right is told so.
+function enSal(q){ const n = abNorm0(q); if(!/\b(salary|salaries|payroll|wages)\b/.test(n) || /\b(how (do|can|to)|what is an?|explain|meaning|define|post|enter|create|draft|what if)\b/.test(n)) return null; const T = xT; if(!deskAllowed('payroll') || !gvCan('pay') || hpActive()) return { kind:'watch', title:T('Not open to you'), text:T('You cannot open this part of the books, so I cannot answer.'), sources:[], actions:[] };
+  const P = abPeriod(n) || abDefaultPeriod(), a = P.from.slice(0, 7), b = P.to.slice(0, 7), R = (state.salaryVouchers || []).filter(s => !s.voided && s.month >= a && s.month <= b), un = r2(R.filter(r => r.unpaid).reduce((x, r) => x + (+r.netPay || 0), 0)); return { kind:'watch', title:T('Salaries'), text:[R.length ? T('Salaries: {a} to pay out for {n} pay slips', { a:bixM(r2(R.reduce((x, r) => x + (+r.netPay || 0), 0))), n:R.length }) : T('No pay slip was made for this period.'), un ? T('Not paid yet: {a}', { a:bixM(un) }) : '', `${T('Company')}: ${currentCompany.name}, ${rbMon(a)}${a===b ? '' : ' – ' + rbMon(b)}, ${rbCurCode()}`, `${T('How it is worked out')}: ${T('The pay slips of these months')}`].filter(Boolean).join('\n'), sources:[], actions:[{ act:'tab:payroll', label:T('Open payroll'), primary:true }] }; }
+abAnswer = (o => function(q){ const r = o.apply(this, arguments); if(!r || r.kind!=='unknown') return r; try{ return enSal(q) || r; }catch(e){ return r; } })(abAnswer);
+bookReply = (o => function(q){ const r = o.apply(this, arguments); if(r) return r; try{ return enReply(q); }catch(e){ console.warn('answer', e); return r; } })(bookReply);
+
+/* ---- the way of paying ---- */
+const PM = { cash:'Cash', bank:'Bank transfer', upi:'Digital payment', card:'Card', chq:'Cheque' };
+const PM_W = [['chq', /\bcheque|\bcheck no|\bchq\b|\bdd no|चेक|காசோலை|شيك|чек(ом)?\b/i], ['card', /\b(credit|debit) ?card\b|\bcard\b|\bpos\b|कार्ड|அட்டை|بطاقة|карт(а|ой|е)/i], ['upi', /\bupi\b|\bgpay\b|google ?pay|phone ?pe|\bpaytm\b|\bbhim\b|\bwallet\b|apple ?pay|\bpaypal\b|यूपीआई|யுபிஐ|محفظة|сбп/i], ['bank', /\bneft\b|\brtgs\b|\bimps\b|\bach\b|\bswift\b|\bsepa\b|bank transfer|(from|through|by|via|into|in) (the )?bank|\bwire\b|बैंक|வங்கி|البنك|تحويل|банк/i], ['cash', /\bcash\b|नकद|ரொக்க|نقد|наличны/i]];
+const pmWord = s => (PM_W.find(x => x[1].test(String(s || ''))) || [''])[0], pmLed = l => l ? bucketOf(l)==='cash' ? 'cash' : /card/i.test(l.name) ? 'card' : /upi|wallet|paytm|gpay|phonepe/i.test(l.name) ? 'upi' : 'bank' : '';
+function pmOf(v){ const m = (v.entries || []).map(e => ledgerOf(e.ledgerId)).find(l => l && aiIsMoney(l)); if(!m) return ''; if(v.pm && PM[v.pm]) return v.pm; const w = pmWord(v.narration); return bucketOf(m)==='cash' ? 'cash' : w && w!=='cash' ? w : pmLed(m); }
+// said in the line, then what was done with the same party or ledger before, then the ledger the money comes from
+function pmGuess(text, type, led, mon){ const w = pmWord(text); if(w) return { m:w, by:'said' }; const U = led ? state.vouchers.filter(v => v.type===type && (v.entries || []).some(e => e.ledgerId===led)).slice(-10) : [], n = new Map(); U.forEach(v => { const m = pmOf(v); if(m) n.set(m, (n.get(m) || 0) + 1); }); const b = [...n].sort((a, c) => c[1] - a[1])[0]; if(b && b[1] >= 2 && b[1] / U.length >= 0.6) return { m:b[0], by:'past', n:b[1], of:U.length, last:U.filter(v => pmOf(v)===b[0]).slice(-2) }; const l = ledgerOf(mon); return l ? { m:pmLed(l), by:'led', l:l.name } : null; }
+function pmMoney(m, type, led){ const M = state.ledgers.filter(l => aiIsMoney(l) && !l.virtual && isLedgerVisibleToCurrentUser(l)), F = m==='cash' ? M.filter(l => bucketOf(l)==='cash') : M.filter(l => bucketOf(l)!=='cash' && (m==='bank' || m==='chq' ? pmLed(l)==='bank' : pmLed(l)===m)), G = F.length || m==='cash' ? F : M.filter(l => pmLed(l)==='bank'); if(G.length < 2) return (G[0] || {}).id || ''; const n = new Map(); state.vouchers.slice(-400).forEach(v => { if(v.type===type) v.entries.forEach(e => { if(G.some(l => l.id===e.ledgerId)) n.set(e.ledgerId, (n.get(e.ledgerId) || 0) + (led && v.entries.some(x => x.ledgerId===led) ? 50 : 1)); }); }); return ([...n].sort((a, b) => b[1] - a[1])[0] || [G[0].id])[0]; }
+gvFrom = (o => function(text, x){ let r = o.apply(this, arguments); if((!r || !r.sg) && /[^\u0000-\u024f]/.test(String(text || ''))){ const t = abTranslate(String(text).toLowerCase()).trim(); if(t && t!==text) r = o.call(this, t, x); if(r && r.sg && r.sg.act){ r.sg.act.narr = String(text).slice(0, 160); r.sg.learn = null; } } const s = r && r.sg, a = s && s.act; if(!a || !['Payment', 'Receipt'].includes(a.type)) return r;
+  const pay = a.type==='Payment', mi = pay ? 1 : 0, li = pay ? 0 : 1, led = a.lines[li][0], g = pmGuess(text, a.type, led, a.lines[mi][0]); if(!g) return r; const was = a.lines[mi][0], wl = ledgerOf(was), fit = wl && (g.m==='cash') === (bucketOf(wl)==='cash'); if(g.by==='said' && !fit){ const m = pmMoney(g.m, a.type, led); if(m){ a.lines[mi][0] = m; s.miss = (s.miss || []).filter(q => q!==xT('Cash or bank is not known')); } } else if(g.by==='past' && !was){ const m = pmMoney(g.m, a.type, led); if(m){ a.lines[mi][0] = m; s.miss = (s.miss || []).filter(q => q!==xT('Cash or bank is not known')); } }
+  a.x = { ...(a.x || {}), pm:g.m }; s.pm = g; const say = g.by==='said' ? xT('Way of paying: {m}, as the line says', { m:xT(PM[g.m]) }) : g.by==='past' ? xT('Way of paying: {m}, as in {n} of the last {k} entries', { m:xT(PM[g.m]), n:g.n, k:g.of }) : xT('Way of paying: {m}, because the money ledger is {l}', { m:xT(PM[g.m]), l:g.l }); s.why = [s.why, say].filter(Boolean).join('. '); s.asm = (s.asm || []).concat(g.by==='said' ? [] : [xT('The way of paying is not in the line. Check it.')]);
+  if(pay && g.m==='cash' && rbIsIndia() && r2(gvAmt(a)) > 10000){ const m = pmMoney('bank', a.type, led); s.miss = (s.miss || []).concat(xT('Cash above ₹10,000 to one person on one day may not count as a cost for income tax. Ask your accountant or pay by bank.')); if(m) s.alt = (s.alt || []).concat({ l:m, mon:1, t:xT('Pay by bank instead') }); }
+  if(s.miss && s.miss.length) s.lvl = 'weak'; return r; })(gvFrom);
+// what a suggestion takes for granted, shown with the reason
+gvWhy = (o => function(s, idea){ o.apply(this, arguments); const A = (s.asm || []).concat(s.act && s.act.x && s.act.x.pm ? [] : []), d = document.querySelector('#xpWin .gv-dl, .gv-win .gv-dl'); if(A.length && d){ const t = document.createElement('div'); t.innerHTML = `<dl><dt>${xH('What it takes for granted')}</dt><dd>${gvLn(A.map(gvU))}</dd></dl>`; const e = d.querySelectorAll('dt')[2]; [...t.firstChild.children].forEach(c => d.insertBefore(c, e || null)); } })(gvWhy);
+
+/* ---- a yearly cost that belongs to more than one month ---- */
+const EN_YR = /\b(annual|yearly|12 months|twelve months|one year|1 year|for the year|insurance|amc|maintenance contract|licen[cs]e fee|subscription for)\b|वार्षिक|ஆண்டு (சந்தா|கட்டணம்)|سنوي|годов(ой|ая|ое)/i;
+function enSpread(){ const from = addDays(aiToday(), -120), done = new Set(state.vouchers.filter(v => v.fromPrepaidVoucher).map(v => v.fromPrepaidVoucher)); return state.vouchers.filter(v => v.date >= from && ['Payment', 'Purchase', 'Journal'].includes(v.type) && !v.prepaidMonths && !v.fromPrepaidVoucher && !done.has(v.id) && !v.fromRecurring && !v.revOf && EN_YR.test(v.narration || '') && gvSeeV(v)).map(v => { const e = v.entries.find(x => x.dr > 0 && ['dexp', 'iexp'].includes(bucketOf(ledgerOf(x.ledgerId) || {}))); if(!e || !(voucherAmount(v) >= 6000)) return null; const a = voucherAmount(v); return { key:'spread|' + v.id, ag:'acct', kind:'spread', vid0:v.id, title:xT('Spread {a} over 12 months: {n}', { a:fosM(a), n:gvNmL(e.ledgerId) }), why:xT('The note speaks of a whole year, but the cost is in one month'), ev:[{ t:rbDate(v.date), v:v.id, a }], lvl:'fair', asm:[xT('It covers 12 months from the day of the entry. Change the number of months if the paper says something else.')], alt:[{ l:e.ledgerId, t:xT('Leave it in one month if the amount is small for you') }], miss:[], limits:xT('Only the part of later months moves to prepaid costs. The entry itself is not changed.') }; }).filter(Boolean).slice(0, 12); }
+const enIdeas = () => gvGet('enIdeas', () => { if(!(gvLv('acct') > 0) || gvPaused('acct')) return []; const used = new Set(gvB().sg.filter(s => s.st!=='gone').map(s => s.key)); return bixRun(enSpread).filter(s => !used.has(s.key)); });
+
+/* ---- more hints for the review ---- */
+gvMore = (o => function(){ return gvGet('more2', () => { const L = o().slice(), t = aiToday(), V = state.vouchers, from = addDays(t, -90), add = (ar, id, sev, n, why, x) => L.push({ id, ar, sev, n, why, vs:[], amt:null, todo:'', cmp:'', ...x }), ok = f => { try{ f(); }catch(e){ console.error('enMore', e); } }, exp = l => l && ['dexp', 'iexp', 'purch'].includes(bucketOf(l));
+  // a ledger that always carries a cost centre, and one entry without it
+  ok(() => { const M = new Map(); V.forEach(v => { if(v.date < addDays(t, -365) || v.revOf) return; const e = (v.entries || []).find(x => x.dr > 0 && exp(ledgerOf(x.ledgerId))); if(!e) return; if(!M.has(e.ledgerId)) M.set(e.ledgerId, []); M.get(e.ledgerId).push(v); }); M.forEach((X, id) => { const w = X.filter(v => v.costCenterId), no = X.filter(v => !v.costCenterId && v.date >= from); if(w.length < 4 || w.length / X.length < 0.75 || !no.length) return; const c = new Map(); w.forEach(v => c.set(v.costCenterId, (c.get(v.costCenterId) || 0) + 1)); const top = [...c].sort((a, b) => b[1] - a[1])[0], cc = (state.costCenters || []).find(q => q.id===top[0]); add('audit', `cc:${id}:${no.map(v => v.id).join('+').slice(0, 80)}`, 'low', 'Cost centre is missing', xT('{l}: {n} of {m} entries have a cost centre, mostly {c}', { l:gvNmL(id), n:w.length, m:X.length, c:cc ? cc.name : '—' }), { l:id, vs:no.slice(0, 20).map(v => v.id), amt:r2(no.reduce((s, v) => s + voucherAmount(v), 0)), todo:c.size > 2 ? 'Choose the cost centre, or share the cost between them' : 'Choose the cost centre in the entry' }); }); });
+  // the part of the sales that stays, against the months before
+  ok(() => { const m0 = t.slice(0, 7), F = [1, 2, 3, 4].map(i => { const m = aiAddMonths(m0, -i), P = { from:m + '-01', to:aiMonthEnd(m), k:'c' }, s = bixVal('rev', P), g = bixVal('gm', P); return { m, s, g }; }).filter(x => x.s > 0 && x.g!=null && isFinite(x.g)); if(F.length < 4 || F[0].m!==aiAddMonths(m0, -1)) return; const u = gvMed(F.slice(1).map(x => x.g)), d = F[0].g - u; if(Math.abs(d) >= 10) add('risk', 'gm:' + F[0].m, Math.abs(d) >= 20 ? 'medium' : 'low', 'Gross margin moved strongly', xT('{m}: {a}%, in the 3 months before {b}%', { m:rbMon(F[0].m), a:F[0].g.toFixed(1), b:u.toFixed(1) }), { todo:d < 0 ? 'Look for missing sales, a bill entered twice or a wrong closing stock' : 'Look for missing purchases or sales entered twice' }); });
+  // a balance that moved by a journal nobody explained
+  ok(() => { const big = Math.max(5000, gvMed(V.slice(-300).map(voucherAmount)) * 5); V.filter(v => v.type==='Journal' && v.date >= from && String(v.narration || '').trim().length < 6 && !v.fromRecurring && !v.mfo && !v.gvS && !v.op && voucherAmount(v) >= big).slice(0, 30).forEach(v => { const l = v.entries.map(e => ledgerOf(e.ledgerId)).find(q => q && !['sales', 'dinc', 'iinc', 'purch', 'dexp', 'iexp'].includes(bucketOf(q))); if(l) add('audit', 'mov:' + v.id, 'medium', 'A balance moved without an explanation', xT('{l}: {a} by a journal without a note', { l:l.name, a:fosM(voucherAmount(v)) }), { l:l.id, vs:[v.id], amt:voucherAmount(v), todo:'Write in the note what it is for' }); }); });
+  // against the company's own rules
+  ok(() => { const p = gvPol(), S = new Set(p.noPost || []); if(!S.size) return; const X = V.filter(v => v.date >= from && gvB().sg.some(s => s.vid===v.id) && v.entries.some(e => S.has(e.ledgerId))); if(X.length) add('risk', 'pol:' + X.length + X[0].id, 'medium', 'Prepared entries on a ledger the policy excludes', xT('{n} entries', { n:X.length }), { vs:X.map(v => v.id), todo:'Check them against the policy' }); });
+  // bills without a paper: only entries whose papers were counted before
+  ok(() => { const X = V.filter(v => ['Purchase', 'Payment'].includes(v.type) && v.date >= from && !v.revOf && (vxMeta(v.id) || {}).att===0); if(X.length) add('audit', 'pap:' + X.length + X[0].id, 'low', 'Bills without a paper', xT('{n} entries of the last 90 days have no bill copy', { n:X.length }), { vs:X.slice(0, 40).map(v => v.id), amt:r2(X.reduce((s, v) => s + voucherAmount(v), 0)), todo:'Attach a copy or a photo of the bill' }); });
+  return L; }); })(gvMore);
+async function enPapers(){ const f = addDays(aiToday(), -90), X = state.vouchers.filter(v => ['Purchase', 'Payment'].includes(v.type) && v.date >= f && (vxMeta(v.id) || {}).att==null).slice(-200).map(v => v.id); const n = X.length ? await vxCheckAttachments(X) : 0; gvMemo.k = ''; toast(xT('Papers were counted for {n} entries', { n })); gvDraw(); }
+
+/* ---- how good the suggestions were, against what people decided ---- */
+function enQual(){ return gvGet('enQual', () => { const R = {}; gvB().sg.forEach(s => { const L = s.lvl || 'weak', r = R[L] || (R[L] = { n:0, yes:0, no:0, ed:0, rev:0 }); const y = ['posted', 'done', 'ok'].includes(s.st), n = s.st==='no', v = s.st==='rev'; if(!y && !n && !v) return; r.n++; if(v) r.rev++; else if(y) r.yes++; else r.no++; if(s.edits) r.ed++; }); return ['strong', 'fair', 'weak'].filter(k => R[k] && R[k].n).map(k => ({ k, ...R[k] })); }); }
+// the ledger the app would have suggested for past entries, using only what was in the books before each of them
+function enBack(max){ return gvGet('enBack', () => { const X = state.vouchers.filter(v => ['Payment', 'Receipt'].includes(v.type) && String(v.narration || '').length > 5 && !v.fromRecurring && !v.revOf).slice().sort((a, b) => a.date < b.date ? -1 : 1), M = new Map(); let n = 0, ok = 0, none = 0; const st = Math.max(0, X.length - (max || 300)); X.forEach((v, i) => { const c = aiCounterOf(v), k = v.type + '|' + aiPayeeKey(aiPayee(v.narration)); if(!c || k.endsWith('|')) return; const m = M.get(k); if(i >= st){ if(!m) none++; else { const b = [...m].sort((a, c2) => c2[1] - a[1])[0]; n++; if(b[0]===c.ledgerId) ok++; } } const q = m || new Map(); q.set(c.ledgerId, (q.get(c.ledgerId) || 0) + 1); M.set(k, q); }); return { n, ok, none }; }); }
+
+/* ---------- h175 — Part 2: foreign currency at the bank ----------
+   Statement lines, invoices and payments in their own currency. Settled parts and exchange differences come from the one exchange engine of the app
+   (realizedForexEventsForLedger, forexRevaluationReport). A rate is only used when a person entered it with its source; none is made up. */
+const FX_SRC = [['bank', 'Bank advice'], ['cb', 'Central bank'], ['cust', 'Customs rate'], ['ctr', 'Contract'], ['oth', 'Other source']];
+const fxCurs = () => (state.currencies || []).filter(c => c.id!=='inr' && c.active!==false), fxCd = id => (currencyOf(id) || {}).code || String(id || '').toUpperCase(), fxF = (n, c) => `${r2(n) < 0 ? '−' : ''}${fxCd(c)} ${fmt(Math.abs(r2(n)))}`, fxIs = l => !!(l && l.currency && l.currency!=='inr' && !l.isIntercompany);
+const fxQ = r => r ? String(+(+r).toFixed(6)) : '—';
+// rates: who, when, from where. With the two-person rule a rate counts after somebody else has agreed.
+function fxRate(cur, d){ return enS().fxr.filter(r => r.cur===cur && r.st==='ok' && r.d <= d && gvDays(r.d, d) <= 7).sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : a.at < b.at ? 1 : -1)[0] || null; }
+async function fxRateAdd(v){ if(!cosGuard() || !gvMay('draft')) return false; const r = gvNum(v.r), d = v.d || aiToday(); if(!currencyOf(v.cur) || v.cur==='inr') return xT('Choose the currency'); if(!(r > 0) || r > 1e7) return xT('Enter the rate'); if(d > aiToday()) return xT('A rate of a day that has not come cannot be entered'); if(!FX_SRC.some(s => s[0]===v.src)) return xT('Say where the rate comes from'); if(v.src==='oth' && !enTxt(v.ref)) return xT('Write where the rate comes from');
+  const S = enS().fxr, near = S.filter(x => x.cur===v.cur && x.st==='ok').sort((a, b) => Math.abs(gvDays(a.d, d)) - Math.abs(gvDays(b.d, d)))[0], far = near && Math.abs(gvDays(near.d, d)) <= 60 && Math.abs(r / near.r - 1) > 0.1; if(far && !v.far) return xT('This is {p}% away from the rate of {d} ({r}). If it is right, tick “The rate is right”.', { p:(Math.abs(r / near.r - 1) * 100).toFixed(0), d:rbDate(near.d), r:fxQ(near.r) });
+  const K = rbKeep('aiBook'), two = gvTwoPeople(gvPol()), x = { id:uid('fr'), cur:v.cur, d, r, src:v.src, ref:enTxt(v.ref, 120), st:two ? 'wait' : 'ok', at:gvNow(), ...gvMe() }; S.push(x); gvLog({ ag:'bank', rec:`${fxCd(v.cur)} ${rbDate(d)}: ${fxQ(r)}`, dec:'rate entered' }); return (await gvSave(K)) ? x : false; }
+async function fxRateOk(id, yes){ if(!gvMay('ok')) return false; const x = enS().fxr.find(r => r.id===id); if(!x || x.st!=='wait') return false; if(yes && gvTwoPeople(gvPol()) && x.by===gvMe().by) return gvStop(xT('Someone else must approve this. You prepared it yourself.')); const K = rbKeep('aiBook'); x.st = yes ? 'ok' : 'no'; x.ok = { ...gvMe(), at:gvNow() }; gvLog({ ag:'bank', rec:`${fxCd(x.cur)} ${rbDate(x.d)}: ${fxQ(x.r)}`, dec:yes ? 'rate approved' : 'rate rejected' }); return gvSave(K); }
+
+/* ---- what is open, in the currency of the invoice ---- */
+function fxOpen(){ return gvGet('fxOpen', () => { const V = new Map(state.vouchers.map(v => [v.id, v])), out = []; state.ledgers.forEach(l => { if(!fxIs(l) || aiIsMoney(l) || !isLedgerVisibleToCurrentUser(l)) return; const E = realizedForexEventsForLedger(l, true), row = (x, s) => { const v = V.get(x.voucherId) || {}; return { l, cur:l.currency, vid:x.voucherId, d:x.date, no:v.invNo || acxBill(v) || '', type:v.type, rate:x.fxRate, fa:r2(x.remaining), side:s }; }; const c = arpIsC(l); E.dr.forEach(x => out.push({ ...row(x, 'dr'), adv:!c })); E.cr.forEach(x => out.push({ ...row(x, 'cr'), adv:c })); }); return out.sort((a, b) => a.d < b.d ? -1 : 1); }); }
+function fxGains(from, to){ return gvGet(`fxg|${from}|${to}`, () => { const P = postedRealizedForexKeys(), out = []; state.ledgers.forEach(l => { if(!fxIs(l) || aiIsMoney(l) || !isLedgerVisibleToCurrentUser(l)) return; realizedForexEventsForLedger(l).forEach(m => { if(m.date >= from && m.date <= to) out.push({ ...m, l, cur:l.currency, posted:P.has(`${m.drVoucherId}:${m.crVoucherId}:${m.matchedForeign}`) }); }); }); return out.sort((a, b) => a.date < b.date ? -1 : 1); }); }
+
+/* ---- the bank: lines against entries, in the currency of the account ---- */
+const fxBanks = () => acxBanks(), fxKey = l => 'fx_' + importHash36(acxLineKey(l));
+const importHash36 = s => { let a = 5381, b = 52711; for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); a = (a * 33 ^ c) >>> 0; b = (b * 31 + c) >>> 0; } return a.toString(36) + b.toString(36); };
+const fxAt = (v, id, cur) => !v.fxRate || v.currency!==cur ? null : r2(v.entries.reduce((s, e) => s + (e.ledgerId===id ? (+e.dr || 0) - (+e.cr || 0) : 0), 0) / v.fxRate);
+const FX_ST = { one:['ok', 'Entry found'], set:['ok', 'Entries found'], many:['warn', 'More than one possible'], inv:['mid', 'Invoice to settle'], new:['warn', 'No entry yet'], dup:['muted', 'Twice in the file'], used:['muted', 'Taken in already'] };
+function fxLines(bank){ const l = ledgerOf(bank), cur = fxIs(l) ? l.currency : ''; return gvGet(`fxl|${bank}|${state.bankClears.length}|${acxOpenOf(bank).length}|${(acxS().open[bank] || {}).at || ''}`, () => { const L = acxOpenOf(bank).map(acxLine), tw = acxTwice(L), shut = new Set(state.bankClears.filter(c => c.ledgerId===bank).map(c => c.voucherId)), used = new Set(), O = fxOpen();
+  const E = !cur ? [] : rbVouchersForLedger(bank).filter(v => !shut.has(v.id)).map(v => { const f = fxAt(v, bank, cur); return f ? { v, f, u:Math.round(Math.abs(f) * 100), side:f > 0 ? 'in' : 'out', P:v.entries.filter(e => e.ledgerId!==bank && acxParty(ledgerOf(e.ledgerId))).map(e => e.ledgerId) } : null; }).filter(Boolean);
+  return L.map((q, i) => { const r = { l:q, i, st:'new', es:[], inv:[], cur:cur || '', fa:cur ? r2(q.amount) : null, why:'' }; if(tw.has(i)){ r.st = 'dup'; return r; } if(state.vouchers.some(v => v.op===fxKey(q))){ r.st = 'used'; return r; }
+    const w = bankWhoIs(q.desc), who = w.sure.length===1 ? w.sure[0] : null; r.who = who; const no = String(q.desc + ' ' + (q.ref || '')).toUpperCase();
+    if(cur){ const u = Math.round(q.amount * 100), near = e => Math.abs(gvDays(e.v.date, q.date)) <= 10, pool = E.filter(e => !used.has(e.v.id) && e.side===q.side && near(e)); let C = pool.filter(e => e.u===u); if(C.length > 1){ const n = C.filter(e => (who && e.P.includes(who.id)) || String(e.v.narration || '').toUpperCase().split(/\W+/).some(t => t.length > 4 && /\d/.test(t) && no.includes(t))); if(n.length===1) C = n; }
+      if(C.length===1){ used.add(C[0].v.id); r.st = 'one'; r.es = [C[0].v]; r.why = xT('The amount in {c} is the same and the dates are {n} days apart', { c:fxCd(cur), n:Math.abs(gvDays(C[0].v.date, q.date)) }); return r; } if(C.length > 1){ r.st = 'many'; r.es = C.map(e => e.v); r.why = xT('{n} entries have this amount', { n:C.length }); return r; }
+      if(who){ const S = acxSums(pool.filter(e => e.P.includes(who.id) && e.u < u), u, 6, 3); if(S.sets.length===1 && !S.cut){ S.sets[0].forEach(e => used.add(e.v.id)); r.st = 'set'; r.es = S.sets[0].map(e => e.v); r.why = xT('{n} entries of {p} are together this amount', { n:r.es.length, p:fosParty(who) }); return r; } if(S.sets.length){ r.st = 'many'; r.why = xT('More than one set of entries adds up to this amount'); return r; } } }
+    const side = q.side==='in' ? 'dr' : 'cr', I = O.filter(o => o.side===side && !o.adv && (!cur || o.cur===cur)), named = I.filter(o => o.no && String(o.no).length > 2 && no.includes(String(o.no).toUpperCase())), P = who ? I.filter(o => o.l.id===who.id) : named.length && new Set(named.map(o => o.l.id)).size===1 ? I.filter(o => o.l.id===named[0].l.id) : [];
+    if(P.length){ r.st = 'inv'; r.inv = named.length ? named : P; r.to = named.filter(o => o.l.id===P[0].l.id).map(o => o.vid); r.who = P[0].l; r.cur = P[0].cur; const m = new RegExp(`\\b${fxCd(r.cur)}\\s*([\\d,]+(?:\\.\\d+)?)|([\\d,]+(?:\\.\\d+)?)\\s*${fxCd(r.cur)}\\b`, 'i').exec(q.desc); if(!cur) r.fa = m ? gvNum(m[1] || m[2]) : null; r.why = named.length ? xT('The number of the invoice is in the line') : xT('The line names {p}, who has {n} open invoices', { p:fosParty(P[0].l), n:P.length }); if(!cur && !m) r.why += '. ' + xT('The amount in {c} is not in the line', { c:fxCd(r.cur) }); }
+    else if(!cur) r.st = 'skip'; return r; }).filter(r => r.st!=='skip'); }); }
+// entries that are right by currency amount are ticked with the marks of the bank reconciliation, so nothing can be used twice
+async function fxTake(bank, key){ if(!cosGuard() || !gvMay('post')) return false; const l = ledgerOf(bank), cur = fxIs(l) ? l.currency : '', r = fxLines(bank).find(x => acxLineKey(x.l)===key); if(!r || !cur || !['one', 'set'].includes(r.st)) return gvStop(xT('Something changed meanwhile. Please look again.')); if(r.es.some(v => isBankClear(bank, v.id))) return gvStop(xT('One of these entries is ticked already, so nothing was changed')); const s = r2(r.es.reduce((a, v) => a + fxAt(v, bank, cur), 0)); if(r2(Math.abs(s))!==r2(r.l.amount)) return gvStop(xT('The two sides are not equal, so nothing was ticked'));
+  const why = r.why, h = acxNote({ b:bank, t:'match', ls:[acxPack(r.l)], vs:r.es.map(v => v.id), w:why, a:r.l.amount, d:0 }), mark = bankLineMark(r.l, false, r.es.length > 1 ? { a:r.l.amount, s:r.l.side, g:h.id + '-0' } : {}); r.es.forEach(v => state.bankClears.push({ ledgerId:bank, voucherId:v.id, clearedDate:r.l.date, h:h.id, matchReason:why, fx:cur, line:mark })); acxDropLines(bank, new Set([key])); const ok = await acxSave(['bankClears']); gvMemo.k = ''; return !!ok; }
+
+/* ---- a payment of an invoice in another currency ----
+   v = { bank, l, fa amount in the currency, rate or base amount that arrived, ch charges in base currency, date, gain book the difference, key line } */
+function fxPlan(v){ const b = ledgerOf(v.bank), l = ledgerOf(v.l), cur = l && l.currency, own = fxIs(b), fa = gvNum(v.fa), ch = gvNum(v.ch), inn = v.dir!=='out', P = { bad:'', cur, fa, own }; if(!b || !aiIsMoney(b)) P.bad = 'Choose the bank'; else if(!fxIs(l)) P.bad = 'Choose a customer or supplier with another currency'; else if(own && b.currency!==cur) P.bad = 'The bank account has another currency than the invoice'; else if(!(fa > 0)) P.bad = 'Enter the amount in the currency of the invoice'; else if(isNaN(ch) || ch < 0) P.bad = 'Enter the charges'; if(P.bad) return P;
+  let rate, bank; if(own){ rate = gvNum(v.rate); if(!(rate > 0)){ P.bad = 'Enter the rate'; return P; } const cf = r2(ch); bank = r2((inn ? fa - cf : fa + cf) * rate); P.ch = r2(cf * rate); P.chF = cf; if(inn && !(fa > cf)){ P.bad = 'The charges are more than the payment'; return P; } } else { const got = gvNum(v.base); if(!(got > 0)){ P.bad = 'Enter the amount at the bank'; return P; } if(!inn && !(got > ch)){ P.bad = 'The charges are more than the payment'; return P; } const g = r2(inn ? got + ch : got - ch); rate = g / fa; bank = r2(got); P.ch = r2(ch); }
+  P.rate = rate; P.bank = bank; P.party = r2(inn ? bank + P.ch : bank - P.ch); const side = inn ? 'dr' : 'cr', N = [].concat(v.inv || []).filter(Boolean), A = fxOpen(), O = A.filter(o => o.l.id===l.id && o.side===side); if(N.some(id => !O.some(o => o.vid===id))){ P.bad = 'This invoice is not open for this customer or supplier'; return P; } P.to = N; O.sort((a, b) => (N.includes(b.vid) ? 1 : 0) - (N.includes(a.vid) ? 1 : 0)); let left = r2(fa), was = 0; P.inv = []; for(const o of O){ if(left <= 0.004) break; const t = r2(Math.min(left, o.fa)); P.inv.push({ ...o, take:t, rest:r2(o.fa - t), gain:r2(t * (inn ? rate - o.rate : o.rate - rate)) }); was = r2(was + t * o.rate); left = r2(left - t); } P.adv = left; P.gain = r2(P.inv.reduce((s, x) => s + x.gain, 0)); const near = fxRate(cur, v.date || aiToday()); P.near = near; P.off = near ? rate / near.r - 1 : null; return P; }
+// the same choice for the list of open bills, in the place where the app keeps payments that a person set against bills
+function fxSetAgainst(P, lid, id, g){ const al = acxS().al, up = [], gn = [], vo = []; P.inv.filter(o => P.to.includes(o.vid)).forEach(o => { const was = r2(o.take * o.rate), now = r2(o.take * P.rate); up.push({ v:o.vid, l:lid, a:Math.min(was, now) }); if(g && was!==now){ const own = (g.entries.find(e => e.ledgerId===lid) || {}), open = P.inv[0].side; if((open==='dr' ? own.cr : own.dr) > 0) gn.push({ v:o.vid, l:lid, a:r2(was - now) }); else vo.push({ v:g.id, l:lid, a:r2(now - was) }); } }); const good = L => L.filter(x => x.a > 0); if(good(up.concat(vo)).length) al[id] = good(up.concat(vo)); if(g && good(gn).length) al[g.id] = good(gn); }
+async function fxSettle(v){ if(!cosGuard() || !gvMay('post')) return false; const P = fxPlan(v); if(P.bad) return xT(P.bad); const d = v.date || aiToday(), s = enShut(d); if(s) return xT(s); if(P.off!=null && Math.abs(P.off) > 0.05 && !v.far) return xT('The rate is {p}% away from the approved rate of {d}. If it is right, tick “The rate is right”.', { p:(Math.abs(P.off) * 100).toFixed(1), d:rbDate(P.near.d) });
+  const inn = v.dir!=='out', l = ledgerOf(v.l), b = ledgerOf(v.bank), line = v.key ? acxOpenOf(v.bank).map(acxLine).find(q => acxLineKey(q)===v.key) : null; if(v.key && !line) return xT('Something changed meanwhile. Please look again.'); const op = line ? fxKey(line) : v.op || uid('fxs'), id = 'v_' + op; if(state.vouchers.some(x => x.id===id || x.op===op)) return xT('This payment is in the books already'); if(line && line.side!==(inn ? 'in' : 'out')) return xT('The direction does not fit the line'); if(line && r2(P.own ? (inn ? P.fa - P.chF : P.fa + P.chF) : P.bank)!==r2(line.amount)) return xT('The amount at the bank is not the amount of the line');
+  const K = rbKeep('ledgers', 'bankClears', 'finos'), E = [], put = (id2, dr, cr) => { if(r2(dr) || r2(cr)) E.push({ ledgerId:id2, dr:r2(dr), cr:r2(cr) }); }; let chg = null; if(P.ch) chg = ensureLedgerByName('Bank Charges', 'iexp').ledger; if(inn){ put(b.id, P.bank, 0); if(chg) put(chg.id, P.ch, 0); put(l.id, 0, P.party); } else { put(l.id, P.party, 0); if(chg) put(chg.id, P.ch, 0); put(b.id, 0, P.bank); }
+  const at = gvNow(), inv = P.inv.map(o => o.no || rbDate(o.d)).join(', '), N = [{ id, op, date:d, type:inn ? 'Receipt' : 'Payment', narration:enTxt(v.narr, 200) || `${inn ? 'Received' : 'Paid'} ${fxF(P.fa, P.cur)} at ${fxQ(P.rate)}${inv ? ` for ${inv}` : ''}`, entries:E, currency:P.cur, fxRate:P.rate, foreignAmount:P.fa, ...(P.to.length ? { fxFor:P.to } : {}), fxSrc:v.src || (P.own ? (P.near && Math.abs(P.near.r - P.rate) < 1e-9 ? P.near.id : 'typed') : 'bank'), createdAt:at }];
+  state.vouchers.push(N[0]); rbDataVersion++; let g = null; if(v.gain!==false){ g = fxGainV(l, d, id); if(g) state.vouchers.push(g); } if(P.to.length) fxSetAgainst(P, l.id, id, g); if(line){ const h = acxNote({ b:b.id, t:'made', ls:[acxPack(line)], vs:[id], w:xT('Payment of an invoice in another currency'), a:line.amount, d:0 }); state.bankClears.push({ ledgerId:b.id, voucherId:id, clearedDate:line.date, h:h.id, matchReason:'Payment in another currency', fx:P.cur, line:bankLineMark(line, true) }); acxDropLines(b.id, new Set([v.key])); }
+  rbAuditSaved('create', id); if(g) rbAuditSaved('create', g.id); let ok = false; try{ ok = await saveVouchers(K); }catch(e){ if(!e || !e.rbSave) throw e; return e.wrong || xT(rbNotSaved); } rbDataVersion++; gvMemo.k = ''; return ok ? { id, g:g ? g.id : '', P } : xT(rbNotSaved); }
+// the difference of every newly settled part, through the engine that also feeds the exchange report. The marks stop a second booking.
+function fxGainV(l, d, now){ const P = postedRealizedForexKeys(), M = realizedForexEventsForLedger(l).filter(m => !P.has(`${m.drVoucherId}:${m.crVoucherId}:${m.matchedForeign}`) && (!now || m.drVoucherId===now || m.crVoucherId===now)); if(!M.length) return null; const op = 'fxg_' + importHash36(M.map(m => `${m.drVoucherId}:${m.crVoucherId}:${m.matchedForeign}`).join()), id = 'v_' + op; if(state.vouchers.some(v => v.id===id)) return null; const f = ensureLedgerByName('Foreign Exchange Gain/Loss (Realized)', 'dinc').ledger, s = r2(M.reduce((a, m) => a + m.gainLoss, 0)); if(!s) return null; const a = Math.abs(s);
+  return { id, op, date:d, type:'Journal', narration:`Realized foreign exchange ${s > 0 ? 'gain' : 'loss'}: ${l.name}`, entries:s > 0 ? [{ ledgerId:l.id, dr:a, cr:0 }, { ledgerId:f.id, dr:0, cr:a }] : [{ ledgerId:f.id, dr:a, cr:0 }, { ledgerId:l.id, dr:0, cr:a }], isRealizedForexGainLoss:true, settledPairs:M.map(m => ({ drVoucherId:m.drVoucherId, crVoucherId:m.crVoucherId, matchedForeign:m.matchedForeign })), createdAt:gvNow() }; }
+async function fxGainPost(lid, d){ if(!cosGuard() || !gvMay('post')) return false; const l = ledgerOf(lid), s = enShut(d || aiToday()); if(s) return gvStop(xT(s)); const K = rbKeep('ledgers'), g = fxGainV(l, d || aiToday()); if(!g) return gvStop(xT('There is no new difference')); const r = await enPost(g, K); if(r.st!=='posted') return gvStop(r.why || xT('It is in the books already')); gvMemo.k = ''; return r; }
+
+/* ---- the worksheet: books, what the bank has not seen, what the books have not seen, statement ---- */
+function fxSheet(bank){ const l = ledgerOf(bank), cur = fxIs(l) ? l.currency : '', L = fxLines(bank), R = acxOpenOf(bank).map(acxLine), shut = new Set(state.bankClears.filter(c => c.ledgerId===bank).map(c => c.voucherId)), nb = rbVouchersForLedger(bank).filter(v => !shut.has(v.id)).map(v => ({ v, f:cur ? fxAt(v, bank, cur) : r2(v.entries.reduce((s, e) => s + (e.ledgerId===bank ? (+e.dr || 0) - (+e.cr || 0) : 0), 0)) })), no = nb.filter(x => x.f==null), T = nb.filter(x => x.f), sg = q => q.side==='in' ? q.amount : -q.amount, dup = new Set(L.filter(r => r.st==='dup').map(r => acxLineKey(r.l) + r.i)), W = R.filter((q, i) => !dup.has(acxLineKey(q) + i)), last = R.filter(q => q.balance!=null && !isNaN(q.balance)).pop();
+  const book = cur ? r2(foreignLedgerBalance(l)) : r2(ledgerBalance(l.id)), a = r2(T.reduce((s, x) => s + x.f, 0)), b = r2(W.reduce((s, q) => s + sg(q), 0)), exp = r2(book - a + b); return { l, cur, book, T, a, W, b, exp, st:last ? r2(last.balance) : null, diff:last ? r2(last.balance - exp) : null, no }; }
+function fxBad(){ return gvGet('fxBad', () => { const out = []; state.vouchers.forEach(v => { if(!v.currency || v.currency==='inr') return; if(!(v.fxRate > 0)) return out.push({ v, t:'No exchange rate in the entry' }); const r = fxRate(v.currency, v.date); if(r && Math.abs(v.fxRate / r.r - 1) > 0.05) out.push({ v, t:'Far from the approved rate', x:`${fxQ(v.fxRate)} / ${fxQ(r.r)}` }); }); state.ledgers.filter(fxIs).forEach(l => { rbVouchersForLedger(l.id).forEach(v => { if(v.currency!==l.currency && !v.isRealizedForexGainLoss && !/exchange|revaluation/i.test(v.narration || '') && !v.isForexRevaluation) out.push({ v, t:'Entry on a foreign ledger without its currency' }); }); }); return out.slice(0, 200); }); }
+
+/* ---- the page ---- */
+function fxPg(){ const u = gvUi(), f = u.f, B = fxBanks(), id = B.some(b => b.id===f.xb) ? f.xb : (B.find(b => fxIs(b) && acxOpenOf(b.id).length) || B.find(fxIs) || B[0] || {}).id, t = aiToday(), O = fxOpen(), can = gvCan('post'), G = fxGains(bixPer('fy').from, t), RV = forexRevaluationReport(Object.fromEntries(fxCurs().map(c => [c.id, (fxRate(c.id, t) || {}).r]).filter(x => x[1]))).rows.filter(r => fxRate(r.currency.id, t) && isLedgerVisibleToCurrentUser(r.ledger)), W = enS().fxr.filter(r => r.st==='wait'), byC = new Map(); O.filter(o => !o.adv).forEach(o => { const k = o.cur; if(!byC.has(k)) byC.set(k, [0, 0]); byC.get(k)[o.side==='dr' ? 0 : 1] += o.fa; });
+  if(!state.ledgers.some(fxIs)) return gvPnl('Foreign currency', gvNo('No customer, supplier or bank in these books has another currency. Set the currency in the ledger first.')); const L = id ? fxLines(id) : [], X = id ? fxSheet(id) : null, bad = fxBad();
+  return gvTiles([...[...byC].slice(0, 3).map(([c, a]) => gvTile(xT('Open in {c}', { c:fxCd(c) }), cosE(fxF(a[0], c)), xH('to receive') + (a[1] ? ` · ${xH('to pay')} <span data-no-tr>${cosE(fxF(a[1], c))}</span>` : ''))), gvTile('Exchange difference this year', gvMn(r2(G.reduce((s, m) => s + m.gainLoss, 0))), xH('of settled invoices')), gvTile('To look at', bad.length + L.filter(r => ['many', 'new'].includes(r.st)).length, xH('exceptions'))])
+  + (B.length ? gvPnl('Bank statement', gvFlt(gvSel('xb', 'Bank', B.map(b => [b.id, b.name + (fxIs(b) ? ` (${fxCd(b.currency)})` : ''), 1]), id)) + gvTbl('fxl', ['Date', 'Text on the statement', 'Amount', 'State', 'What was found', ''], L.map(r => { const k = acxLineKey(r.l); return [gvD(r.l.date), cosE(r.l.desc), `<span data-no-tr>${r.l.side==='in' ? '+' : '−'} ${cosE(fxIs(ledgerOf(id)) ? fxF(r.l.amount, ledgerOf(id).currency) : fosM(r.l.amount))}</span>`, gvPill(...FX_ST[r.st]), (r.es.length ? r.es.slice(0, 4).map(v => gvVou(v.id)).join('<br>') : r.inv.length ? r.inv.slice(0, 4).map(o => `<span data-no-tr>${cosE(o.no || rbDate(o.d))}: ${cosE(fxF(o.fa, o.cur))}</span>`).join('<br>') : '—') + (r.why ? `<small data-no-tr>${cosE(r.why)}</small>` : ''), !can ? '' : ['one', 'set'].includes(r.st) ? gvBt('This is right', 'fxTake', id + '~' + k, '') : ['inv', 'new'].includes(r.st) ? gvBt('Enter the payment', 'fxNew', id + '~' + k, '') : r.st==='many' ? gvBt('Choose in the bank page', 'pg', 'bank') : '']; }), { num:[2], none:fxIs(ledgerOf(id)) ? 'No open line. Read a bank statement in the bank page first.' : 'No open line belongs to an invoice in another currency.' }) + gvPN('A line is only joined to an entry when the amount in its own currency is the same. If several fit, a person decides.'), gvBt('Read a bank statement', 'aiT', 'bank') + (can ? gvBt('Enter a payment', 'fxNew', id + '~') : '')) : '')
+  + (X ? gvPnl('Worksheet', bixTbl(['', 'Amount'], [[xH('Balance in the books'), X.book], [xH('Entries the bank has not shown yet ({n})', { n:X.T.length }), -X.a], [xH('Lines that are not in the books yet ({n})', { n:X.W.length }), X.b], [`<b>${xH('Expected balance at the bank')}</b>`, X.exp], [xH('Balance on the statement'), X.st], [`<b>${xH('Difference to explain')}</b>`, X.diff]].map(([a, n]) => [a, n==null ? xH('Not known') : `<span data-no-tr>${cosE(X.cur ? fxF(n, X.cur) : fosM(n))}</span>`]), { num:[1] }) + (X.no.length ? gvPN('{n} entries of this account have no rate, so their amount in the currency is not known.', { n:X.no.length }) : ''), gvBt('Save as CSV', 'fxCsv', id)) : '')
+  + gvPnl('Open invoices and advances', gvTbl('fxo', ['Party', 'Number', 'Date', 'Rate then', 'Still open', 'Kind'], O.map(o => [gvLk(cosE(fosParty(o.l)), 'led', o.l.id), cosE(o.no || '—'), gvD(o.d), fxQ(o.rate), `<span data-no-tr>${cosE(fxF(o.fa, o.cur))}</span>`, xH(o.adv ? 'Paid in advance' : o.side==='dr' ? 'To receive' : 'To pay')]), { num:[3, 4], none:'Nothing is open in another currency' }))
+  + gvPnl('Exchange differences of settled invoices', gvTbl('fxg', ['Date', 'Party', 'Amount', 'Rate of the invoice', 'Rate of the payment', 'Difference', 'State'], G.slice().reverse().map(m => { const inv = arpIsC(m.l) ? [m.drFxRate, m.crFxRate] : [m.crFxRate, m.drFxRate]; return [gvD(m.date), cosE(fosParty(m.l)), `<span data-no-tr>${cosE(fxF(m.matchedForeign, m.cur))}</span>`, fxQ(inv[0]), fxQ(inv[1]), gvMn(m.gainLoss), m.posted ? gvPill('ok', 'In the books') : can ? gvBt('Book it', 'fxG', m.l.id) : gvPill('warn', 'Not booked')]; }), { num:[2, 3, 4, 5], none:'No difference in this financial year' }) + (RV.length ? `<h3 class="gv-h">${xH('Not settled yet, at the approved rate of today')}</h3>` + bixTbl(['Ledger', 'Balance', 'In the books', 'At the rate', 'Difference'], RV.map(r => [cosE(r.ledger.name), `<span data-no-tr>${cosE(fxF(r.foreignBal, r.currency.id))}</span>`, gvMn(r.bookedINR), gvMn(r.revaluedINR), gvMn(r.gainLoss)]), { num:[1, 2, 3, 4] }) + gvPN('This difference is not final. It is booked from the exchange report when the books are closed.') : ''))
+  + gvPnl('Rates', gvTbl('fxr', ['Currency', 'Date', 'Rate', 'Source', 'Person', 'State', ''], enS().fxr.slice().sort((a, b) => a.d < b.d ? 1 : -1).map(r => [cosE(fxCd(r.cur)), gvD(r.d), fxQ(r.r), xH((FX_SRC.find(s => s[0]===r.src) || FX_SRC[4])[1]) + (r.ref ? `<small data-no-tr>${cosE(r.ref)}</small>` : ''), cosE(r.byN || ''), r.st==='ok' ? gvPill('ok', 'In use') : r.st==='wait' ? gvPill('warn', 'Waiting for approval') : gvPill('muted', 'Rejected'), r.st==='wait' && gvCan('ok') ? gvBt('Approve', 'fxRok', r.id, '') + ' ' + gvBt('Reject', 'fxRno', r.id) : '']), { num:[2], none:'No rate yet. Enter one with its source.' }) + (W.length ? '' : '') + gvPN('The app does not fetch rates. A rate counts for its day and the 7 days after it.'), gvCan('draft') ? gvBt('New rate', 'fxRn', '', '') : '')
+  + (bad.length ? gvPnl('Exceptions', gvTbl('fxb', ['Entry', 'What was seen', ''], bad.map(b => [gvVou(b.v.id), xH(b.t), cosE(b.x || '')]))) : ''); }
+Object.assign(GV_DO, { fxTake:async a => { const i = a.indexOf('~'); if(await fxTake(a.slice(0, i), a.slice(i + 1))){ toast(xT('Ticked'), { type:'success' }); gvDraw(); } }, fxG:async l => { if(await fxGainPost(l)){ toast(xT('Booked'), { type:'success' }); gvDraw(); } }, fxRok:async id => { if(await fxRateOk(id, true)) gvDraw(); }, fxRno:async id => { if(await fxRateOk(id, false)) gvDraw(); },
+  fxRn:() => gvOpen('fxr', xT('New rate'), [['cur', 'Currency', 'sel', fxCurs().map(c => [c.id, `${c.code} ${c.name || ''}`, 1])], ['d', 'Date', 'date'], ['r', 'Rate', 'num'], ['src', 'Source', 'sel', [['', 'Choose'], ...FX_SRC]], ['ref', 'Reference', 'text', 120], ['far', 'The rate is right', 'chk']], { cur:(fxCurs()[0] || {}).id, d:aiToday() }, { top:gvN('One unit of the currency in the currency of your books.'), go:async v => { const r = await fxRateAdd(v); return r && r.id ? (gvDraw(), true) : r; } }),
+  fxNew:a => { const i = a.indexOf('~'), bank = a.slice(0, i), key = a.slice(i + 1), r = key ? fxLines(bank).find(x => acxLineKey(x.l)===key) : null, b = ledgerOf(bank), own = fxIs(b), d = r ? r.l.date : aiToday(), who = r && r.who ? r.who.id : '', w = ledgerOf(who), rt = w && fxIs(w) ? fxRate(w.currency, d) : null; const side = v => { const P = fxPlan({ ...v, inv:v.inv || (r && r.to), bank, key }); if(P.bad) return `<p class="bix-n">${xH(P.bad)}</p>`; return `<dl class="gv-dl"><dt>${xH('Rate')}</dt><dd data-no-tr>${fxQ(P.rate)}</dd><dt>${xH('Settles')}</dt><dd>${P.inv.length ? gvLn(P.inv.map(o => `<span data-no-tr>${cosE(o.no || rbDate(o.d))}: ${cosE(fxF(o.take, P.cur))}${o.rest ? ` (${cosE(fxF(o.rest, P.cur))} ${cosE(xT('still open'))})` : ''}</span>`)) : xH('No open invoice')}${P.adv > 0.004 ? `<br>${xH('Paid in advance: {a}', { a:fxF(P.adv, P.cur) })}` : ''}</dd><dt>${xH('Exchange difference')}</dt><dd>${gvMn(P.gain)}</dd><dt>${xH('Bank charges')}</dt><dd>${gvMn(P.ch)}</dd></dl>${P.off!=null && Math.abs(P.off) > 0.05 ? `<p>${gvPill('warn', 'Far from the approved rate')}</p>` : ''}`; };
+    gvOpen('fxs', xT('Payment in another currency'), [['dir', 'Direction', 'sel', [['in', 'Money came in'], ['out', 'Money went out']]], ['l', 'Customer or supplier', 'sel', () => gvLeds(l => fxIs(l) && !aiIsMoney(l) && (!own || l.currency===b.currency))], ['inv', 'For the invoice', 'sel', () => [['', 'The oldest first'], ...fxOpen().filter(o => !o.adv && (!own || o.cur===b.currency)).map(o => [o.vid, `${o.no || rbDate(o.d)} — ${o.l.name}: ${fxF(o.fa, o.cur)}`, 1])]], ['date', 'Date', 'date'], ['fa', 'Amount in the currency of the invoice', 'num'], ...(own ? [['rate', 'Rate', 'num'], ['ch', 'Bank charges in the currency', 'num']] : [['base', 'Amount at the bank', 'num'], ['ch', 'Bank charges on top', 'num']]), ['gain', 'Book the exchange difference too', 'chk'], ['far', 'The rate is right', 'chk'], ['narr', 'Text', 'text', 200, '', 'w']], { dir:r && r.l.side==='out' ? 'out' : 'in', l:who || (gvLeds(l => fxIs(l) && !aiIsMoney(l) && (!own || l.currency===b.currency))[0] || [])[0], inv:r && (r.to || []).length===1 ? r.to[0] : '', date:d, fa:r && r.fa ? r.fa : '', rate:rt ? rt.r : '', base:r && !own ? r.l.amount : '', ch:'', gain:true }, { wide:1, side, top:r ? gvN('{d}: {t}', { d:rbDate(r.l.date), t:r.l.desc }) : '', go:async v => { const x = await fxSettle({ ...v, inv:v.inv || (r && r.to), bank, key }); if(x && x.id){ toast(xT('The payment is in the books'), { type:'success' }); gvDraw(); return true; } return x; } }); },
+  fxCsv:id => { const X = fxSheet(id), c = X.cur ? fxCd(X.cur) : rbCurCode(), src = v => { const r = enS().fxr.find(q => q.id===v.fxSrc); return r ? `${FX_SRC.find(s => s[0]===r.src)[1]} ${r.d} ${r.ref || ''}`.trim() : v.fxSrc==='bank' ? 'Amount at the bank' : v.fxRate ? 'Typed in the entry' : ''; }; const cl = state.bankClears.filter(q => q.ledgerId===id).map(q => ({ q, v:state.vouchers.find(v => v.id===q.voucherId) })).filter(x => x.v); gvCsv('Foreign-currency-worksheet', ['Part', 'Date', 'Text', 'Currency', 'Amount', 'Rate', 'Source', 'In the currency of the books', 'Reason'], [['Balance in the books', '', X.l.name, c, X.book, '', '', r2(ledgerBalance(id)), ''], ...X.T.map(x => ['Not at the bank yet', x.v.date, x.v.narration || x.v.type, c, x.f, x.v.fxRate || '', src(x.v), voucherAmount(x.v), '']), ...X.W.map(q => ['Not in the books yet', q.date, q.desc, c, q.side==='in' ? q.amount : -q.amount, '', '', '', '']), ['Expected at the bank', '', '', c, X.exp, '', '', '', ''], ['On the statement', '', '', c, X.st==null ? '' : X.st, '', '', '', ''], ['Difference', '', '', c, X.diff==null ? '' : X.diff, '', '', '', ''], ...cl.map(({ q, v }) => ['Ticked', q.clearedDate, v.narration || v.type, c, X.cur ? fxAt(v, id, X.cur) : '', v.fxRate || '', src(v), voucherAmount(v), q.matchReason || ''])]); } });
+GV_PG.splice(GV_PG.findIndex(p => p[0]==='bank') + 1, 0, ['fx', 'Foreign currency', 'reconcile']);
+
+/* ---------- h175 — Part 3: between the branches of one company ----------
+   A branch is a cost centre in the cost category “Branch”, as in Business Intelligence. The branches belong to one legal company: money, goods and
+   costs that move between them are not income. Each side has its own entry. In between stands one balance-sheet ledger; it is at zero when both sides agree.
+   Separate legal companies stay in the consolidated report. */
+const IB_K = { money:['Money', 'Bank or cash of the sender', 'Bank or cash of the receiver'], exp:['Paid for the other branch', 'Bank or cash of the payer', 'Cost of the other branch'], share:['Shared cost passed on', 'Cost that is passed on', 'Cost of the other branch'], stock:['Goods', '', ''] }, IB_ST = { ask:['warn', 'Waiting for approval'], sent:['mid', 'On the way'], diff:['bad', 'Amounts differ'], done:['ok', 'Agreed'], gone:['muted', 'Cancelled'], no:['muted', 'Rejected'] };
+const ibCat = () => (state.costCategories || []).find(c => /branch|शाखा|கிளை|فرع|филиал/i.test(c.name || '')), ibBrs = () => { const c = ibCat(); return c ? (state.costCenters || []).filter(x => x.categoryId===c.id && x.active!==false) : []; }, ibNm = id => ((state.costCenters || []).find(c => c.id===id) || {}).name || '—', ibGet = id => enS().ibx.find(x => x.id===id);
+const ibLedN = 'Inter-branch Transfers', ibLed = () => state.ledgers.find(l => l.name===ibLedN), ibLedMake = () => ibLed() || ensureLedgerByName(ibLedN, 'loanadv').ledger;
+const ibOpen = x => ['sent', 'diff'].includes(x.st), ibLeft = x => ibOpen(x) ? r2(x.amt - (x.got || 0)) : 0, ibAct = x => !['gone', 'no', 'ask'].includes(x.st);
+function ibPut(x, a, why){ x.h = (x.h || []).concat({ at:gvNow(), ...gvMe(), a, ...(why ? { why:enTxt(why) } : {}) }).slice(-40); }
+const ibV = (id, op, d, cc, narr, E, x) => ({ id, op, date:d, type:'Journal', narration:narr, costCenterId:cc, entries:E.map(([l, dr, cr]) => ({ ledgerId:l, dr:r2(dr), cr:r2(cr) })), createdAt:gvNow(), ib:x.id, ...(x.cur ? { currency:x.cur, fxRate:x.rate, foreignAmount:x.fa } : {}) });
+async function ibStore(K, V){ V.forEach(v => { state.vouchers.push(v); rbAuditSaved('create', v.id); }); rbDataVersion++; try{ const ok = V.length ? await saveVouchers(K) : await gvSave(K); gvMemo.k = ''; return ok ? true : xT(rbNotSaved); }catch(e){ if(!e || !e.rbSave) throw e; gvMemo.k = ''; return e.wrong || xT(rbNotSaved); } }
+/* v = { k, a, b, d, amt, la, lb, doc, note, who, cur, fa, rate, op } */
+function ibWrong(v){ const B = new Set(ibBrs().map(b => b.id)), l = ledgerOf(v.la), m = ledgerOf(v.lb), exp = q => q && ['dexp', 'iexp', 'purch'].includes(bucketOf(q)); if(!IB_K[v.k] || v.k==='stock') return 'Choose what moves'; if(!B.has(v.a) || !B.has(v.b)) return 'Choose both branches'; if(v.a===v.b) return 'Choose two different branches'; if(!(v.amt > 0)) return 'Enter the amount'; if(!l || l.virtual) return 'Choose the ledger of the sender'; if(!m || m.virtual) return 'Choose the ledger of the receiver'; if(l.name===ibLedN || m.name===ibLedN) return 'This ledger is only for transfers';
+  if((v.k==='money' || v.k==='exp') && !aiIsMoney(l)) return 'The sender needs a bank or cash ledger'; if(v.k==='money' && !aiIsMoney(m)) return 'The receiver needs a bank or cash ledger'; if(v.k==='share' && !exp(l)) return 'Only a cost can be passed on'; if((v.k==='share' || v.k==='exp') && !exp(m)) return 'Choose a cost ledger for the other branch'; if(l.isIntercompany || m.isIntercompany) return 'This ledger belongs to another legal company. Use the consolidated report for it.'; if(v.d > aiToday()) return 'The date has not come yet'; return enShut(v.d) || ''; }
+async function ibNew(v){ if(!cosGuard() || !gvMay('post')) return false; const amt = v.cur && v.cur!=='inr' ? r2(gvNum(v.fa) * gvNum(v.rate)) : r2(gvNum(v.amt)), q = { ...v, amt, d:v.d || aiToday() }; if(v.cur && v.cur!=='inr' && !(gvNum(v.fa) > 0 && gvNum(v.rate) > 0)) return xT('Enter the amount and the rate of the currency'); const w = ibWrong(q); if(w) return xT(w); const S = enS().ibx, key = v.op || ''; if(key && S.some(x => x.op===key)) return xT('This transfer is saved already'); if(enTxt(v.doc) && S.some(x => ibAct(x) && x.a===v.a && x.b===v.b && String(x.doc).toLowerCase()===enTxt(v.doc).toLowerCase() && x.amt===amt)) return xT('This document number was used already for these branches');
+  const K = rbKeep('aiBook', 'ledgers'), c = ibLedMake(), two = +gvPol().apprAbove > 0 && amt >= +gvPol().apprAbove && gvTwoPeople(gvPol()), x = { id:uid('ib'), no:enNo(S, 'BR'), k:v.k, a:v.a, b:v.b, d:q.d, amt, la:v.la, lb:v.lb, doc:enTxt(v.doc, 60), note:enTxt(v.note, 300), who:enTxt(v.who, 80), got:0, st:two ? 'ask' : 'sent', op:key, at:gvNow(), ...gvMe(), ...(v.cur && v.cur!=='inr' ? { cur:v.cur, fa:r2(gvNum(v.fa)), rate:gvNum(v.rate) } : {}), h:[] }; ibPut(x, two ? 'asked for' : 'sent'); S.push(x); const V = two ? [] : ibSend(x, c.id); const r = await ibStore(K, V); return r===true ? x : r; }
+function ibSend(x, c){ const op = `ib_${x.id}_a`; x.va = 'v_' + op; return [ibV('v_' + op, op, x.d, x.a, `${x.no}: ${IB_K[x.k][0]} from ${ibNm(x.a)} to ${ibNm(x.b)}${x.doc ? ` (${x.doc})` : ''}`, [[c, x.amt, 0], [x.la, 0, x.amt]], x)]; }
+async function ibOk(id, yes, why){ if(!cosGuard() || !gvMay('ok')) return false; const x = ibGet(id); if(!x || x.st!=='ask') return false; if(yes && x.by===gvMe().by) return xT('Someone else must approve this. You prepared it yourself.'); const K = rbKeep('aiBook', 'ledgers'); if(!yes){ if(!enTxt(why)) return xT('Write a reason first'); x.st = 'no'; ibPut(x, 'rejected', why); return ibStore(K, []); } const w = ibWrong(x); if(w) return xT(w); x.st = 'sent'; ibPut(x, 'approved'); return ibStore(K, ibSend(x, ibLedMake().id)); }
+// the receiving branch writes what really arrived; a part may come first and the rest later
+async function ibGot(id, v){ if(!cosGuard() || !gvMay('post')) return false; const x = ibGet(id), a = r2(gvNum(v.amt)), d = v.d || aiToday(); if(!x || !ibOpen(x)) return xT('This transfer is not open any more'); if(!(a > 0)) return xT('Enter the amount'); if(a > ibLeft(x) + 0.004) return xT('More than what is on the way ({a})', { a:fosM(ibLeft(x)) }); if(d < x.d) return xT('It cannot arrive before it was sent'); if(d > aiToday()) return xT('The date has not come yet'); const s = enShut(d); if(s) return xT(s); const n = (x.rc || []).length, op = `ib_${x.id}_b${n}`; if(state.vouchers.some(q => q.op===op)) return xT('This step is in the books already'); const K = rbKeep('aiBook', 'ledgers'), c = ibLedMake();
+  x.rc = (x.rc || []).concat({ d, a, vid:'v_' + op, ref:enTxt(v.ref, 60), ...gvMe(), at:gvNow() }); x.got = r2((x.got || 0) + a); x.st = Math.abs(x.amt - x.got) < 0.005 ? 'done' : v.last ? 'diff' : 'sent'; ibPut(x, x.st==='done' ? 'received in full' : x.st==='diff' ? 'received with a difference' : 'received in part', v.why); const y = x.cur ? { ...x, fa:r2(a / x.rate) } : x; return ibStore(K, [ibV('v_' + op, op, d, x.b, `${x.no}: ${IB_K[x.k][0]} received at ${ibNm(x.b)} from ${ibNm(x.a)}`, [[x.lb, a, 0], [c.id, 0, a]], y)]); }
+// the rest is explained by a person: bank charges, a correction, or it goes back to the sender
+async function ibFix(id, v){ if(!cosGuard() || !gvMay('ok')) return false; const x = ibGet(id), d = v.d || aiToday(), s = enShut(d); if(!x || !ibOpen(x) || !(ibLeft(x) > 0)) return xT('There is no difference'); if(s) return xT(s); if(!enTxt(v.why)) return xT('Write a reason first'); const back = v.how==='back', l = back ? ledgerOf(x.la) : ledgerOf(v.l); if(!l || l.virtual || l.name===ibLedN) return xT('Choose the ledger'); if(gvTwoPeople(gvPol()) && !(x.rc || []).every(r => r.by!==gvMe().by)) return xT('Someone else must settle the difference. You recorded the arrival yourself.'); const op = `ib_${x.id}_d`; if(state.vouchers.some(q => q.op===op)) return xT('This step is in the books already'); const K = rbKeep('aiBook', 'ledgers'), c = ibLedMake(), a = ibLeft(x); x.fix = { a, l:l.id, how:back ? 'back' : 'led', vid:'v_' + op, d, why:enTxt(v.why) }; x.st = 'done'; ibPut(x, back ? 'the rest went back' : 'difference settled', v.why); return ibStore(K, [ibV('v_' + op, op, d, x.a, `${x.no}: ${back ? 'returned to the sender' : 'difference'} (${enTxt(v.why, 80)})`, [[l.id, a, 0], [c.id, 0, a]], x.cur ? { ...x, fa:r2(a / x.rate) } : x)]); }
+// taken back by opposite entries; what was posted stays readable
+async function ibUndo(id, why){ if(!cosGuard() || !gvMay('ok')) return false; const x = ibGet(id); if(!x || ['gone', 'no'].includes(x.st)) return false; if(!enTxt(why)) return xT('Write a reason first'); const K = rbKeep('aiBook', 'ledgers'), d = aiToday(), s = enShut(d); if(s) return xT(s); const V = state.vouchers.filter(v => v.ib===x.id && !v.revOf).map((v, i) => { const op = `ib_${x.id}_r${i}`; return { id:'v_' + op, op, date:d, type:v.type, narration:`Reversal of ${x.no}: ${v.narration}`.slice(0, 240), costCenterId:v.costCenterId, entries:v.entries.map(e => ({ ledgerId:e.ledgerId, dr:+e.cr || 0, cr:+e.dr || 0 })), createdAt:gvNow(), ib:x.id, revOf:v.id, ...(v.currency ? { currency:v.currency, fxRate:v.fxRate, foreignAmount:v.foreignAmount } : {}) }; }); x.st = 'gone'; x.back = d; ibPut(x, 'taken back', why); return ibStore(K, V); }
+
+/* ---- who owes whom ---- */
+// goods between locations of different branches, from the transfers of the stock module, at cost. They have no entry in the books, because the stock of the company is the same.
+function ibGoods(){ return gvGet('ibGoods', () => { if(!bixMay('inv')) return []; const by = new Map(ibBrs().map(b => [b.name.trim().toLowerCase(), b.id])), br = w => by.get(String((iwW(w) || {}).branch || '').trim().toLowerCase()) || ''; return iwS().xf.filter(x => !['no', 'gone', 'back'].includes(x.st)).map(x => { const a = br(x.from), b = br(x.to), i = iwIt(x.itemId); if(!a || !b || a===b || !i) return null; const c = x.cost!=null ? +x.cost : stockValuation(i).avgCost || 0, out = ['send', 'part', 'done'].includes(x.st) || (state.stockTransfers || []).some(t => t.id==='x_' + x.id); return { x, a, b, i, v:r2(x.q * c), got:r2((x.rec || 0) * c), out }; }).filter(Boolean); }); }
+function ibPairs(){ return gvGet('ibPairs|' + enS().ibx.length, () => { const M = new Map(), at = (a, b) => { const k = a < b ? a + '|' + b : b + '|' + a; if(!M.has(k)) M.set(k, { a:a < b ? a : b, b:a < b ? b : a, m:0, g:0, way:0, n:0 }); return M.get(k); }; enS().ibx.filter(ibAct).forEach(x => { const r = at(x.a, x.b), s = x.a===r.a ? 1 : -1; r.m = r2(r.m + s * (x.got || 0)); r.way = r2(r.way + (x.st==='sent' ? ibLeft(x) : 0)); r.n++; }); ibGoods().forEach(q => { const r = at(q.a, q.b), s = q.a===r.a ? 1 : -1; r.g = r2(r.g + s * q.got); if(q.out) r.way = r2(r.way + Math.max(0, q.v - q.got)); }); return [...M.values()].map(r => ({ ...r, net:r2(r.m + r.g) })); }); }
+const ibNet = () => ibPairs().filter(r => Math.abs(r.net) > 0.004).map(r => r.net > 0 ? { t:r.a, o:r.b, a:r.net } : { t:r.b, o:r.a, a:-r.net });
+function ibBals(){ const B = ibBrs(), N = ibNet(); return B.map(b => { const rec = r2(N.filter(n => n.t===b.id).reduce((s, n) => s + n.a, 0)), pay = r2(N.filter(n => n.o===b.id).reduce((s, n) => s + n.a, 0)); return { b, rec, pay, net:r2(rec - pay) }; }); }
+// profit and money of each branch from the entries that carry it, with what carries none
+function ibFig(P){ return gvGet(`ibf|${P.from}|${P.to}`, () => { const R = new Map(ibBrs().map(b => [b.id, { b, inc:0, exp:0, mon:0 }])), none = { b:{ id:'', name:xT('Without a branch') }, inc:0, exp:0, mon:0 }; state.vouchers.forEach(v => { if(v.date < P.from || v.date > P.to) return; const r = R.get(v.costCenterId) || none; v.entries.forEach(e => { const l = ledgerOf(e.ledgerId); if(!l) return; const k = bucketOf(l), d = (+e.dr || 0) - (+e.cr || 0); if(['sales', 'dinc', 'iinc'].includes(k)) r.inc -= d; else if(['purch', 'dexp', 'iexp'].includes(k)) r.exp += d; else if(aiIsMoney(l)) r.mon += d; }); }); return [...R.values(), none].map(r => ({ ...r, inc:r2(r.inc), exp:r2(r.exp), mon:r2(r.mon) })); }); }
+// what does not agree
+function ibCheck(){ return gvGet('ibCheck|' + enS().ibx.length, () => { const out = [], add = (sev, t, why, o) => out.push({ sev, t, why, ...o }), X = enS().ibx, V = new Map(state.vouchers.map(v => [v.id, v])), l = ibLed(), t = aiToday(); X.filter(ibAct).forEach(x => { [x.va, ...(x.rc || []).map(r => r.vid), (x.fix || {}).vid].filter(Boolean).forEach(id => { if(!V.has(id)) add('high', 'The entry of a transfer is missing', x.no, { x }); }); const a = V.get(x.va); if(a && Math.abs(voucherAmount(a) - x.amt) > 0.004) add('high', 'The entry of a transfer was changed', x.no, { x, vid:a.id }); if(x.st==='diff') add('high', 'Sent and received amounts differ', xT('{n}: {a} sent, {b} received', { n:x.no, a:fosM(x.amt), b:fosM(x.got) }), { x }); else if(ibLeft(x) > 0 && gvDays(x.d, t) > 3) add(gvDays(x.d, t) > 10 ? 'high' : 'medium', 'On the way for a long time', xT('{n}: {d} days', { n:x.no, d:gvDays(x.d, t) }), { x }); else if((x.rc || []).some(r => r.d.slice(0, 7)!==x.d.slice(0, 7))) add('info', 'Sent in one month, received in the next', x.no, { x }); });
+  if(l){ const own = new Set(X.map(x => x.id)), s = r2(X.filter(ibAct).reduce((a, x) => a + ibLeft(x), 0)), b = r2(ledgerBalance(l.id)); rbVouchersForLedger(l.id).filter(v => !v.ib || !own.has(v.ib)).forEach(v => add('medium', 'Entry without a transfer', `${rbDate(v.date)} ${v.narration || ''}`, { vid:v.id })); if(Math.abs(b - s) > 0.01) add('high', 'The transfer ledger does not agree with the open transfers', xT('Ledger {a}, open transfers {b}', { a:fosM(b), b:fosM(s) }), {}); }
+  ibGoods().filter(q => q.out && q.x.st!=='done' && gvDays(q.x.d, t) > 7).forEach(q => add('medium', 'Goods on the way for a long time', `${q.x.no}: ${q.i.name}`, { g:q.x.id })); ibBrs().length && state.vouchers.filter(v => v.type==='Contra' && v.costCenterId && !v.ib && ibBrs().some(b => b.id===v.costCenterId) && v.date >= addDays(t, -90)).slice(0, 20).forEach(v => add('low', 'Money moved without saying to which branch', `${rbDate(v.date)} ${v.narration || ''}`, { vid:v.id })); return out; }); }
+
+function ibPg(){ const u = gvUi(), f = u.f, B = ibBrs(), can = gvCan('post'), P = bixPer('fy'); if(!B.length) return gvPnl('Between branches', gvNo('Your books do not record branches. Create a cost category “Branch” with one cost centre for each branch, and mark the vouchers.') + (can ? gvRow(gvBt('Create the first two branches', 'ibBr', '', '')) : '')); if(B.length < 2) return gvPnl('Between branches', gvNo('There is only one branch. A second one is needed for transfers.') + (can ? gvRow(gvBt('Create a branch', 'ibBr', '', '')) : ''));
+  const S = ibBals(), C = ibCheck(), X = enS().ibx.filter(x => (!f.ibb || x.a===f.ibb || x.b===f.ibb) && (!f.ibs || x.st===f.ibs) && (!f.ibq || [x.no, x.doc, x.note, x.who, ibNm(x.a), ibNm(x.b)].join(' ').toLowerCase().includes(String(f.ibq).toLowerCase()))).slice().reverse(), G = ibGoods().filter(q => !f.ibb || q.a===f.ibb || q.b===f.ibb), way = r2(ibPairs().reduce((s, r) => s + r.way, 0)), fg = ibFig(P);
+  return gvTiles([gvTile('On the way', gvMn(way), xH('money and goods')), gvTile('To agree', C.filter(c => c.sev!=='info').length, xH('differences')), gvTile('Balances between branches', gvMn(r2(S.reduce((s, r) => s + r.rec, 0))), xH('owed inside the company'))])
+  + gvPnl('Balances', bixTbl(['Branch', 'To receive', 'To pay', 'Net'], S.map(r => [cosE(r.b.name), gvMn(r.rec), gvMn(r.pay), gvMn(r.net)]).concat([[`<b>${xH('Together')}</b>`, gvMn(r2(S.reduce((s, r) => s + r.rec, 0))), gvMn(r2(S.reduce((s, r) => s + r.pay, 0))), gvMn(r2(S.reduce((s, r) => s + r.net, 0)))]]), { num:[1, 2, 3] }) + (ibNet().length ? gvLn(ibNet().map(n => gvU(xT('{a} owes {b}', { a:ibNm(n.o), b:ibNm(n.t) })) + ' ' + gvMn(n.a))) : '') + gvPN('Inside one legal company these balances cancel each other. They are not income and not in the balance sheet, except what is still on the way.'), can ? gvBt('New transfer', 'ibNew', '', '') : '')
+  + gvPnl('Transfers', gvFlt(gvSel('ibb', 'Branch', [['', 'All branches'], ...B.map(b => [b.id, b.name, 1])], f.ibb) + gvSel('ibs', 'State', [['', 'All'], ...Object.entries(IB_ST).map(([k, v]) => [k, v[1]])], f.ibs) + `<label>${xH('Search')}<input type="search" data-gvset="ibq" value="${cosA(f.ibq || '')}"></label>`) + gvTbl('ibx', ['Number', 'What', 'From', 'To', 'Date', 'Sent', 'Received', 'State', ''], X.map(x => [gvLk(cosE(x.no), 'ibSee', x.id), xH(IB_K[x.k][0]), cosE(ibNm(x.a)), cosE(ibNm(x.b)), gvD(x.d), gvMn(x.amt), gvMn(x.got || 0), gvPill(...IB_ST[x.st]), x.st==='ask' ? gvCan('ok') ? gvBt('Approve', 'ibOk', x.id, '') + ' ' + gvBt('Reject', 'ibNo', x.id) : '' : ibOpen(x) && can ? gvBt('It arrived', 'ibGot', x.id, '') + (gvCan('ok') && (x.got || x.st==='diff') ? ' ' + gvBt('Settle the rest', 'ibFix', x.id) : '') : '']), { num:[5, 6], none:'No transfer yet' }), gvBt('Save as CSV', 'ibCsv'))
+  + (G.length ? gvPnl('Goods between branches', gvTbl('ibg', ['Number', 'Item', 'From', 'To', 'Date', 'Sent', 'Received', 'State'], G.map(q => [gvLk(cosE(q.x.no), 'iwXfSee', q.x.id), cosE(q.i.name), cosE(ibNm(q.a)), cosE(ibNm(q.b)), gvD(q.x.d), gvMn(q.v), gvMn(q.got), q.x.st==='done' ? gvPill('ok', 'Agreed') : q.out ? gvPill('mid', 'On the way') : gvPill('warn', 'Not sent yet')]), { num:[5, 6] }) + gvPN('At cost, from the transfers of the stock module.')) : '')
+  + gvPnl('What does not agree', gvTbl('ibc', ['What', 'Why', 'How serious', ''], C.map(c => [xH(c.t), gvU(c.why), gvSevP(c.sev), c.vid ? gvVou(c.vid) : c.x ? gvBt('Open', 'ibSee', c.x.id) : '']), { none:'Everything agrees' }))
+  + gvPnl('Each branch this year', bixTbl(['Branch', 'Income', 'Costs', 'Result', 'Money moved'], fg.map(r => [r.b.id ? cosE(r.b.name) : `<i data-no-tr>${cosE(r.b.name)}</i>`, gvMn(r.inc), gvMn(r.exp), gvMn(r2(r.inc - r.exp)), gvMn(r.mon)]), { num:[1, 2, 3, 4] }) + gvPN('From the branch in each entry. Entries without a branch are shown in their own line.')); }
+Object.assign(GV_DO, { ibNew:() => { const B = ibBrs().map(b => [b.id, b.name, 1]), k = uid('ibo'); gvOpen('ibn', xT('New transfer'), [['k', 'What moves', 'sel', Object.keys(IB_K).filter(q => q!=='stock').map(q => [q, IB_K[q][0]])], ['a', 'From branch', 'sel', B], ['b', 'To branch', 'sel', B], ['d', 'Date', 'date'], ['amt', 'Amount', 'num'], ['cur', 'Currency', 'sel', [['', 'Currency of the books'], ...fxCurs().map(c => [c.id, c.code, 1])]], ['fa', 'Amount in this currency', 'num'], ['rate', 'Rate', 'num'], ['la', 'Ledger of the sender', 'sel', () => gvLeds(l => aiIsMoney(l) || ['dexp', 'iexp', 'purch'].includes(bucketOf(l)))], ['lb', 'Ledger of the receiver', 'sel', () => gvLeds(l => aiIsMoney(l) || ['dexp', 'iexp', 'purch'].includes(bucketOf(l)))], ['doc', 'Document number', 'text', 60], ['who', 'Responsible', 'text', 80], ['note', 'Note', 'text', 300, '', 'w']], { k:'money', a:B[0][0], b:B[1][0], d:aiToday() }, { wide:1, ok:'Send', side:v => IB_K[v.k] ? `<p class="bix-n">${xH('{a}: {b}. {c}: {d}.', { a:xT('Ledger of the sender'), b:xT(IB_K[v.k][1]), c:xT('Ledger of the receiver'), d:xT(IB_K[v.k][2]) })}</p>` : '', top:gvN('Goods are moved in the stock module; they show here by themselves.'), go:async v => { const r = await ibNew({ ...v, op:k }); return r && r.id ? (gvDraw(), true) : r; } }); },
+  ibGot:id => { const x = ibGet(id); if(x) gvOpen('ibg', xT('Arrived: {n}', { n:x.no }), [['amt', 'Amount that arrived', 'num'], ['d', 'Date', 'date'], ['ref', 'Document number', 'text', 60], ['last', 'Nothing more will come', 'chk'], ['why', 'Note', 'text', 200, '', 'w']], { amt:ibLeft(x), d:aiToday() }, { go:async v => { const r = await ibGot(id, v); return r===true ? (gvDraw(), true) : r; } }); },
+  ibFix:id => { const x = ibGet(id); if(x) gvOpen('ibf', xT('Settle the rest: {a}', { a:fosM(ibLeft(x)) }), [['how', 'What happened', 'sel', [['led', 'It is a cost or a correction'], ['back', 'It went back to the sender']]], ['l', 'Ledger', 'sel', () => [['', 'Choose'], ...gvLeds(l => l.name!==ibLedN)]], ['d', 'Date', 'date'], ['why', 'Reason', 'text', 200, '', 'w']], { how:'led', d:aiToday() }, { go:async v => { const r = await ibFix(id, v); return r===true ? (gvDraw(), true) : r; } }); },
+  ibOk:async id => { const r = await ibOk(id, true); if(r===true) gvDraw(); else if(r) gvStop(r); }, ibNo:async id => { const w = await gvAskWhy('Why is it rejected?', 'Reject'); if(w===null) return; const r = await ibOk(id, false, w); if(r===true) gvDraw(); else if(r) gvStop(r); },
+  ibUndo:async id => { const w = await gvAskWhy('Why is it taken back?', 'Take back'); if(w===null) return; const r = await ibUndo(id, w); if(r===true){ xpShut(true); gvDraw(); } else if(r) gvStop(r); },
+  ibSee:id => { const x = ibGet(id); if(!x) return; const row = (t, h) => h ? `<dt>${xH(t)}</dt><dd>${h}</dd>` : ''; xpWin('gv-ib', cosE(x.no), `<dl class="gv-dl">${row('State', gvPill(...IB_ST[x.st]))}${row('What', xH(IB_K[x.k][0]))}${row('From', `<span data-no-tr>${cosE(ibNm(x.a))} · ${cosE(gvNmL(x.la))}</span>`)}${row('To', `<span data-no-tr>${cosE(ibNm(x.b))} · ${cosE(gvNmL(x.lb))}</span>`)}${row('Sent', `${gvD(x.d)} ${gvMn(x.amt)}${x.cur ? ` <span data-no-tr>(${cosE(fxF(x.fa, x.cur))}, ${fxQ(x.rate)})</span>` : ''}`)}${row('Received', (x.rc || []).length ? gvLn(x.rc.map(r => `${gvD(r.d)} ${gvMn(r.a)} <span data-no-tr>${cosE(r.ref || '')}</span>`)) : xH('Nothing yet'))}${row('Difference', x.fix ? `${gvMn(x.fix.a)} <span data-no-tr>${cosE(gvNmL(x.fix.l))}: ${cosE(x.fix.why)}</span>` : ibLeft(x) ? gvMn(ibLeft(x)) : '')}${row('Document number', cosE(x.doc))}${row('Responsible', cosE(x.who))}${row('Note', cosE(x.note))}${row('Entries', gvLn(state.vouchers.filter(v => v.ib===x.id).map(v => gvVou(v.id))))}</dl><h3 class="gv-h">${xH('History')}</h3>${bixTbl(['When', 'What', 'Person', 'Reason'], (x.h || []).map(h => [cosE(gvWhen(h.at)), xH(gvCap(h.a)), cosE(h.byN || ''), cosE(h.why || '')]))}`, { cls:'gv-win is-w', foot:(ibAct(x) && gvCan('ok') ? gvBt('Take back', 'ibUndo', x.id, 'danger') : '') + `<button type="button" class="btn secondary" data-xp="shut">${xH('Close')}</button>` }); },
+  ibBr:() => gvOpen('ibb', xT('Branches'), [['a', 'Name of a branch', 'text', 60], ['b', 'Name of another branch', 'text', 60]], {}, { top:gvN('A branch is a cost centre. You can choose it in every voucher.'), go:async v => { if(!gvMay('post')) return false; const N = [v.a, v.b].map(x => enTxt(x, 60)).filter(Boolean), have = new Set((state.costCenters || []).map(c => c.name.toLowerCase())); if(!N.length) return xT('Write a name'); if(N.some(n => have.has(n.toLowerCase())) || (N.length===2 && N[0].toLowerCase()===N[1].toLowerCase())) return xT('This name exists already'); const K = rbKeep('costCategories', 'costCenters'); let c = ibCat(); if(!c){ c = { id:uid('ccat'), name:'Branch' }; state.costCategories.push(c); } N.forEach(n => state.costCenters.push({ id:uid('cc'), name:n, categoryId:c.id })); const ok = await rbSaveList(['costCategories', 'costCenters'], xT(rbNotSaved)); if(!ok){ rbKeepBack(K); return false; } gvMemo.k = ''; gvDraw(); return true; } }),
+  ibCsv:() => gvCsv('Between-branches', ['Number', 'What', 'From', 'To', 'Date', 'Sent', 'Received', 'Difference', 'State', 'Document number', 'Responsible', 'Note', 'Person', 'History'], enS().ibx.map(x => [x.no, xT(IB_K[x.k][0]), ibNm(x.a), ibNm(x.b), x.d, x.amt, x.got || 0, x.fix ? x.fix.a : ibLeft(x), xT(IB_ST[x.st][1]), x.doc, x.who, x.note, x.byN || '', (x.h || []).map(h => `${h.at.slice(0, 16)} ${h.a} ${h.byN || ''} ${h.why || ''}`.trim()).join('; ')])) });
+GV_PG.splice(GV_PG.findIndex(p => p[0]==='fx') + 1, 0, ['ib', 'Between branches', 'reports']);
+
+/* ---- the policy: what each assistant may not do, tried out before it starts, and level 4 ---- */
+// Level 4 needs a part of the app that runs on a server. Until such a part answers, the level cannot be chosen.
+const enL4 = () => ({ on:false, need:['A server part that checks rights and posts by itself', 'Published database rules', 'A list of small, approved entries', 'A limit for each entry and for each day', 'A test period without posting', 'An approval by the owner'] });
+const EN_NEVER = ['Send a payment to a bank', 'Send a return or a form to an authority', 'Change bank details', 'Change rights, roles or the policy', 'Open or close a month or a year', 'Delete an entry'];
+// what the rules of a new version would have meant for the entries of the last 90 days. Nothing is changed.
+function enPolSim(p){ const t = addDays(aiToday(), -90), V = state.vouchers.filter(v => v.date >= t), S = gvB().sg.filter(s => s.act && s.at >= t), over = (n, a) => +n > 0 && a >= +n, pl = { ...gvPol(), ...p }, no = new Set(pl.noPost || []); return { n:V.length, ap:V.filter(v => over(pl.apprAbove, voucherAmount(v))).length, lim:S.filter(s => +pl.limit > 0 && gvAmt(s.act) > +pl.limit).length, sg:S.length, no:S.filter(s => (s.act.lines || []).some(l => no.has(l[0]))).length, back:V.filter(v => +pl.back > 0 && v.createdAt && gvDays(v.date, String(v.createdAt).slice(0, 10)) > +pl.back).length, now:V.filter(v => over(gvPol().apprAbove, voucherAmount(v))).length }; }
+function enPolPg(){ const p = gvPol(), g = gvB(), u = gvUi(), f = u.f, sm = f.psA || f.psL ? enPolSim({ ...(f.psA ? { apprAbove:gvNum(f.psA) || 0 } : {}), ...(f.psL ? { limit:gvNum(f.psL) || 0 } : {}) }) : null, L4 = enL4(); return gvPnl('Try a rule before it starts', gvFlt(`<label>${xH('Approval needed from')}<input type="text" inputmode="decimal" data-gvset="psA" value="${cosA(f.psA || '')}"></label><label>${xH('Largest prepared entry')}<input type="text" inputmode="decimal" data-gvset="psL" value="${cosA(f.psL || '')}"></label>`) + (sm ? gvLn([xH('{a} of {n} entries of the last 90 days would have needed an approval (now {b})', { a:sm.ap, n:sm.n, b:sm.now }), xH('{a} of {n} prepared entries would have been too large', { a:sm.lim, n:sm.sg }), xH('{a} of {n} prepared entries use a ledger that is excluded', { a:sm.no, n:sm.sg }), xH('{n} entries were made later than the rule allows', { n:sm.back })]) + gvPN('This only counts. Nothing was changed.') : gvPN('Enter an amount to see what the rule would have meant.')))
+  + gvPnl('What no assistant may ever do', gvLn(EN_NEVER.map(t => xH(t))) + gvPN('This cannot be switched on by a policy.'))
+  + gvPnl('Level 4: posting without a person', `<p>${gvPill('muted', 'Not available')}</p>` + gvPN('It stays off until all of these are there and tested:') + gvLn(L4.need.map(t => xH(t))))
+  + gvPnl('Changes of the policy and of the levels', gvTbl('pvh', ['When', 'What', 'Person', 'Reason'], g.log.filter(l => l.ag==='auto' && /policy|level|pause|switch|stop/i.test(`${l.rec} ${l.dec}`)).slice().reverse().map(l => [cosE(gvWhen(l.at)), cosE(`${l.rec || ''} ${xT(gvCap(String(l.dec || '')))}`), cosE(l.byN || ''), cosE(l.why || '')]), { none:'Nothing was changed yet' })); }
+function enQualPg(){ const Q = enQual(), B = enBack(); return gvPnl('Suggestions against decisions', gvTbl('qul', ['Evidence', 'Decided', 'Accepted', 'Rejected', 'Changed', 'Reversed'], Q.map(q => [gvLvl(q.k), q.n, q.yes, q.no, q.ed, q.rev]), { num:[1, 2, 3, 4, 5], none:'No suggestion was decided yet' }) + gvPN('Counts of real decisions in this company. Strong evidence should be accepted more often than weak evidence.'), gvCan('hist') ? gvBt('Save the governance report', 'enGov') : '') + gvPnl('Looking back', B.n + B.none ? gvLn([xH('Payee known before: {n} entries, the usual ledger was right in {k}', { n:B.n, k:B.ok }), xH('Payee not known before: {n} entries, no suggestion', { n:B.none })]) + gvPN('For each entry only the entries before it were used.') : gvNo('There are not enough entries with a name yet.')); }
+const enSprCards = I => gvPnl('Costs of a whole year', I.map(s => `<div class="gv-s"><div>${gvU(s.title)} ${gvLvl(s.lvl)}</div><p data-no-tr>${cosE(s.why)}</p><p>${gvVou(s.vid0)}</p>${gvRow((gvCan('post') ? gvBt('Spread it', 'enSpr', s.vid0, '') : '') + gvBt('Why this suggestion?', 'enSprW', s.key) + (gvCan('draft') ? gvBt('Reject', 'enSprN', s.key) : ''))}</div>`).join(''));
+gvPgs0 = (o => function(){ const P = o(), d = P.draft, r = P.rev; return { ...P, draft(){ const h = d.apply(this, arguments), I = enIdeas(); return I.length ? h + enSprCards(I) : h; }, ...(r ? { rev(){ return r.apply(this, arguments) + gvPnl('Bills without a paper', gvPN('Counts the papers of purchases and payments of the last 90 days, up to 200 at a time.'), gvBt('Count the papers', 'enPap')); } } : {}), fx:fxPg, ib:ibPg }; })(gvPgs0);
+gvPgs4 = (o => function(){ const P = o(), c = P.ctl, r = P.rev; return { ...P, ...(r ? { rev(){ return r.apply(this, arguments) + gvPnl('Bills without a paper', gvPN('Counts the papers of purchases and payments of the last 90 days, up to 200 at a time.'), gvBt('Count the papers', 'enPap')); } } : {}), ctl(){ const s = gvUi().f.cs || 'lv', h = c.apply(this, arguments); return s==='pol' ? h + enPolPg() : s==='perf' ? h + enQualPg() : h; } }; })(gvPgs4);
+// one file for an auditor: policy versions, levels now, what is forbidden, decisions by strength of evidence, every stop and every change
+function enGovRows(){ const g = gvB(), p = gvPol(), R = [], add = (part, a, b, c, d, e) => R.push([part, a, b == null ? '' : b, c || '', d || '', e || '']); add('Level now', 'Policy version', p.v); Object.keys(p.levels || {}).forEach(k => add('Level now', k, gvLv(k))); ['apprAbove', 'limit', 'back'].forEach(k => add('Limit now', k, p[k])); add('Level now', 'Posting without a person', 'not available'); EN_NEVER.forEach(t => add('Never allowed', t, 'no')); g.pol.forEach(q => add('Policy version', q.v, JSON.stringify({ levels:q.levels || {}, apprAbove:q.apprAbove, limit:q.limit, back:q.back, maker:q.maker }), q.at, q.byN, q.why)); enQual().forEach(q => add('Decisions', q.k, `decided ${q.n}, accepted ${q.yes}, rejected ${q.no}, changed ${q.ed}, reversed ${q.rev}`)); g.log.forEach(l => add('History', l.rec, xT(gvCap(String(l.dec || ''))), l.at, l.byN, [l.why, l.pv ? `policy ${l.pv}` : '', l.vid ? `entry ${l.vid}` : '', (l.src || []).length ? `evidence ${l.src.length}` : ''].filter(Boolean).join('; '))); return R; }
+Object.assign(GV_DO, { enGov:() => { if(!gvMay('hist')) return; gvCsv('AI-governance-report', ['Part', 'What', 'Value', 'When', 'Person', 'Reason and evidence'], enGovRows()); }, enPap:() => enPapers(), enSprW:k => { const s = enIdeas().find(x => x.key===k); if(s) gvWhy(s, 1); }, enSprN:async k => { const w = await gvAskWhy('Why not? This suggestion will not come again.', 'Reject'); if(w===null) return; const s = enIdeas().find(x => x.key===k); if(!s || !gvMay('draft')) return; const K = rbKeep('aiBook'), r = gvPut({ ...s, vid0:s.vid0 }, 'new'); gvStep(r, 'no', 'rejected', w); await gvSave(K); gvDraw(); },
+  enSpr:id => gvOpen('spr', xT('Spread the cost'), [['m', 'Number of months', 'num']], { m:12 }, { ok:'Spread it', top:gvN('The part of the later months moves to prepaid costs. Each month brings its part back.'), go:async v => { if(!gvMay('post')) return false; const n = gvNum(v.m), q = state.vouchers.find(x => x.id===id); if(!(n >= 2 && n <= 60)) return xT('Between 2 and 60 months'); const s = q && enShut(q.date); if(!q || s) return xT(s || 'Something changed meanwhile. Please look again.'); await markVoucherPrepaid(id, n); gvMemo.k = ''; gvDraw(); return !!q.prepaidMonths; } }) });
 /* ---------- the words of the pages above, in the same two lists as before: a pair of languages is fetched only when it is used ---------- */
 const GV_TH2 = [
 ["In review","சரிபார்ப்பில்","जाँच में"],
@@ -135231,7 +135465,305 @@ const GV_TH2 = [
 ["Entered by","உள்ளிட்டவர்","किसने भरा"],
 ["End","முடி","खत्म करें"],
 ["Account number","கணக்கு எண்","खाता नंबर"],
-["Approval needed","ஒப்புதல் தேவை","मंज़ूरी चाहिए"]
+["Approval needed","ஒப்புதல் தேவை","मंज़ूरी चाहिए"],
+["Not open to you","உங்களுக்கு அனுமதி இல்லை","आपके लिए खुला नहीं"],
+["Unfinished production: {a} on {n} orders","முடியாத உற்பத்தி: {n} ஆர்டர்களில் {a}","अधूरा उत्पादन: {n} ऑर्डर पर {a}"],
+["No order has unfinished work.","எந்த ஆர்டரிலும் முடியாத வேலை இல்லை.","किसी ऑर्डर में अधूरा काम नहीं है।"],
+["All costs of the open orders less what was finished, lost or taken back","திறந்த ஆர்டர்களின் எல்லாச் செலவுகளிலிருந்து முடிந்தது, இழந்தது, திரும்ப எடுத்தது கழிக்கப்பட்டது","खुले ऑर्डरों की सारी लागत, उसमें से पूरा हुआ, खोया या वापस लिया गया घटाकर"],
+["No pay slip was made for this period.","இந்தக் காலத்துக்குச் சம்பளச் சீட்டு எதுவும் இல்லை.","इस अवधि की कोई वेतन पर्ची नहीं बनी।"],
+["The pay slips of these months","இந்த மாதங்களின் சம்பளச் சீட்டுகள்","इन महीनों की वेतन पर्चियाँ"],
+["Open the documents","ஆவணங்களைத் திற","दस्तावेज़ खोलें"],
+["Business documents","வணிக ஆவணங்கள்","व्यापार दस्तावेज़"],
+["The register of the Electronic Data Interchange Centre, only what you may see","மின்னணுத் தரவுப் பரிமாற்ற மையத்தின் பதிவேடு, நீங்கள் பார்க்கக்கூடியவை மட்டும்","इलेक्ट्रॉनिक डेटा इंटरचेंज केंद्र का रजिस्टर, केवल वही जो आप देख सकते हैं"],
+["Your books do not record branches yet.","உங்கள் கணக்குகளில் கிளைகள் இன்னும் இல்லை.","आपकी बही में अभी शाखाएँ दर्ज नहीं हैं।"],
+["No branch owes another branch anything.","எந்தக் கிளையும் மற்றொரு கிளைக்குக் கடன்படவில்லை.","किसी शाखा पर दूसरी शाखा का कुछ बाकी नहीं है।"],
+["{a} owes {b}","{a}, {b}-க்குத் தர வேண்டும்","{a} को {b} को देना है"],
+["Between branches","கிளைகளுக்கு இடையே","शाखाओं के बीच"],
+["All transfers between branches that are in the books, both directions against each other","கணக்கில் உள்ள கிளைகளுக்கு இடையிலான எல்லா மாற்றங்களும், இரு திசைகளும் ஒன்றுக்கொன்று கழித்து","बही में शाखाओं के बीच के सभी अंतरण, दोनों दिशाएँ आपस में घटाकर"],
+["Exchange difference of settled invoices: {a}","தீர்க்கப்பட்ட விலைப்பட்டியல்களின் மாற்று வேறுபாடு: {a}","निपटे बिलों का विनिमय अंतर: {a}"],
+["No invoice in another currency was settled in this period.","இந்தக் காலத்தில் வேறு நாணய விலைப்பட்டியல் எதுவும் தீர்க்கப்படவில்லை.","इस अवधि में दूसरी मुद्रा का कोई बिल नहीं निपटा।"],
+["Exchange differences","மாற்று வேறுபாடுகள்","विनिमय अंतर"],
+["The rate on the day of payment against the rate on the invoice","பணம் செலுத்திய நாளின் விகிதம், விலைப்பட்டியலின் விகிதத்துக்கு எதிராக","भुगतान के दिन की दर, बिल की दर के मुकाबले"],
+["Bank transfer","வங்கிப் பரிமாற்றம்","बैंक ट्रांसफर"],
+["Digital payment","டிஜிட்டல் கட்டணம்","डिजिटल भुगतान"],
+["Card","அட்டை","कार्ड"],
+["Way of paying: {m}, as the line says","செலுத்தும் முறை: {m}, வரியில் உள்ளபடி","भुगतान का तरीका: {m}, जैसा पंक्ति में है"],
+["Way of paying: {m}, as in {n} of the last {k} entries","செலுத்தும் முறை: {m}, கடந்த {k} பதிவுகளில் {n} போல","भुगतान का तरीका: {m}, जैसे पिछली {k} में से {n} प्रविष्टियों में"],
+["Way of paying: {m}, because the money ledger is {l}","செலுத்தும் முறை: {m}, ஏனெனில் பணப் பேரேடு {l}","भुगतान का तरीका: {m}, क्योंकि पैसे का लेजर {l} है"],
+["The way of paying is not in the line. Check it.","செலுத்தும் முறை வரியில் இல்லை. சரிபார்க்கவும்.","भुगतान का तरीका पंक्ति में नहीं है। जाँच लें।"],
+["Cash above ₹10,000 to one person on one day may not count as a cost for income tax. Ask your accountant or pay by bank.","ஒரே நாளில் ஒருவருக்கு ₹10,000-க்கு மேல் ரொக்கம் வருமான வரிக்குச் செலவாக ஏற்கப்படாமல் போகலாம். உங்கள் கணக்காளரைக் கேளுங்கள் அல்லது வங்கி மூலம் செலுத்துங்கள்.","एक दिन में एक व्यक्ति को ₹10,000 से ज़्यादा नकद आयकर में खर्च नहीं माना जा सकता है। अपने लेखाकार से पूछें या बैंक से भुगतान करें।"],
+["What it takes for granted","இது எதை ஏற்றுக்கொள்கிறது","यह क्या मानकर चलता है"],
+["Spread {a} over 12 months: {n}","{a}-ஐ 12 மாதங்களுக்குப் பிரி: {n}","{a} को 12 महीनों में बाँटें: {n}"],
+["The note speaks of a whole year, but the cost is in one month","குறிப்பு ஒரு முழு ஆண்டைச் சொல்கிறது, ஆனால் செலவு ஒரே மாதத்தில் உள்ளது","नोट पूरे साल की बात करता है, पर खर्च एक ही महीने में है"],
+["It covers 12 months from the day of the entry. Change the number of months if the paper says something else.","இது பதிவு நாளிலிருந்து 12 மாதங்களுக்கு. ஆவணத்தில் வேறு இருந்தால் மாதங்களை மாற்றவும்.","यह प्रविष्टि के दिन से 12 महीने का है। कागज़ में कुछ और हो तो महीने बदलें।"],
+["Leave it in one month if the amount is small for you","தொகை உங்களுக்குச் சிறியதாக இருந்தால் ஒரே மாதத்தில் விடவும்","रकम आपके लिए छोटी हो तो एक ही महीने में रहने दें"],
+["Only the part of later months moves to prepaid costs. The entry itself is not changed.","பின் மாதங்களின் பகுதி மட்டும் முன்கூட்டிச் செலுத்திய செலவுக்குச் செல்லும். பதிவு மாறாது.","केवल बाद के महीनों का हिस्सा पूर्वदत्त खर्च में जाता है। प्रविष्टि नहीं बदलती।"],
+["Cost centre is missing","செலவு மையம் இல்லை","लागत केंद्र नहीं है"],
+["{l}: {n} of {m} entries have a cost centre, mostly {c}","{l}: {m} பதிவுகளில் {n}-க்குச் செலவு மையம் உண்டு, பெரும்பாலும் {c}","{l}: {m} में से {n} प्रविष्टियों में लागत केंद्र है, ज़्यादातर {c}"],
+["Choose the cost centre, or share the cost between them","செலவு மையத்தைத் தேர்வு செய்யவும் அல்லது செலவைப் பகிரவும்","लागत केंद्र चुनें, या खर्च उनमें बाँटें"],
+["Choose the cost centre in the entry","பதிவில் செலவு மையத்தைத் தேர்வு செய்யவும்","प्रविष्टि में लागत केंद्र चुनें"],
+["{m}: {a}%, in the 3 months before {b}%","{m}: {a}%, அதற்கு முந்தைய 3 மாதங்களில் {b}%","{m}: {a}%, उससे पहले के 3 महीनों में {b}%"],
+["Look for missing sales, a bill entered twice or a wrong closing stock","விடுபட்ட விற்பனை, இருமுறை பதிந்த பில் அல்லது தவறான இறுதிச் சரக்கைப் பாருங்கள்","छूटी बिक्री, दो बार दर्ज बिल या गलत अंतिम स्टॉक देखें"],
+["Look for missing purchases or sales entered twice","விடுபட்ட கொள்முதல் அல்லது இருமுறை பதிந்த விற்பனையைப் பாருங்கள்","छूटी खरीद या दो बार दर्ज बिक्री देखें"],
+["A balance moved without an explanation","விளக்கமின்றி இருப்பு மாறியது","बिना कारण बताए शेष बदला"],
+["{l}: {a} by a journal without a note","{l}: குறிப்பு இல்லாத இதழ்ப் பதிவால் {a}","{l}: बिना नोट के जर्नल से {a}"],
+["Write in the note what it is for","இது எதற்கு என்று குறிப்பில் எழுதவும்","नोट में लिखें कि यह किसलिए है"],
+["Prepared entries on a ledger the policy excludes","கொள்கை விலக்கிய பேரேட்டில் தயாரான பதிவுகள்","नीति से बाहर रखे लेजर पर तैयार प्रविष्टियाँ"],
+["Check them against the policy","கொள்கையுடன் சரிபார்க்கவும்","नीति से मिलाकर जाँचें"],
+["{n} entries of the last 90 days have no bill copy","கடந்த 90 நாட்களில் {n} பதிவுகளுக்குப் பில் நகல் இல்லை","पिछले 90 दिनों की {n} प्रविष्टियों में बिल की प्रति नहीं है"],
+["Attach a copy or a photo of the bill","பில்லின் நகல் அல்லது படத்தை இணைக்கவும்","बिल की प्रति या फोटो जोड़ें"],
+["Papers were counted for {n} entries","{n} பதிவுகளின் ஆவணங்கள் எண்ணப்பட்டன","{n} प्रविष्टियों के कागज़ गिने गए"],
+["Bank advice","வங்கி அறிவிப்பு","बैंक सूचना"],
+["Central bank","மத்திய வங்கி","केंद्रीय बैंक"],
+["Customs rate","சுங்க விகிதம்","सीमा शुल्क दर"],
+["Other source","வேறு ஆதாரம்","अन्य स्रोत"],
+["Choose the currency","நாணயத்தைத் தேர்வு செய்யவும்","मुद्रा चुनें"],
+["A rate of a day that has not come cannot be entered","வராத நாளின் விகிதத்தைப் பதிய முடியாது","आने वाले दिन की दर दर्ज नहीं हो सकती"],
+["Say where the rate comes from","விகிதம் எங்கிருந்து வந்தது என்று சொல்லவும்","बताएँ कि दर कहाँ से है"],
+["Write where the rate comes from","விகிதம் எங்கிருந்து வந்தது என்று எழுதவும்","लिखें कि दर कहाँ से है"],
+["This is {p}% away from the rate of {d} ({r}). If it is right, tick “The rate is right”.","இது {d} விகிதத்திலிருந்து ({r}) {p}% விலகியுள்ளது. சரி என்றால் “விகிதம் சரி” என்பதைத் தேர்வு செய்யவும்.","यह {d} की दर ({r}) से {p}% अलग है। सही हो तो “दर सही है” पर निशान लगाएँ।"],
+["Entry found","பதிவு கிடைத்தது","प्रविष्टि मिली"],
+["Entries found","பதிவுகள் கிடைத்தன","प्रविष्टियाँ मिलीं"],
+["More than one possible","ஒன்றுக்கு மேல் சாத்தியம்","एक से ज़्यादा संभव"],
+["Invoice to settle","தீர்க்க வேண்டிய விலைப்பட்டியல்","निपटाने वाला बिल"],
+["No entry yet","இன்னும் பதிவு இல்லை","अभी प्रविष्टि नहीं"],
+["Twice in the file","கோப்பில் இருமுறை","फ़ाइल में दो बार"],
+["Taken in already","ஏற்கெனவே சேர்க்கப்பட்டது","पहले ही लिया जा चुका"],
+["The amount in {c} is the same and the dates are {n} days apart","{c} தொகை ஒன்றே; தேதிகள் {n} நாள் இடைவெளி","{c} में रकम वही है और तारीखों में {n} दिन का अंतर है"],
+["{n} entries have this amount","{n} பதிவுகளில் இந்தத் தொகை உள்ளது","{n} प्रविष्टियों में यह रकम है"],
+["{n} entries of {p} are together this amount","{p}-இன் {n} பதிவுகள் சேர்ந்து இந்தத் தொகை","{p} की {n} प्रविष्टियाँ मिलकर यह रकम हैं"],
+["More than one set of entries adds up to this amount","ஒன்றுக்கு மேற்பட்ட பதிவுத் தொகுப்புகள் இந்தத் தொகையைத் தருகின்றன","प्रविष्टियों के एक से ज़्यादा समूह इस रकम के बराबर हैं"],
+["The number of the invoice is in the line","விலைப்பட்டியல் எண் வரியில் உள்ளது","बिल का नंबर पंक्ति में है"],
+["The line names {p}, who has {n} open invoices","வரி {p}-ஐக் குறிப்பிடுகிறது; {n} திறந்த விலைப்பட்டியல்கள் உள்ளன","पंक्ति में {p} का नाम है, जिनके {n} बिल खुले हैं"],
+["The amount in {c} is not in the line","{c} தொகை வரியில் இல்லை","{c} में रकम पंक्ति में नहीं है"],
+["Choose the bank","வங்கியைத் தேர்வு செய்யவும்","बैंक चुनें"],
+["Choose a customer or supplier with another currency","வேறு நாணயம் உள்ள வாடிக்கையாளர் அல்லது சப்ளையரைத் தேர்வு செய்யவும்","दूसरी मुद्रा वाला ग्राहक या सप्लायर चुनें"],
+["The bank account has another currency than the invoice","வங்கிக் கணக்கின் நாணயம் விலைப்பட்டியலின் நாணயத்திலிருந்து வேறு","बैंक खाते की मुद्रा बिल की मुद्रा से अलग है"],
+["Enter the amount in the currency of the invoice","விலைப்பட்டியலின் நாணயத்தில் தொகையை உள்ளிடவும்","बिल की मुद्रा में रकम लिखें"],
+["Enter the charges","கட்டணங்களை உள்ளிடவும்","शुल्क लिखें"],
+["The charges are more than the payment","கட்டணம் செலுத்திய தொகையை விட அதிகம்","शुल्क भुगतान से ज़्यादा है"],
+["Enter the amount at the bank","வங்கியில் உள்ள தொகையை உள்ளிடவும்","बैंक की रकम लिखें"],
+["This invoice is not open for this customer or supplier","இந்த வாடிக்கையாளர் அல்லது சப்ளையருக்கு இந்த விலைப்பட்டியல் திறந்ததாக இல்லை","इस ग्राहक या सप्लायर के लिए यह बिल खुला नहीं है"],
+["The rate is {p}% away from the approved rate of {d}. If it is right, tick “The rate is right”.","விகிதம் {d} அன்று ஒப்புதல் பெற்றதிலிருந்து {p}% விலகியுள்ளது. சரி என்றால் “விகிதம் சரி” என்பதைத் தேர்வு செய்யவும்.","दर {d} की मंज़ूर दर से {p}% अलग है। सही हो तो “दर सही है” पर निशान लगाएँ।"],
+["This payment is in the books already","இந்தக் கட்டணம் ஏற்கெனவே கணக்கில் உள்ளது","यह भुगतान पहले से बही में है"],
+["The direction does not fit the line","திசை வரியுடன் பொருந்தவில்லை","दिशा पंक्ति से मेल नहीं खाती"],
+["The amount at the bank is not the amount of the line","வங்கித் தொகை வரியின் தொகை அல்ல","बैंक की रकम पंक्ति की रकम नहीं है"],
+["Payment of an invoice in another currency","வேறு நாணய விலைப்பட்டியலின் கட்டணம்","दूसरी मुद्रा के बिल का भुगतान"],
+["Payment in another currency","வேறு நாணயத்தில் கட்டணம்","दूसरी मुद्रा में भुगतान"],
+["There is no new difference","புதிய வேறுபாடு இல்லை","कोई नया अंतर नहीं है"],
+["It is in the books already","இது ஏற்கெனவே கணக்கில் உள்ளது","यह पहले से बही में है"],
+["No exchange rate in the entry","பதிவில் மாற்று விகிதம் இல்லை","प्रविष्टि में विनिमय दर नहीं है"],
+["Far from the approved rate","ஒப்புதல் பெற்ற விகிதத்திலிருந்து தொலைவு","मंज़ूर दर से बहुत अलग"],
+["Entry on a foreign ledger without its currency","வெளிநாட்டு நாணயப் பேரேட்டில் நாணயம் இல்லாத பதிவு","विदेशी मुद्रा लेजर पर बिना मुद्रा की प्रविष्टि"],
+["Foreign currency","வெளிநாட்டு நாணயம்","विदेशी मुद्रा"],
+["No customer, supplier or bank in these books has another currency. Set the currency in the ledger first.","இந்தக் கணக்கில் எவருக்கும் வேறு நாணயம் இல்லை. முதலில் பேரேட்டில் நாணயத்தை அமைக்கவும்.","इस बही में किसी ग्राहक, सप्लायर या बैंक की दूसरी मुद्रा नहीं है। पहले लेजर में मुद्रा चुनें।"],
+["Open in {c}","{c}-இல் திறந்தவை","{c} में खुला"],
+["to receive","வர வேண்டியது","मिलना है"],
+["to pay","செலுத்த வேண்டியது","देना है"],
+["Exchange difference this year","இந்த ஆண்டின் மாற்று வேறுபாடு","इस साल का विनिमय अंतर"],
+["of settled invoices","தீர்க்கப்பட்ட விலைப்பட்டியல்களின்","निपटे बिलों का"],
+["To look at","பார்க்க வேண்டியவை","देखने योग्य"],
+["Text on the statement","அறிக்கையில் உள்ள உரை","स्टेटमेंट का पाठ"],
+["This is right","இது சரி","यह सही है"],
+["Enter the payment","கட்டணத்தைப் பதி","भुगतान दर्ज करें"],
+["Choose in the bank page","வங்கிப் பக்கத்தில் தேர்வு செய்","बैंक पेज में चुनें"],
+["No open line. Read a bank statement in the bank page first.","திறந்த வரி இல்லை. முதலில் வங்கிப் பக்கத்தில் அறிக்கையைப் படிக்கவும்.","कोई खुली पंक्ति नहीं। पहले बैंक पेज में स्टेटमेंट पढ़ें।"],
+["No open line belongs to an invoice in another currency.","எந்த வரியும் வேறு நாணய விலைப்பட்டியலுக்கு உரியதல்ல.","कोई खुली पंक्ति दूसरी मुद्रा के बिल की नहीं है।"],
+["A line is only joined to an entry when the amount in its own currency is the same. If several fit, a person decides.","சொந்த நாணயத் தொகை ஒன்றாக இருந்தால் மட்டுமே வரி பதிவுடன் இணைக்கப்படும். பல பொருந்தினால் ஒருவர் முடிவு செய்வார்.","पंक्ति तभी जोड़ी जाती है जब उसकी अपनी मुद्रा में रकम एक हो। कई मेल हों तो व्यक्ति तय करता है।"],
+["Read a bank statement","வங்கி அறிக்கையைப் படி","बैंक स्टेटमेंट पढ़ें"],
+["Enter a payment","ஒரு கட்டணத்தைப் பதி","एक भुगतान दर्ज करें"],
+["Worksheet","பணித்தாள்","कार्यपत्रक"],
+["Entries the bank has not shown yet ({n})","வங்கி இன்னும் காட்டாத பதிவுகள் ({n})","प्रविष्टियाँ जो बैंक में अभी नहीं दिखीं ({n})"],
+["Lines that are not in the books yet ({n})","இன்னும் கணக்கில் இல்லாத வரிகள் ({n})","पंक्तियाँ जो अभी बही में नहीं हैं ({n})"],
+["Expected balance at the bank","வங்கியில் எதிர்பார்க்கும் இருப்பு","बैंक में अपेक्षित शेष"],
+["Balance on the statement","அறிக்கையில் உள்ள இருப்பு","स्टेटमेंट का शेष"],
+["{n} entries of this account have no rate, so their amount in the currency is not known.","இந்தக் கணக்கின் {n} பதிவுகளுக்கு விகிதம் இல்லை; நாணயத் தொகை தெரியாது.","इस खाते की {n} प्रविष्टियों में दर नहीं है, इसलिए मुद्रा में रकम पता नहीं।"],
+["Open invoices and advances","திறந்த விலைப்பட்டியல்களும் முன்பணங்களும்","खुले बिल और अग्रिम"],
+["Rate then","அப்போதைய விகிதம்","तब की दर"],
+["Paid in advance","முன்பணம்","अग्रिम भुगतान"],
+["Paid in advance: {a}","முன்பணம்: {a}","अग्रिम भुगतान: {a}"],
+["To receive","வர வேண்டியது","मिलना है"],
+["Nothing is open in another currency","வேறு நாணயத்தில் எதுவும் திறந்ததாக இல்லை","दूसरी मुद्रा में कुछ खुला नहीं"],
+["Exchange differences of settled invoices","தீர்க்கப்பட்ட விலைப்பட்டியல்களின் மாற்று வேறுபாடுகள்","निपटे बिलों के विनिमय अंतर"],
+["Rate of the invoice","விலைப்பட்டியலின் விகிதம்","बिल की दर"],
+["Rate of the payment","கட்டணத்தின் விகிதம்","भुगतान की दर"],
+["Not booked","பதிவு செய்யப்படவில்லை","दर्ज नहीं"],
+["No difference in this financial year","இந்த நிதியாண்டில் வேறுபாடு இல்லை","इस वित्त वर्ष में कोई अंतर नहीं"],
+["Not settled yet, at the approved rate of today","இன்னும் தீர்க்கப்படவில்லை, இன்றைய ஒப்புதல் விகிதத்தில்","अभी निपटा नहीं, आज की मंज़ूर दर पर"],
+["At the rate","இந்த விகிதத்தில்","इस दर पर"],
+["This difference is not final. It is booked from the exchange report when the books are closed.","இந்த வேறுபாடு இறுதியானதல்ல. கணக்கை மூடும்போது மாற்று அறிக்கையிலிருந்து பதியப்படும்.","यह अंतर अंतिम नहीं है। बही बंद करते समय विनिमय रिपोर्ट से दर्ज होता है।"],
+["Rates","விகிதங்கள்","दरें"],
+["No rate yet. Enter one with its source.","இன்னும் விகிதம் இல்லை. ஆதாரத்துடன் ஒன்றை உள்ளிடவும்.","अभी कोई दर नहीं। स्रोत के साथ दर्ज करें।"],
+["The app does not fetch rates. A rate counts for its day and the 7 days after it.","செயலி விகிதங்களைத் தானாக எடுக்காது. ஒரு விகிதம் அதன் நாளுக்கும் அடுத்த 7 நாட்களுக்கும் பொருந்தும்.","ऐप दरें खुद नहीं लाता। दर अपने दिन और अगले 7 दिन तक मान्य है।"],
+["New rate","புதிய விகிதம்","नई दर"],
+["The rate is right","விகிதம் சரி","दर सही है"],
+["One unit of the currency in the currency of your books.","அந்த நாணயத்தின் ஒரு அலகு, உங்கள் கணக்கு நாணயத்தில்.","उस मुद्रा की एक इकाई, आपकी बही की मुद्रा में।"],
+["Settles","தீர்ப்பது","निपटाता है"],
+["still open","இன்னும் திறந்தது","अभी खुला"],
+["No open invoice","திறந்த விலைப்பட்டியல் இல்லை","कोई खुला बिल नहीं"],
+["Exchange difference","மாற்று வேறுபாடு","विनिमय अंतर"],
+["Bank charges","வங்கிக் கட்டணம்","बैंक शुल्क"],
+["Money went out","பணம் வெளியே சென்றது","पैसा गया"],
+["For the invoice","இந்த விலைப்பட்டியலுக்கு","इस बिल के लिए"],
+["The oldest first","பழையது முதலில்","सबसे पुराना पहले"],
+["Amount in the currency of the invoice","விலைப்பட்டியல் நாணயத்தில் தொகை","बिल की मुद्रा में रकम"],
+["Bank charges in the currency","நாணயத்தில் வங்கிக் கட்டணம்","मुद्रा में बैंक शुल्क"],
+["Amount at the bank","வங்கியில் உள்ள தொகை","बैंक की रकम"],
+["Bank charges on top","கூடுதல் வங்கிக் கட்டணம்","अलग से बैंक शुल्क"],
+["Book the exchange difference too","மாற்று வேறுபாட்டையும் பதி","विनिमय अंतर भी दर्ज करें"],
+["The payment is in the books","கட்டணம் கணக்கில் சேர்ந்தது","भुगतान बही में है"],
+["Typed in the entry","பதிவில் தட்டச்சு செய்யப்பட்டது","प्रविष्टि में लिखा गया"],
+["In the currency of the books","கணக்கு நாணயத்தில்","बही की मुद्रा में"],
+["Not at the bank yet","இன்னும் வங்கியில் இல்லை","अभी बैंक में नहीं"],
+["Not in the books yet","இன்னும் கணக்கில் இல்லை","अभी बही में नहीं"],
+["Expected at the bank","வங்கியில் எதிர்பார்ப்பது","बैंक में अपेक्षित"],
+["Bank or cash of the sender","அனுப்புபவரின் வங்கி அல்லது ரொக்கம்","भेजने वाले का बैंक या नकद"],
+["Bank or cash of the receiver","பெறுபவரின் வங்கி அல்லது ரொக்கம்","पाने वाले का बैंक या नकद"],
+["Paid for the other branch","மற்ற கிளைக்காகச் செலுத்தியது","दूसरी शाखा के लिए भुगतान"],
+["Bank or cash of the payer","செலுத்துபவரின் வங்கி அல்லது ரொக்கம்","भुगतान करने वाले का बैंक या नकद"],
+["Cost of the other branch","மற்ற கிளையின் செலவு","दूसरी शाखा का खर्च"],
+["Shared cost passed on","பகிர்ந்த செலவு மாற்றப்பட்டது","साझा खर्च आगे दिया"],
+["Cost that is passed on","மாற்றப்படும் செலவு","आगे दिया जाने वाला खर्च"],
+["Goods","பொருட்கள்","माल"],
+["Amounts differ","தொகைகள் வேறுபடுகின்றன","रकम अलग है"],
+["Agreed","ஒத்துப்போகிறது","मेल खाता है"],
+["Choose what moves","என்ன மாறுகிறது என்பதைத் தேர்வு செய்யவும்","चुनें कि क्या जा रहा है"],
+["Choose both branches","இரு கிளைகளையும் தேர்வு செய்யவும்","दोनों शाखाएँ चुनें"],
+["Choose two different branches","இரண்டு வேறு கிளைகளைத் தேர்வு செய்யவும்","दो अलग शाखाएँ चुनें"],
+["Choose the ledger of the sender","அனுப்புபவரின் பேரேட்டைத் தேர்வு செய்யவும்","भेजने वाले का लेजर चुनें"],
+["Choose the ledger of the receiver","பெறுபவரின் பேரேட்டைத் தேர்வு செய்யவும்","पाने वाले का लेजर चुनें"],
+["This ledger is only for transfers","இந்தப் பேரேடு மாற்றங்களுக்கு மட்டும்","यह लेजर केवल अंतरण के लिए है"],
+["The sender needs a bank or cash ledger","அனுப்புபவருக்கு வங்கி அல்லது ரொக்கப் பேரேடு தேவை","भेजने वाले के लिए बैंक या नकद लेजर चाहिए"],
+["The receiver needs a bank or cash ledger","பெறுபவருக்கு வங்கி அல்லது ரொக்கப் பேரேடு தேவை","पाने वाले के लिए बैंक या नकद लेजर चाहिए"],
+["Only a cost can be passed on","செலவை மட்டுமே மாற்ற முடியும்","केवल खर्च आगे दिया जा सकता है"],
+["Choose a cost ledger for the other branch","மற்ற கிளைக்குச் செலவுப் பேரேட்டைத் தேர்வு செய்யவும்","दूसरी शाखा के लिए खर्च लेजर चुनें"],
+["This ledger belongs to another legal company. Use the consolidated report for it.","இந்தப் பேரேடு வேறொரு சட்ட நிறுவனத்துக்கு உரியது. ஒருங்கிணைந்த அறிக்கையைப் பயன்படுத்தவும்.","यह लेजर दूसरी कानूनी कंपनी का है। उसके लिए समेकित रिपोर्ट देखें।"],
+["The date has not come yet","அந்தத் தேதி இன்னும் வரவில்லை","यह तारीख अभी नहीं आई"],
+["Enter the amount and the rate of the currency","நாணயத்தின் தொகையும் விகிதமும் உள்ளிடவும்","मुद्रा की रकम और दर लिखें"],
+["This transfer is saved already","இந்த மாற்றம் ஏற்கெனவே சேமிக்கப்பட்டது","यह अंतरण पहले ही सहेजा गया है"],
+["This document number was used already for these branches","இந்தக் கிளைகளுக்கு இந்த ஆவண எண் ஏற்கெனவே பயன்பட்டது","इन शाखाओं के लिए यह दस्तावेज़ नंबर पहले ही इस्तेमाल हुआ"],
+["This transfer is not open any more","இந்த மாற்றம் இனி திறந்ததல்ல","यह अंतरण अब खुला नहीं है"],
+["More than what is on the way ({a})","வழியில் உள்ளதை விட அதிகம் ({a})","रास्ते में जितना है उससे ज़्यादा ({a})"],
+["It cannot arrive before it was sent","அனுப்பும் முன் வர முடியாது","भेजने से पहले नहीं पहुँच सकता"],
+["This step is in the books already","இந்தப் படி ஏற்கெனவே கணக்கில் உள்ளது","यह चरण पहले से बही में है"],
+["Received in full","முழுமையாகப் பெறப்பட்டது","पूरा मिला"],
+["Received with a difference","வேறுபாட்டுடன் பெறப்பட்டது","अंतर के साथ मिला"],
+["Received in part","பகுதியாகப் பெறப்பட்டது","कुछ हिस्सा मिला"],
+["Difference settled","வேறுபாடு தீர்க்கப்பட்டது","अंतर निपटाया गया"],
+["The rest went back","மீதி திரும்பச் சென்றது","बाकी वापस गया"],
+["Taken back","திரும்ப எடுக்கப்பட்டது","वापस लिया गया"],
+["There is no difference","வேறுபாடு இல்லை","कोई अंतर नहीं है"],
+["Choose the ledger","பேரேட்டைத் தேர்வு செய்யவும்","लेजर चुनें"],
+["Someone else must settle the difference. You recorded the arrival yourself.","வேறொருவர் வேறுபாட்டைத் தீர்க்க வேண்டும். வரவை நீங்களே பதிந்தீர்கள்.","अंतर कोई और निपटाए। पहुँच आपने खुद दर्ज की थी।"],
+["Without a branch","கிளை இல்லாதவை","बिना शाखा"],
+["The entry of a transfer is missing","ஒரு மாற்றத்தின் பதிவு இல்லை","एक अंतरण की प्रविष्टि नहीं है"],
+["The entry of a transfer was changed","ஒரு மாற்றத்தின் பதிவு மாற்றப்பட்டது","एक अंतरण की प्रविष्टि बदली गई"],
+["Sent and received amounts differ","அனுப்பியதும் பெற்றதும் வேறுபடுகின்றன","भेजी और मिली रकम अलग है"],
+["{n}: {a} sent, {b} received","{n}: {a} அனுப்பியது, {b} பெற்றது","{n}: {a} भेजा, {b} मिला"],
+["On the way for a long time","நீண்ட நாட்களாக வழியில்","लंबे समय से रास्ते में"],
+["{n}: {d} days","{n}: {d} நாட்கள்","{n}: {d} दिन"],
+["Sent in one month, received in the next","ஒரு மாதத்தில் அனுப்பி அடுத்ததில் பெறப்பட்டது","एक महीने में भेजा, अगले में मिला"],
+["Entry without a transfer","மாற்றம் இல்லாத பதிவு","बिना अंतरण की प्रविष्टि"],
+["The transfer ledger does not agree with the open transfers","மாற்றப் பேரேடு திறந்த மாற்றங்களுடன் ஒத்துப்போகவில்லை","अंतरण लेजर खुले अंतरणों से मेल नहीं खाता"],
+["Ledger {a}, open transfers {b}","பேரேடு {a}, திறந்த மாற்றங்கள் {b}","लेजर {a}, खुले अंतरण {b}"],
+["Goods on the way for a long time","நீண்ட நாட்களாக வழியில் உள்ள பொருட்கள்","लंबे समय से रास्ते में माल"],
+["Money moved without saying to which branch","எந்தக் கிளைக்கு என்று சொல்லாமல் பணம் மாறியது","शाखा बताए बिना पैसा गया"],
+["Your books do not record branches. Create a cost category “Branch” with one cost centre for each branch, and mark the vouchers.","உங்கள் கணக்குகளில் கிளைகள் இல்லை. “Branch” என்ற செலவு வகையை உருவாக்கி, ஒவ்வொரு கிளைக்கும் ஒரு செலவு மையம் சேர்த்து, வவுச்சர்களில் குறிக்கவும்.","आपकी बही में शाखाएँ दर्ज नहीं हैं। “Branch” लागत श्रेणी बनाएँ, हर शाखा का एक लागत केंद्र रखें और वाउचर में चुनें।"],
+["Create the first two branches","முதல் இரு கிளைகளை உருவாக்கு","पहली दो शाखाएँ बनाएँ"],
+["There is only one branch. A second one is needed for transfers.","ஒரே ஒரு கிளை உள்ளது. மாற்றங்களுக்கு இரண்டாவது தேவை.","केवल एक शाखा है। अंतरण के लिए दूसरी चाहिए।"],
+["Create a branch","ஒரு கிளையை உருவாக்கு","एक शाखा बनाएँ"],
+["money and goods","பணமும் பொருட்களும்","पैसा और माल"],
+["To agree","ஒத்துப்பார்க்க","मिलान करना है"],
+["differences","வேறுபாடுகள்","अंतर"],
+["Balances between branches","கிளைகளுக்கு இடையிலான இருப்புகள்","शाखाओं के बीच शेष"],
+["owed inside the company","நிறுவனத்துக்குள் கடன்","कंपनी के अंदर बकाया"],
+["Balances","இருப்புகள்","शेष"],
+["Together","மொத்தம்","कुल"],
+["Inside one legal company these balances cancel each other. They are not income and not in the balance sheet, except what is still on the way.","ஒரே சட்ட நிறுவனத்துக்குள் இவை ஒன்றையொன்று நீக்கும். இவை வருமானம் அல்ல; வழியில் உள்ளவை தவிர இருப்புநிலையில் இல்லை.","एक ही कानूनी कंपनी में ये शेष आपस में कट जाते हैं। ये आय नहीं हैं और रास्ते में जो है उसे छोड़कर बैलेंस शीट में नहीं हैं।"],
+["Transfers","மாற்றங்கள்","अंतरण"],
+["New transfer","புதிய மாற்றம்","नया अंतरण"],
+["All branches","எல்லாக் கிளைகளும்","सभी शाखाएँ"],
+["It arrived","வந்து சேர்ந்தது","पहुँच गया"],
+["Settle the rest","மீதியைத் தீர்","बाकी निपटाएँ"],
+["No transfer yet","இன்னும் மாற்றம் இல்லை","अभी कोई अंतरण नहीं"],
+["Goods between branches","கிளைகளுக்கு இடையே பொருட்கள்","शाखाओं के बीच माल"],
+["Not sent yet","இன்னும் அனுப்பவில்லை","अभी नहीं भेजा"],
+["At cost, from the transfers of the stock module.","அடக்க விலையில், சரக்குப் பகுதியின் மாற்றங்களிலிருந்து.","लागत पर, स्टॉक मॉड्यूल के अंतरणों से।"],
+["What does not agree","ஒத்துப்போகாதவை","जो मेल नहीं खाता"],
+["Everything agrees","எல்லாம் ஒத்துப்போகிறது","सब मेल खाता है"],
+["Each branch this year","இந்த ஆண்டு ஒவ்வொரு கிளையும்","इस साल हर शाखा"],
+["Money moved","பண மாற்றம்","पैसे की आवाजाही"],
+["From the branch in each entry. Entries without a branch are shown in their own line.","ஒவ்வொரு பதிவிலும் உள்ள கிளையிலிருந்து. கிளை இல்லாதவை தனி வரியில்.","हर प्रविष्टि की शाखा से। बिना शाखा की प्रविष्टियाँ अलग पंक्ति में हैं।"],
+["What moves","என்ன மாறுகிறது","क्या जा रहा है"],
+["From branch","எந்தக் கிளையிலிருந்து","किस शाखा से"],
+["To branch","எந்தக் கிளைக்கு","किस शाखा को"],
+["Currency of the books","கணக்கின் நாணயம்","बही की मुद्रा"],
+["Amount in this currency","இந்த நாணயத்தில் தொகை","इस मुद्रा में रकम"],
+["Ledger of the sender","அனுப்புபவரின் பேரேடு","भेजने वाले का लेजर"],
+["Ledger of the receiver","பெறுபவரின் பேரேடு","पाने वाले का लेजर"],
+["Goods are moved in the stock module; they show here by themselves.","பொருட்கள் சரக்குப் பகுதியில் மாற்றப்படும்; இங்கே தானாகத் தெரியும்.","माल स्टॉक मॉड्यूल में भेजा जाता है; यहाँ अपने आप दिखता है।"],
+["Arrived: {n}","வந்தது: {n}","पहुँचा: {n}"],
+["Amount that arrived","வந்த தொகை","पहुँची रकम"],
+["Nothing more will come","இனி எதுவும் வராது","और कुछ नहीं आएगा"],
+["Settle the rest: {a}","மீதியைத் தீர்: {a}","बाकी निपटाएँ: {a}"],
+["It is a cost or a correction","இது செலவு அல்லது திருத்தம்","यह खर्च या सुधार है"],
+["It went back to the sender","அனுப்பியவருக்கே திரும்பியது","भेजने वाले को वापस गया"],
+["Why is it taken back?","ஏன் திரும்ப எடுக்கப்படுகிறது?","इसे वापस क्यों लिया जा रहा है?"],
+["Why is it rejected?","ஏன் நிராகரிக்கப்படுகிறது?","इसे क्यों अस्वीकार किया?"],
+["Branches","கிளைகள்","शाखाएँ"],
+["Name of a branch","ஒரு கிளையின் பெயர்","एक शाखा का नाम"],
+["Name of another branch","மற்றொரு கிளையின் பெயர்","दूसरी शाखा का नाम"],
+["A branch is a cost centre. You can choose it in every voucher.","கிளை என்பது ஒரு செலவு மையம். ஒவ்வொரு வவுச்சரிலும் தேர்வு செய்யலாம்.","शाखा एक लागत केंद्र है। हर वाउचर में चुन सकते हैं।"],
+["Write a name","பெயரை எழுதவும்","नाम लिखें"],
+["This name exists already","இந்தப் பெயர் ஏற்கெனவே உள்ளது","यह नाम पहले से है"],
+["A server part that checks rights and posts by itself","உரிமைகளைச் சரிபார்த்துத் தானே பதியும் சேவையகப் பகுதி","सर्वर का हिस्सा जो अधिकार जाँचकर खुद दर्ज करे"],
+["Published database rules","வெளியிடப்பட்ட தரவுத்தள விதிகள்","प्रकाशित डेटाबेस नियम"],
+["A list of small, approved entries","சிறிய, ஒப்புதல் பெற்ற பதிவுகளின் பட்டியல்","छोटी, मंज़ूर प्रविष्टियों की सूची"],
+["A limit for each entry and for each day","ஒவ்வொரு பதிவுக்கும் நாளுக்கும் வரம்பு","हर प्रविष्टि और हर दिन की सीमा"],
+["A test period without posting","பதிவு இல்லாத சோதனைக் காலம்","बिना दर्ज किए परीक्षण अवधि"],
+["An approval by the owner","உரிமையாளரின் ஒப்புதல்","मालिक की मंज़ूरी"],
+["Send a payment to a bank","வங்கிக்குக் கட்டணம் அனுப்புவது","बैंक को भुगतान भेजना"],
+["Send a return or a form to an authority","அரசுக்கு அறிக்கை அல்லது படிவம் அனுப்புவது","सरकार को रिटर्न या फ़ॉर्म भेजना"],
+["Change bank details","வங்கி விவரங்களை மாற்றுவது","बैंक विवरण बदलना"],
+["Change rights, roles or the policy","உரிமைகள், பொறுப்புகள் அல்லது கொள்கையை மாற்றுவது","अधिकार, भूमिका या नीति बदलना"],
+["Open or close a month or a year","மாதம் அல்லது ஆண்டைத் திறப்பது, மூடுவது","महीना या साल खोलना या बंद करना"],
+["Delete an entry","பதிவை நீக்குவது","प्रविष्टि हटाना"],
+["Try a rule before it starts","விதியைத் தொடங்கும் முன் முயன்று பார்","नियम शुरू होने से पहले आज़माएँ"],
+["{a} of {n} entries of the last 90 days would have needed an approval (now {b})","கடந்த 90 நாட்களின் {n} பதிவுகளில் {a}-க்கு ஒப்புதல் தேவைப்பட்டிருக்கும் (இப்போது {b})","पिछले 90 दिनों की {n} में से {a} प्रविष्टियों को मंज़ूरी चाहिए होती (अभी {b})"],
+["{a} of {n} prepared entries would have been too large","தயாரான {n} பதிவுகளில் {a} மிகப் பெரியதாக இருந்திருக்கும்","तैयार {n} में से {a} प्रविष्टियाँ बहुत बड़ी होतीं"],
+["{a} of {n} prepared entries use a ledger that is excluded","தயாரான {n} பதிவுகளில் {a} விலக்கிய பேரேட்டைப் பயன்படுத்துகின்றன","तैयार {n} में से {a} प्रविष्टियाँ बाहर रखे लेजर पर हैं"],
+["{n} entries were made later than the rule allows","{n} பதிவுகள் விதி அனுமதிப்பதை விடத் தாமதம்","{n} प्रविष्टियाँ नियम से देर से हुईं"],
+["This only counts. Nothing was changed.","இது எண்ணிக்கை மட்டும். எதுவும் மாறவில்லை.","यह केवल गिनती है। कुछ नहीं बदला।"],
+["Enter an amount to see what the rule would have meant.","விதியின் விளைவைப் பார்க்கத் தொகையை உள்ளிடவும்.","नियम का असर देखने के लिए रकम लिखें।"],
+["What no assistant may ever do","எந்த உதவியாளரும் ஒருபோதும் செய்யக்கூடாதவை","जो कोई सहायक कभी नहीं कर सकता"],
+["This cannot be switched on by a policy.","இதைக் கொள்கையால் இயக்க முடியாது.","इसे नीति से चालू नहीं किया जा सकता।"],
+["Level 4: posting without a person","நிலை 4: மனிதர் இன்றிப் பதிவு","स्तर 4: बिना व्यक्ति के दर्ज करना"],
+["It stays off until all of these are there and tested:","இவை அனைத்தும் இருந்து சோதிக்கப்படும் வரை இது அணைந்தே இருக்கும்:","जब तक ये सब मौजूद और जाँचे न हों, यह बंद रहेगा:"],
+["Changes of the policy and of the levels","கொள்கை மற்றும் நிலை மாற்றங்கள்","नीति और स्तरों के बदलाव"],
+["Suggestions against decisions","பரிந்துரைகளும் முடிவுகளும்","सुझाव और निर्णय"],
+["No suggestion was decided yet","இன்னும் எந்தப் பரிந்துரையும் முடிவாகவில்லை","अभी किसी सुझाव पर निर्णय नहीं हुआ"],
+["Counts of real decisions in this company. Strong evidence should be accepted more often than weak evidence.","இந்த நிறுவனத்தின் உண்மையான முடிவுகள். வலுவான ஆதாரம் பலவீனமானதை விட அடிக்கடி ஏற்கப்பட வேண்டும்.","इस कंपनी के असली निर्णयों की गिनती। मज़बूत प्रमाण कमज़ोर से ज़्यादा स्वीकार होना चाहिए।"],
+["Looking back","பின்னோக்கிப் பார்வை","पीछे मुड़कर"],
+["Payee known before: {n} entries, the usual ledger was right in {k}","முன்பே தெரிந்த பெறுநர்: {n} பதிவுகள், வழக்கமான பேரேடு {k}-இல் சரி","पहले से ज्ञात प्राप्तकर्ता: {n} प्रविष्टियाँ, सामान्य लेजर {k} में सही"],
+["Payee not known before: {n} entries, no suggestion","முன்பு தெரியாத பெறுநர்: {n} பதிவுகள், பரிந்துரை இல்லை","पहले से अज्ञात प्राप्तकर्ता: {n} प्रविष्टियाँ, कोई सुझाव नहीं"],
+["For each entry only the entries before it were used.","ஒவ்வொரு பதிவுக்கும் அதற்கு முந்தையவை மட்டும் பயன்பட்டன.","हर प्रविष्टि के लिए केवल उससे पहले की प्रविष्टियाँ ली गईं।"],
+["There are not enough entries with a name yet.","பெயருள்ள பதிவுகள் இன்னும் போதவில்லை.","नाम वाली प्रविष्टियाँ अभी काफ़ी नहीं हैं।"],
+["Costs of a whole year","ஒரு முழு ஆண்டின் செலவுகள்","पूरे साल के खर्च"],
+["Spread it","பிரி","बाँटें"],
+["Bills without a paper","ஆவணம் இல்லாத பில்கள்","बिना कागज़ के बिल"],
+["Counts the papers of purchases and payments of the last 90 days, up to 200 at a time.","கடந்த 90 நாட்களின் கொள்முதல், கட்டண ஆவணங்களை எண்ணும், ஒரே நேரத்தில் 200 வரை.","पिछले 90 दिनों की खरीद और भुगतान के कागज़ गिनता है, एक बार में 200 तक।"],
+["Count the papers","ஆவணங்களை எண்ணு","कागज़ गिनें"],
+["Spread the cost","செலவைப் பிரி","खर्च बाँटें"],
+["Number of months","மாதங்களின் எண்ணிக்கை","महीनों की संख्या"],
+["The part of the later months moves to prepaid costs. Each month brings its part back.","பின் மாதங்களின் பகுதி முன்கூட்டிச் செலுத்திய செலவுக்குச் செல்லும். ஒவ்வொரு மாதமும் அதன் பகுதி திரும்பும்.","बाद के महीनों का हिस्सा पूर्वदत्त खर्च में जाता है। हर महीना अपना हिस्सा वापस लाता है।"],
+["Between 2 and 60 months","2 முதல் 60 மாதங்கள்","2 से 60 महीने"],
+["Book it","பதி","दर्ज करें"],
+["Waiting for approval","ஒப்புதலுக்குக் காத்திருக்கிறது","मंज़ूरी का इंतज़ार"],
+["Take back","திரும்ப எடு","वापस लें"],
+["Largest prepared entry","மிகப் பெரிய தயாரான பதிவு","सबसे बड़ी तैयार प्रविष्टि"],
+["Approval needed from","ஒப்புதல் தேவைப்படும் தொகை","इस रकम से मंज़ूरी ज़रूरी"],
+["Save the governance report","ஆளுகை அறிக்கையைச் சேமி","नियंत्रण रिपोर्ट सहेजें"],
+["Reason and evidence","காரணமும் ஆதாரமும்","कारण और प्रमाण"]
 ];
 const GV_AR2 = [
 ["In review","قيد المراجعة","На проверке"],
@@ -135469,7 +136001,305 @@ const GV_AR2 = [
 ["Entered by","أدخله","Кто ввёл"],
 ["End","إنهاء","Завершить"],
 ["Account number","رقم الحساب","Номер счёта"],
-["Approval needed","تلزم موافقة","Нужно согласование"]
+["Approval needed","تلزم موافقة","Нужно согласование"],
+["Not open to you","غير متاح لك","Вам недоступно"],
+["Unfinished production: {a} on {n} orders","إنتاج غير مكتمل: {a} في {n} من الأوامر","Незавершённое производство: {a}, заказов: {n}"],
+["No order has unfinished work.","لا يوجد عمل غير مكتمل في أي أمر.","Ни в одном заказе нет незавершённой работы."],
+["All costs of the open orders less what was finished, lost or taken back","كل تكاليف الأوامر المفتوحة ناقص ما اكتمل أو فُقد أو أُعيد","Все затраты открытых заказов минус готовое, потери и возвраты"],
+["No pay slip was made for this period.","لم تُعد أي قسيمة راتب لهذه الفترة.","За этот период нет расчётных листков."],
+["The pay slips of these months","قسائم رواتب هذه الأشهر","Расчётные листки за эти месяцы"],
+["Open the documents","افتح المستندات","Открыть документы"],
+["Business documents","مستندات الأعمال","Деловые документы"],
+["The register of the Electronic Data Interchange Centre, only what you may see","سجل مركز تبادل البيانات الإلكتروني، فقط ما يحق لك رؤيته","Реестр Центра электронного обмена данными, только доступное вам"],
+["Your books do not record branches yet.","دفاترك لا تسجل الفروع بعد.","В ваших книгах пока нет филиалов."],
+["No branch owes another branch anything.","لا يوجد فرع مدين لفرع آخر.","Ни один филиал не должен другому."],
+["{a} owes {b}","{a} مدين إلى {b}","{a} должен {b}"],
+["Between branches","بين الفروع","Между филиалами"],
+["All transfers between branches that are in the books, both directions against each other","كل التحويلات بين الفروع في الدفاتر، والاتجاهان مقابل بعضهما","Все передачи между филиалами в книгах, оба направления взаимно зачтены"],
+["Exchange difference of settled invoices: {a}","فرق الصرف للفواتير المسددة: {a}","Курсовая разница по оплаченным счетам: {a}"],
+["No invoice in another currency was settled in this period.","لم تُسدد أي فاتورة بعملة أخرى في هذه الفترة.","За этот период счета в другой валюте не оплачивались."],
+["Exchange differences","فروق الصرف","Курсовые разницы"],
+["The rate on the day of payment against the rate on the invoice","سعر يوم الدفع مقابل سعر الفاتورة","Курс в день оплаты против курса в счёте"],
+["Bank transfer","تحويل بنكي","Банковский перевод"],
+["Digital payment","دفع رقمي","Цифровой платёж"],
+["Card","بطاقة","Карта"],
+["Way of paying: {m}, as the line says","طريقة الدفع: {m}، كما في السطر","Способ оплаты: {m}, как указано в строке"],
+["Way of paying: {m}, as in {n} of the last {k} entries","طريقة الدفع: {m}، كما في {n} من آخر {k} قيود","Способ оплаты: {m}, как в {n} из последних {k} записей"],
+["Way of paying: {m}, because the money ledger is {l}","طريقة الدفع: {m}، لأن حساب النقد هو {l}","Способ оплаты: {m}, потому что денежный счёт — {l}"],
+["The way of paying is not in the line. Check it.","طريقة الدفع غير مذكورة في السطر. تحقق منها.","Способ оплаты не указан в строке. Проверьте."],
+["Cash above ₹10,000 to one person on one day may not count as a cost for income tax. Ask your accountant or pay by bank.","قد لا يُقبل النقد فوق ₹10,000 لشخص واحد في يوم واحد كتكلفة لضريبة الدخل. اسأل محاسبك أو ادفع عبر البنك.","Наличные свыше ₹10,000 одному лицу за день могут не признаваться расходом по налогу на прибыль. Спросите бухгалтера или платите через банк."],
+["What it takes for granted","ما يفترضه","Из чего это исходит"],
+["Spread {a} over 12 months: {n}","وزّع {a} على 12 شهرًا: {n}","Распределить {a} на 12 месяцев: {n}"],
+["The note speaks of a whole year, but the cost is in one month","الملاحظة تتحدث عن سنة كاملة، لكن التكلفة في شهر واحد","В примечании говорится о целом годе, а расход стоит в одном месяце"],
+["It covers 12 months from the day of the entry. Change the number of months if the paper says something else.","يغطي 12 شهرًا من يوم القيد. غيّر عدد الأشهر إذا ذكر المستند غير ذلك.","Охватывает 12 месяцев со дня записи. Измените число месяцев, если в документе иначе."],
+["Leave it in one month if the amount is small for you","اتركها في شهر واحد إذا كان المبلغ صغيرًا لك","Оставьте в одном месяце, если сумма для вас мала"],
+["Only the part of later months moves to prepaid costs. The entry itself is not changed.","ينتقل جزء الأشهر اللاحقة فقط إلى المصروفات المدفوعة مقدمًا. القيد نفسه لا يتغير.","Только часть следующих месяцев переходит в расходы будущих периодов. Сама запись не меняется."],
+["Cost centre is missing","مركز التكلفة ناقص","Нет центра затрат"],
+["{l}: {n} of {m} entries have a cost centre, mostly {c}","{l}: لدى {n} من {m} قيود مركز تكلفة، غالبًا {c}","{l}: у {n} из {m} записей есть центр затрат, чаще {c}"],
+["Choose the cost centre, or share the cost between them","اختر مركز التكلفة أو وزّع التكلفة بينها","Выберите центр затрат или распределите расход между ними"],
+["Choose the cost centre in the entry","اختر مركز التكلفة في القيد","Выберите центр затрат в записи"],
+["{m}: {a}%, in the 3 months before {b}%","{m}: {a}%، وفي الأشهر الثلاثة السابقة {b}%","{m}: {a}%, за 3 предыдущих месяца {b}%"],
+["Look for missing sales, a bill entered twice or a wrong closing stock","ابحث عن مبيعات ناقصة أو فاتورة مسجلة مرتين أو مخزون ختامي خاطئ","Ищите пропущенные продажи, дважды введённый счёт или неверный конечный запас"],
+["Look for missing purchases or sales entered twice","ابحث عن مشتريات ناقصة أو مبيعات مسجلة مرتين","Ищите пропущенные покупки или дважды введённые продажи"],
+["A balance moved without an explanation","تحرك رصيد بلا تفسير","Остаток изменился без объяснения"],
+["{l}: {a} by a journal without a note","{l}: {a} بقيد يومية بلا ملاحظة","{l}: {a} проводкой без примечания"],
+["Write in the note what it is for","اكتب في الملاحظة سبب القيد","Напишите в примечании, для чего это"],
+["Prepared entries on a ledger the policy excludes","قيود معدّة على حساب تستبعده السياسة","Подготовленные записи по счёту, исключённому политикой"],
+["Check them against the policy","راجعها مقابل السياسة","Сверьте их с политикой"],
+["{n} entries of the last 90 days have no bill copy","{n} من قيود آخر 90 يومًا بلا نسخة فاتورة","У записей за последние 90 дней нет копии счёта: {n}"],
+["Attach a copy or a photo of the bill","أرفق نسخة أو صورة من الفاتورة","Приложите копию или фото счёта"],
+["Papers were counted for {n} entries","تم عد مستندات {n} من القيود","Документы посчитаны, записей: {n}"],
+["Bank advice","إشعار البنك","Извещение банка"],
+["Central bank","البنك المركزي","Центральный банк"],
+["Customs rate","سعر الجمارك","Таможенный курс"],
+["Other source","مصدر آخر","Другой источник"],
+["Choose the currency","اختر العملة","Выберите валюту"],
+["A rate of a day that has not come cannot be entered","لا يمكن إدخال سعر ليوم لم يأت بعد","Нельзя ввести курс будущего дня"],
+["Say where the rate comes from","حدد مصدر السعر","Укажите источник курса"],
+["Write where the rate comes from","اكتب مصدر السعر","Напишите, откуда курс"],
+["This is {p}% away from the rate of {d} ({r}). If it is right, tick “The rate is right”.","هذا يبعد {p}% عن سعر {d} ({r}). إن كان صحيحًا فاختر «السعر صحيح».","Это на {p}% отличается от курса за {d} ({r}). Если верно, отметьте «Курс верный»."],
+["Entry found","وُجد القيد","Запись найдена"],
+["Entries found","وُجدت القيود","Записи найдены"],
+["More than one possible","أكثر من احتمال","Возможно несколько"],
+["Invoice to settle","فاتورة للتسديد","Счёт к оплате"],
+["No entry yet","لا قيد بعد","Записи ещё нет"],
+["Twice in the file","مكرر في الملف","Дважды в файле"],
+["Taken in already","أُدخل من قبل","Уже принято"],
+["The amount in {c} is the same and the dates are {n} days apart","المبلغ بعملة {c} نفسه والفرق بين التاريخين {n} يوم","Сумма в {c} та же, даты отличаются на {n} дн."],
+["{n} entries have this amount","{n} من القيود بهذا المبلغ","Записей с этой суммой: {n}"],
+["{n} entries of {p} are together this amount","{n} من قيود {p} مجموعها هذا المبلغ","Записи {p} ({n}) вместе дают эту сумму"],
+["More than one set of entries adds up to this amount","أكثر من مجموعة قيود تساوي هذا المبلغ","Эту сумму дают несколько наборов записей"],
+["The number of the invoice is in the line","رقم الفاتورة موجود في السطر","Номер счёта есть в строке"],
+["The line names {p}, who has {n} open invoices","السطر يذكر {p} ولديه {n} فواتير مفتوحة","В строке назван {p}, открытых счетов: {n}"],
+["The amount in {c} is not in the line","المبلغ بعملة {c} غير موجود في السطر","Суммы в {c} нет в строке"],
+["Choose the bank","اختر البنك","Выберите банк"],
+["Choose a customer or supplier with another currency","اختر عميلًا أو موردًا بعملة أخرى","Выберите клиента или поставщика с другой валютой"],
+["The bank account has another currency than the invoice","عملة الحساب البنكي تختلف عن عملة الفاتورة","Валюта банковского счёта не та, что в счёте"],
+["Enter the amount in the currency of the invoice","أدخل المبلغ بعملة الفاتورة","Введите сумму в валюте счёта"],
+["Enter the charges","أدخل الرسوم","Введите комиссию"],
+["The charges are more than the payment","الرسوم أكبر من الدفعة","Комиссия больше платежа"],
+["Enter the amount at the bank","أدخل المبلغ لدى البنك","Введите сумму в банке"],
+["This invoice is not open for this customer or supplier","هذه الفاتورة ليست مفتوحة لهذا العميل أو المورد","Этот счёт не открыт у этого клиента или поставщика"],
+["The rate is {p}% away from the approved rate of {d}. If it is right, tick “The rate is right”.","السعر يبعد {p}% عن السعر المعتمد ليوم {d}. إن كان صحيحًا فاختر «السعر صحيح».","Курс на {p}% отличается от утверждённого за {d}. Если верно, отметьте «Курс верный»."],
+["This payment is in the books already","هذه الدفعة موجودة في الدفاتر","Этот платёж уже в книгах"],
+["The direction does not fit the line","الاتجاه لا يطابق السطر","Направление не совпадает со строкой"],
+["The amount at the bank is not the amount of the line","المبلغ لدى البنك ليس مبلغ السطر","Сумма в банке не равна сумме строки"],
+["Payment of an invoice in another currency","دفع فاتورة بعملة أخرى","Оплата счёта в другой валюте"],
+["Payment in another currency","دفعة بعملة أخرى","Платёж в другой валюте"],
+["There is no new difference","لا يوجد فرق جديد","Новой разницы нет"],
+["It is in the books already","موجود في الدفاتر من قبل","Это уже в книгах"],
+["No exchange rate in the entry","لا يوجد سعر صرف في القيد","В записи нет курса"],
+["Far from the approved rate","بعيد عن السعر المعتمد","Далеко от утверждённого курса"],
+["Entry on a foreign ledger without its currency","قيد على حساب بعملة أجنبية دون عملته","Запись по валютному счёту без валюты"],
+["Foreign currency","العملة الأجنبية","Иностранная валюта"],
+["No customer, supplier or bank in these books has another currency. Set the currency in the ledger first.","لا يوجد عميل أو مورد أو بنك بعملة أخرى. حدد العملة في الحساب أولًا.","Ни у клиента, ни у поставщика, ни у банка нет другой валюты. Сначала укажите валюту в счёте."],
+["Open in {c}","مفتوح بعملة {c}","Открыто в {c}"],
+["to receive","للقبض","к получению"],
+["to pay","للدفع","к оплате"],
+["Exchange difference this year","فرق الصرف هذا العام","Курсовая разница за год"],
+["of settled invoices","للفواتير المسددة","по оплаченным счетам"],
+["To look at","للمراجعة","Посмотреть"],
+["Text on the statement","النص في الكشف","Текст в выписке"],
+["This is right","هذا صحيح","Это верно"],
+["Enter the payment","أدخل الدفعة","Ввести платёж"],
+["Choose in the bank page","اختر في صفحة البنك","Выбрать на странице банка"],
+["No open line. Read a bank statement in the bank page first.","لا يوجد سطر مفتوح. اقرأ كشف البنك أولًا.","Открытых строк нет. Сначала загрузите выписку на странице банка."],
+["No open line belongs to an invoice in another currency.","لا يوجد سطر مفتوح يخص فاتورة بعملة أخرى.","Нет строк, относящихся к счёту в другой валюте."],
+["A line is only joined to an entry when the amount in its own currency is the same. If several fit, a person decides.","يُربط السطر بقيد فقط عندما يتساوى المبلغ بعملته. إذا ناسب أكثر من قيد فالشخص يقرر.","Строка связывается с записью только при равной сумме в её валюте. Если подходят несколько, решает человек."],
+["Read a bank statement","اقرأ كشف بنك","Загрузить выписку"],
+["Enter a payment","أدخل دفعة","Ввести платёж вручную"],
+["Worksheet","ورقة العمل","Рабочий лист"],
+["Entries the bank has not shown yet ({n})","قيود لم يظهرها البنك بعد ({n})","Записи, которых ещё нет в банке ({n})"],
+["Lines that are not in the books yet ({n})","سطور ليست في الدفاتر بعد ({n})","Строки, которых ещё нет в книгах ({n})"],
+["Expected balance at the bank","الرصيد المتوقع لدى البنك","Ожидаемый остаток в банке"],
+["Balance on the statement","الرصيد في الكشف","Остаток в выписке"],
+["{n} entries of this account have no rate, so their amount in the currency is not known.","{n} من قيود هذا الحساب بلا سعر، لذلك مبلغها بالعملة غير معروف.","У записей этого счёта ({n}) нет курса, поэтому сумма в валюте неизвестна."],
+["Open invoices and advances","الفواتير المفتوحة والدفعات المقدمة","Открытые счета и авансы"],
+["Rate then","السعر حينها","Курс тогда"],
+["Paid in advance","مدفوع مقدمًا","Аванс"],
+["Paid in advance: {a}","مدفوع مقدمًا: {a}","Аванс: {a}"],
+["To receive","للقبض","К получению"],
+["Nothing is open in another currency","لا شيء مفتوح بعملة أخرى","В другой валюте ничего не открыто"],
+["Exchange differences of settled invoices","فروق الصرف للفواتير المسددة","Курсовые разницы по оплаченным счетам"],
+["Rate of the invoice","سعر الفاتورة","Курс счёта"],
+["Rate of the payment","سعر الدفعة","Курс платежа"],
+["Not booked","غير مسجل","Не проведено"],
+["No difference in this financial year","لا فرق في هذه السنة المالية","В этом финансовом году разниц нет"],
+["Not settled yet, at the approved rate of today","غير مسدد بعد، بالسعر المعتمد اليوم","Ещё не оплачено, по утверждённому курсу на сегодня"],
+["At the rate","بالسعر","По курсу"],
+["This difference is not final. It is booked from the exchange report when the books are closed.","هذا الفرق ليس نهائيًا. يُسجل من تقرير الصرف عند إقفال الدفاتر.","Эта разница не окончательная. Она проводится из валютного отчёта при закрытии книг."],
+["Rates","الأسعار","Курсы"],
+["No rate yet. Enter one with its source.","لا سعر بعد. أدخل سعرًا مع مصدره.","Курсов пока нет. Введите курс с источником."],
+["The app does not fetch rates. A rate counts for its day and the 7 days after it.","التطبيق لا يجلب الأسعار. السعر صالح ليومه وللأيام السبعة التالية.","Приложение не загружает курсы. Курс действует в свой день и 7 дней после."],
+["New rate","سعر جديد","Новый курс"],
+["The rate is right","السعر صحيح","Курс верный"],
+["One unit of the currency in the currency of your books.","وحدة واحدة من العملة بعملة دفاترك.","Одна единица валюты в валюте ваших книг."],
+["Settles","يسدد","Погашает"],
+["still open","ما زال مفتوحًا","ещё открыто"],
+["No open invoice","لا فاتورة مفتوحة","Открытых счетов нет"],
+["Exchange difference","فرق الصرف","Курсовая разница"],
+["Bank charges","رسوم بنكية","Комиссия банка"],
+["Money went out","خرجت أموال","Деньги ушли"],
+["For the invoice","للفاتورة","За счёт"],
+["The oldest first","الأقدم أولًا","Сначала самый старый"],
+["Amount in the currency of the invoice","المبلغ بعملة الفاتورة","Сумма в валюте счёта"],
+["Bank charges in the currency","الرسوم البنكية بالعملة","Комиссия банка в валюте"],
+["Amount at the bank","المبلغ لدى البنك","Сумма в банке"],
+["Bank charges on top","رسوم بنكية إضافية","Комиссия банка сверху"],
+["Book the exchange difference too","سجّل فرق الصرف أيضًا","Провести и курсовую разницу"],
+["The payment is in the books","الدفعة في الدفاتر","Платёж в книгах"],
+["Typed in the entry","مكتوب في القيد","Введено в записи"],
+["In the currency of the books","بعملة الدفاتر","В валюте книг"],
+["Not at the bank yet","ليس لدى البنك بعد","Ещё нет в банке"],
+["Not in the books yet","ليس في الدفاتر بعد","Ещё нет в книгах"],
+["Expected at the bank","المتوقع لدى البنك","Ожидается в банке"],
+["Bank or cash of the sender","بنك أو نقد المرسل","Банк или касса отправителя"],
+["Bank or cash of the receiver","بنك أو نقد المستلم","Банк или касса получателя"],
+["Paid for the other branch","مدفوع عن الفرع الآخر","Оплачено за другой филиал"],
+["Bank or cash of the payer","بنك أو نقد الدافع","Банк или касса плательщика"],
+["Cost of the other branch","تكلفة الفرع الآخر","Расход другого филиала"],
+["Shared cost passed on","تكلفة مشتركة محوّلة","Общий расход передан"],
+["Cost that is passed on","التكلفة المحوّلة","Передаваемый расход"],
+["Goods","بضائع","Товары"],
+["Amounts differ","المبالغ مختلفة","Суммы расходятся"],
+["Agreed","متطابق","Сошлось"],
+["Choose what moves","اختر ما يُنقل","Выберите, что передаётся"],
+["Choose both branches","اختر الفرعين","Выберите оба филиала"],
+["Choose two different branches","اختر فرعين مختلفين","Выберите два разных филиала"],
+["Choose the ledger of the sender","اختر حساب المرسل","Выберите счёт отправителя"],
+["Choose the ledger of the receiver","اختر حساب المستلم","Выберите счёт получателя"],
+["This ledger is only for transfers","هذا الحساب للتحويلات فقط","Этот счёт только для передач"],
+["The sender needs a bank or cash ledger","يحتاج المرسل إلى حساب بنك أو نقد","Отправителю нужен счёт банка или кассы"],
+["The receiver needs a bank or cash ledger","يحتاج المستلم إلى حساب بنك أو نقد","Получателю нужен счёт банка или кассы"],
+["Only a cost can be passed on","يمكن تحويل التكلفة فقط","Передать можно только расход"],
+["Choose a cost ledger for the other branch","اختر حساب تكلفة للفرع الآخر","Выберите счёт расхода для другого филиала"],
+["This ledger belongs to another legal company. Use the consolidated report for it.","هذا الحساب يخص شركة قانونية أخرى. استخدم التقرير الموحد.","Этот счёт относится к другому юридическому лицу. Используйте сводный отчёт."],
+["The date has not come yet","لم يأت هذا التاريخ بعد","Эта дата ещё не наступила"],
+["Enter the amount and the rate of the currency","أدخل مبلغ العملة وسعرها","Введите сумму и курс валюты"],
+["This transfer is saved already","هذا التحويل محفوظ من قبل","Эта передача уже сохранена"],
+["This document number was used already for these branches","استُخدم رقم المستند هذا لهذين الفرعين","Этот номер документа уже использован для этих филиалов"],
+["This transfer is not open any more","لم يعد هذا التحويل مفتوحًا","Эта передача больше не открыта"],
+["More than what is on the way ({a})","أكثر مما هو في الطريق ({a})","Больше, чем в пути ({a})"],
+["It cannot arrive before it was sent","لا يمكن أن يصل قبل إرساله","Не может прийти раньше отправки"],
+["This step is in the books already","هذه الخطوة موجودة في الدفاتر","Этот шаг уже в книгах"],
+["Received in full","استُلم بالكامل","Получено полностью"],
+["Received with a difference","استُلم بفرق","Получено с расхождением"],
+["Received in part","استُلم جزئيًا","Получено частично"],
+["Difference settled","سُوّي الفرق","Расхождение закрыто"],
+["The rest went back","عاد الباقي","Остаток возвращён"],
+["Taken back","أُلغي بقيد عكسي","Отменено обратной записью"],
+["There is no difference","لا يوجد فرق","Расхождения нет"],
+["Choose the ledger","اختر الحساب","Выберите счёт"],
+["Someone else must settle the difference. You recorded the arrival yourself.","يجب أن يسوّي الفرق شخص آخر. أنت سجّلت الوصول.","Расхождение должен закрыть другой человек. Получение записали вы."],
+["Without a branch","دون فرع","Без филиала"],
+["The entry of a transfer is missing","قيد أحد التحويلات مفقود","Нет записи по передаче"],
+["The entry of a transfer was changed","تم تغيير قيد أحد التحويلات","Запись по передаче изменена"],
+["Sent and received amounts differ","المبلغ المرسل يختلف عن المستلم","Отправленная и полученная суммы расходятся"],
+["{n}: {a} sent, {b} received","{n}: أُرسل {a}، واستُلم {b}","{n}: отправлено {a}, получено {b}"],
+["On the way for a long time","في الطريق منذ وقت طويل","Долго в пути"],
+["{n}: {d} days","{n}: {d} يوم","{n}: {d} дн."],
+["Sent in one month, received in the next","أُرسل في شهر واستُلم في التالي","Отправлено в одном месяце, получено в следующем"],
+["Entry without a transfer","قيد بلا تحويل","Запись без передачи"],
+["The transfer ledger does not agree with the open transfers","حساب التحويلات لا يطابق التحويلات المفتوحة","Счёт передач не сходится с открытыми передачами"],
+["Ledger {a}, open transfers {b}","الحساب {a}، التحويلات المفتوحة {b}","Счёт {a}, открытые передачи {b}"],
+["Goods on the way for a long time","بضائع في الطريق منذ وقت طويل","Товары долго в пути"],
+["Money moved without saying to which branch","نُقلت أموال دون تحديد الفرع","Деньги переданы без указания филиала"],
+["Your books do not record branches. Create a cost category “Branch” with one cost centre for each branch, and mark the vouchers.","دفاترك لا تسجل الفروع. أنشئ فئة تكلفة «Branch» بمركز تكلفة لكل فرع، وحدده في السندات.","В книгах нет филиалов. Создайте категорию затрат «Branch» с центром затрат для каждого филиала и указывайте его в документах."],
+["Create the first two branches","أنشئ أول فرعين","Создать первые два филиала"],
+["There is only one branch. A second one is needed for transfers.","يوجد فرع واحد فقط. يلزم فرع ثان للتحويلات.","Есть только один филиал. Для передач нужен второй."],
+["Create a branch","أنشئ فرعًا","Создать филиал"],
+["money and goods","أموال وبضائع","деньги и товары"],
+["To agree","للمطابقة","Сверить"],
+["differences","فروق","расхождения"],
+["Balances between branches","الأرصدة بين الفروع","Остатки между филиалами"],
+["owed inside the company","مستحق داخل الشركة","долги внутри компании"],
+["Balances","الأرصدة","Остатки"],
+["Together","المجموع","Вместе"],
+["Inside one legal company these balances cancel each other. They are not income and not in the balance sheet, except what is still on the way.","داخل شركة قانونية واحدة تلغي هذه الأرصدة بعضها. ليست دخلًا ولا تظهر في الميزانية، إلا ما هو في الطريق.","Внутри одного юридического лица эти остатки взаимно гасятся. Это не доход и не статья баланса, кроме того, что ещё в пути."],
+["Transfers","التحويلات","Передачи"],
+["New transfer","تحويل جديد","Новая передача"],
+["All branches","كل الفروع","Все филиалы"],
+["It arrived","وصل","Пришло"],
+["Settle the rest","سوِّ الباقي","Закрыть остаток"],
+["No transfer yet","لا تحويل بعد","Передач пока нет"],
+["Goods between branches","بضائع بين الفروع","Товары между филиалами"],
+["Not sent yet","لم يُرسل بعد","Ещё не отправлено"],
+["At cost, from the transfers of the stock module.","بالتكلفة، من تحويلات وحدة المخزون.","По себестоимости, из перемещений складского модуля."],
+["What does not agree","ما لا يتطابق","Что не сходится"],
+["Everything agrees","كل شيء متطابق","Всё сходится"],
+["Each branch this year","كل فرع هذا العام","Каждый филиал за год"],
+["Money moved","حركة الأموال","Движение денег"],
+["From the branch in each entry. Entries without a branch are shown in their own line.","من الفرع في كل قيد. القيود بلا فرع في سطر خاص.","По филиалу в каждой записи. Записи без филиала показаны отдельной строкой."],
+["What moves","ما يُنقل","Что передаётся"],
+["From branch","من فرع","Из филиала"],
+["To branch","إلى فرع","В филиал"],
+["Currency of the books","عملة الدفاتر","Валюта книг"],
+["Amount in this currency","المبلغ بهذه العملة","Сумма в этой валюте"],
+["Ledger of the sender","حساب المرسل","Счёт отправителя"],
+["Ledger of the receiver","حساب المستلم","Счёт получателя"],
+["Goods are moved in the stock module; they show here by themselves.","تُنقل البضائع في وحدة المخزون وتظهر هنا تلقائيًا.","Товары перемещаются в складском модуле и видны здесь сами."],
+["Arrived: {n}","وصل: {n}","Пришло: {n}"],
+["Amount that arrived","المبلغ الذي وصل","Пришедшая сумма"],
+["Nothing more will come","لن يصل المزيد","Больше ничего не придёт"],
+["Settle the rest: {a}","سوِّ الباقي: {a}","Закрыть остаток: {a}"],
+["It is a cost or a correction","هي تكلفة أو تصحيح","Это расход или исправление"],
+["It went back to the sender","عاد إلى المرسل","Вернулось отправителю"],
+["Why is it taken back?","لماذا يُلغى؟","Почему отменяется?"],
+["Why is it rejected?","لماذا رُفض؟","Почему отклонено?"],
+["Branches","الفروع","Филиалы"],
+["Name of a branch","اسم فرع","Название филиала"],
+["Name of another branch","اسم فرع آخر","Название другого филиала"],
+["A branch is a cost centre. You can choose it in every voucher.","الفرع مركز تكلفة. يمكنك اختياره في كل سند.","Филиал — это центр затрат. Его можно выбрать в каждом документе."],
+["Write a name","اكتب اسمًا","Напишите название"],
+["This name exists already","هذا الاسم موجود من قبل","Такое название уже есть"],
+["A server part that checks rights and posts by itself","جزء خادم يتحقق من الصلاحيات ويسجل بنفسه","Серверная часть, которая сама проверяет права и проводит"],
+["Published database rules","قواعد قاعدة بيانات منشورة","Опубликованные правила базы данных"],
+["A list of small, approved entries","قائمة قيود صغيرة معتمدة","Список небольших утверждённых записей"],
+["A limit for each entry and for each day","حد لكل قيد ولكل يوم","Предел для каждой записи и каждого дня"],
+["A test period without posting","فترة تجربة بلا تسجيل","Пробный период без проведения"],
+["An approval by the owner","موافقة المالك","Одобрение владельца"],
+["Send a payment to a bank","إرسال دفعة إلى بنك","Отправить платёж в банк"],
+["Send a return or a form to an authority","إرسال إقرار أو نموذج إلى جهة حكومية","Отправить декларацию или форму в ведомство"],
+["Change bank details","تغيير بيانات البنك","Менять банковские реквизиты"],
+["Change rights, roles or the policy","تغيير الصلاحيات أو الأدوار أو السياسة","Менять права, роли или политику"],
+["Open or close a month or a year","فتح أو إقفال شهر أو سنة","Открывать или закрывать месяц или год"],
+["Delete an entry","حذف قيد","Удалить запись"],
+["Try a rule before it starts","جرّب القاعدة قبل أن تبدأ","Проверить правило до начала"],
+["{a} of {n} entries of the last 90 days would have needed an approval (now {b})","كان {a} من {n} قيود في آخر 90 يومًا سيحتاج إلى موافقة (الآن {b})","Из {n} записей за 90 дней одобрения потребовали бы {a} (сейчас {b})"],
+["{a} of {n} prepared entries would have been too large","كان {a} من {n} قيود معدّة سيكون كبيرًا جدًا","Из {n} подготовленных записей слишком большими были бы {a}"],
+["{a} of {n} prepared entries use a ledger that is excluded","{a} من {n} قيود معدّة تستخدم حسابًا مستبعدًا","Из {n} подготовленных записей исключённый счёт используют {a}"],
+["{n} entries were made later than the rule allows","{n} من القيود سُجلت بعد المهلة المسموحة","Записей, сделанных позже срока: {n}"],
+["This only counts. Nothing was changed.","هذا مجرد عد. لم يتغير شيء.","Это только подсчёт. Ничего не изменено."],
+["Enter an amount to see what the rule would have meant.","أدخل مبلغًا لترى أثر القاعدة.","Введите сумму, чтобы увидеть действие правила."],
+["What no assistant may ever do","ما لا يجوز لأي مساعد فعله أبدًا","Чего помощник не может никогда"],
+["This cannot be switched on by a policy.","لا يمكن تشغيل هذا عبر السياسة.","Политикой это включить нельзя."],
+["Level 4: posting without a person","المستوى 4: التسجيل دون شخص","Уровень 4: проведение без человека"],
+["It stays off until all of these are there and tested:","يبقى متوقفًا حتى تتوفر كل هذه وتُختبر:","Выключено, пока всё это не появится и не будет проверено:"],
+["Changes of the policy and of the levels","تغييرات السياسة والمستويات","Изменения политики и уровней"],
+["Suggestions against decisions","الاقتراحات مقابل القرارات","Предложения и решения"],
+["No suggestion was decided yet","لم يُبت في أي اقتراح بعد","Решений по предложениям ещё нет"],
+["Counts of real decisions in this company. Strong evidence should be accepted more often than weak evidence.","عدد القرارات الفعلية في هذه الشركة. ينبغي أن يُقبل الدليل القوي أكثر من الضعيف.","Число реальных решений в этой компании. Сильные доказательства должны приниматься чаще слабых."],
+["Looking back","نظرة إلى الماضي","Проверка на прошлом"],
+["Payee known before: {n} entries, the usual ledger was right in {k}","مستفيد معروف: {n} قيود، والحساب المعتاد صحيح في {k}","Получатель известен: записей {n}, обычный счёт верен в {k}"],
+["Payee not known before: {n} entries, no suggestion","مستفيد غير معروف: {n} قيود، بلا اقتراح","Получатель неизвестен: записей {n}, без предложения"],
+["For each entry only the entries before it were used.","لكل قيد استُخدمت القيود السابقة له فقط.","Для каждой записи использованы только более ранние."],
+["There are not enough entries with a name yet.","لا توجد قيود كافية تحمل اسمًا بعد.","Записей с именем пока недостаточно."],
+["Costs of a whole year","تكاليف سنة كاملة","Расходы за целый год"],
+["Spread it","وزّعها","Распределить"],
+["Bills without a paper","فواتير بلا مستند","Счета без документа"],
+["Counts the papers of purchases and payments of the last 90 days, up to 200 at a time.","يعد مستندات المشتريات والمدفوعات لآخر 90 يومًا، حتى 200 في المرة.","Считает документы покупок и платежей за 90 дней, до 200 за раз."],
+["Count the papers","عد المستندات","Посчитать документы"],
+["Spread the cost","وزّع التكلفة","Распределить расход"],
+["Number of months","عدد الأشهر","Число месяцев"],
+["The part of the later months moves to prepaid costs. Each month brings its part back.","ينتقل جزء الأشهر اللاحقة إلى المدفوع مقدمًا. كل شهر يعيد حصته.","Часть следующих месяцев переходит в расходы будущих периодов. Каждый месяц возвращает свою долю."],
+["Between 2 and 60 months","بين 2 و60 شهرًا","От 2 до 60 месяцев"],
+["Book it","سجّله","Провести"],
+["Waiting for approval","بانتظار الموافقة","Ждёт одобрения"],
+["Take back","إلغاء بقيد عكسي","Отменить"],
+["Largest prepared entry","أكبر قيد معدّ","Наибольшая подготовленная запись"],
+["Approval needed from","الموافقة مطلوبة من","Одобрение нужно от"],
+["Save the governance report","احفظ تقرير الحوكمة","Сохранить отчёт об управлении"],
+["Reason and evidence","السبب والدليل","Причина и доказательства"]
 ];
 const enWm = {};
 function enWord(s){ const i = { ta:1, hi:2, ar:1, ru:2 }[rbLang]; if(!i) return ''; const k = rbLang==='ta' || rbLang==='hi' ? 'th' : 'ar', m = enWm[k] || (enWm[k] = new Map((k==='th' ? GV_TH2 : GV_AR2).map(r => [r[0], r]))), r = m.get(s); return r ? r[i] : ''; }
