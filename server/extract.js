@@ -4,7 +4,7 @@
 const fs = require('fs'), path = require('path'), acorn = require(path.join(__dirname, '../tools/node_modules/acorn'));
 const OUT = path.join(__dirname, 'functions/core.js'), html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
 // what the server calls. Everything these use is taken along.
-const WANT = ['rbVoucherWrong', 'voucherAmount', 'enPer', 'enShut', 'enWin', 'enNeedN', 'enVNeedN', 'enVSig', 'enMayOk', 'acxNext', 'acxOver', 'acxOccId', 'acxOccMake', 'EN_PST', 'EN_AK'];
+const WANT = ['rbVoucherWrong', 'voucherAmount', 'enPer', 'enShut', 'enWin', 'enNeedN', 'enVNeedN', 'enVSig', 'enMayOk', 'acxNext', 'acxOver', 'acxOccId', 'acxOccMake', 'EN_PST', 'EN_AK', 'lvWhy'];
 // parts of the page the server does not have. Each gets a small stand-in.
 const STAND_IN = {
   gvBoss: 'const gvBoss = () => ctx.boss;', isReadOnlyMode: 'const isReadOnlyMode = () => false;', gvNow: 'const gvNow = () => new Date(ctx.now).toISOString();', aiToday: 'const aiToday = () => new Date(ctx.now).toISOString().slice(0, 10);',
