@@ -15243,6 +15243,7 @@ function computeAdminStats(){
   return { totalUsers: realUsers.length, totalCompanies, blocked, newThisWeek };
 }
 function findOrphanedCompanies(){
+  if(!Array.isArray(users) || !users.length) return []; // accounts not loaded: then nobody can say who is missing
   const userIds = new Set(users.map(u=>u.id));
   return companies.filter(c=>!isSharedDemoId(c.id) && c.ownerId && !userIds.has(c.ownerId));
 }
@@ -15493,9 +15494,12 @@ async function refreshPublicStats(){
   publicStatsError = '';
   renderGateway();
   try{
+    try{ await Promise.all([adminReadUsers(), adminFreshCompanies()]); }
+    catch(e){ publicStatsError = 'Nothing was published: the accounts and companies could not be read. Check the internet connection and try again.'; publicStatsRefreshing = false; renderGateway(); return; }
     const payload = { ...computePublicStats(), asOf: new Date().toISOString() };
     await db.collection('appMeta').doc('publicStats').set(payload);
     publicStatsCurrent = payload;
+    logAudit('public_stats_updated', `Published ${payload.totalUsers} accounts, ${payload.totalCompanies} companies, ${payload.totalVouchers} vouchers on the landing page`);
     toast('Public stats refreshed — now live on the landing page.', {type:'success'});
   }catch(e){
     console.error('Could not refresh public stats:', e);
@@ -22161,6 +22165,7 @@ function svgToPngDataUrl(svgEl, opts){
 }
 function downloadJSON(obj, filename){
   const json = JSON.stringify(obj, null, 2);
+  if(window.RBNative) return rbSaveFile(filename, 'application/json', json); // RB Admin app: a link cannot save a file there
   const blob = new Blob([json], {type:'application/json'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -22174,6 +22179,7 @@ function downloadJSON(obj, filename){
 // Generic plain-text download -- used for the PF ECR / ESI contribution files, which (like every
 // Indian statutory bulk-upload format) are flat delimited text, not CSV or JSON.
 function downloadTextFile(content, filename, mimeType){
+  if(window.RBNative) return rbSaveFile(filename, mimeType || 'text/plain', content);
   const blob = new Blob([content], {type: mimeType||'text/plain;charset=utf-8;'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -22202,6 +22208,7 @@ function downloadCSV(headerRow, dataRows, filename){
     return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s;
   };
   const lines = [headerRow, ...dataRows].map(r=>r.map(esc).join(','));
+  if(window.RBNative) return rbSaveFile(filename, 'text/csv', lines.join('\r\n'));
   const blob = new Blob([lines.join('\r\n')], {type:'text/csv;charset=utf-8;'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -44999,10 +45006,7 @@ function renderGateway(){
         if(!isFullAdmin()) return;
         const cid = el.dataset.deleteOrphan;
         const rowName = el.closest('tr')?.querySelector('td')?.textContent || cid;
-        requireStepUp(`Delete orphaned company "${rowName}"`, async ()=>{
-          const ok = await deleteCompanyById(cid);
-          if(ok){ logAudit('orphan_deleted', `Deleted orphaned company "${rowName}"`, cid, rowName); renderGateway(); }
-        });
+        requireStepUp(`Delete orphaned company "${rowName}"`, async ()=>{ if(await adminDeleteOrphan(cid, rowName)) renderGateway(); });
       });
     });
     document.getElementById('saveAnnouncementBtn')?.addEventListener('click', async ()=>{
@@ -45011,19 +45015,9 @@ function renderGateway(){
       const active = document.getElementById('announcementActive').checked;
       const btn = document.getElementById('saveAnnouncementBtn');
       btn.disabled = true;
-      try{
-        await db.collection('settings').doc('announcement').set({ message, active, updatedAt: new Date().toISOString() }, {merge:true});
-        announcement = { message, active, list: announcement.list || [] };
-        announcementDraft = { message, active };
-        announcementDismissed = false;
-        await logAudit('announcement_updated', active ? `Set banner: "${message}"` : 'Turned banner off');
-        toast('Announcement saved');
-        renderGateway();
-      }catch(err){
-        console.error('Save announcement failed:', err);
-        toast('Could not save the announcement — ' + (err && (err.code || err.message) || 'unknown error'));
-        btn.disabled = false;
-      }
+      const r = await adminSaveAnnouncement(message, active);
+      toast(r.ok ? 'Announcement saved' : r.msg);
+      if(r.ok) renderGateway(); else btn.disabled = false;
     });
     document.getElementById('refreshPublicStatsBtn')?.addEventListener('click', refreshPublicStats);
   }
@@ -45075,22 +45069,10 @@ function renderGateway(){
         const name = (document.querySelector(`[data-edit-name="${uid}"]`).value||'').trim();
         const mobile = (document.querySelector(`[data-edit-mobile="${uid}"]`).value||'').trim();
         const email = (document.querySelector(`[data-edit-email="${uid}"]`).value||'').trim();
-        if(!name || !mobile || !email){ toast('Name, mobile and email are all required'); return; }
-        if(!isValidPhone(mobile)){ toast(phoneProblem(mobile)); return; }
-        if(!isValidEmail(email)){ toast('Please enter a valid email address'); return; }
         el.disabled = true;
-        try{
-          await db.collection('users').doc(uid).set({ name, mobile, email }, {merge:true});
-          u.name = name; u.mobile = mobile; u.email = email;
-          editingUserId = null;
-          await logAudit('profile_edited', `Updated profile details`, uid, name);
-          toast('Profile updated');
-          renderGateway();
-        }catch(err){
-          console.error('Save profile failed:', err);
-          toast('Could not save that profile — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const r = await adminSaveProfile(u, { name, mobile, email });
+        toast(r.ok ? 'Profile updated' : r.msg);
+        if(r.ok){ editingUserId = null; renderGateway(); } else el.disabled = false;
       });
     });
     document.querySelectorAll('[data-reset-password]').forEach(el=>{
@@ -45099,14 +45081,8 @@ function renderGateway(){
         const u = users.find(x=>x.id===uid);
         if(!u || !u.email) return;
         el.disabled = true;
-        try{
-          await fbAuth.sendPasswordResetEmail(u.email, { url: signupLinkUrl(), handleCodeInApp: true });
-          await logAudit('password_reset_sent', `Sent a password reset email to ${u.email}`, uid, u.name);
-          toast('Password reset email sent to ' + u.email);
-        }catch(err){
-          console.error('Send reset email failed:', err);
-          toast('Could not send the reset email — ' + (err && (err.code || err.message) || 'unknown error'));
-        }
+        const r = await adminSendReset(u);
+        toast(r.ok ? 'Password reset email sent to ' + r.email : r.msg);
         el.disabled = false;
       });
     });
@@ -45217,32 +45193,12 @@ function renderGateway(){
         const u = users.find(x=>x.id===uid);
         if(!u) return;
         if(u.protected){ toast('This account is protected and cannot be deleted.'); return; }
-        const ownedCompanies = companies.filter(c=>c.ownerId===uid);
-        const ok = await rbAsk(`Delete the account "${u.name}" (${u.username})?\n\n`+
-          `This permanently deletes their profile and frees up their username, along with `+
-          `${ownedCompanies.length} compan${ownedCompanies.length===1?'y':'ies'} they own and all its ledgers/vouchers.\n\n`+
-          `This cannot be undone.`, { ok:'Delete account', no:'Keep it', danger:true });
-        if(!ok) return;
         el.disabled = true;
-        try{
-          await teamForget(uid, await teamAllCompanies()); // h137: off every team first
-          for(const c of ownedCompanies){
-            { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
-          }
-          if(u.usernameLower){
-            try{ await db.collection('usernames').doc(u.usernameLower).delete(); }catch(e){}
-          }
-          await db.collection('users').doc(uid).delete();
-          users = users.filter(x=>x.id!==uid);
-          companies = companies.filter(c=>c.ownerId!==uid);
-          await logAudit('account_deleted', `Deleted account @${u.username} and ${ownedCompanies.length} compan${ownedCompanies.length===1?'y':'ies'}`, uid, u.name);
-          toast('Account deleted');
-          renderGateway();
-        }catch(err){
-          console.error('Delete account failed:', err);
-          toast('Could not delete that account — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const ownedCompanies = await adminOwnedFresh([uid]);
+        if(!ownedCompanies || !await rbAsk(adminDeleteText([u], ownedCompanies), { ok:'Delete account', no:'Keep it', danger:true })){ el.disabled = false; return; }
+        const r = await adminDeleteAccountFull(uid, '', { allowAdmin:true });
+        toast(r.ok ? 'Account deleted' : r.msg);
+        if(r.ok) renderGateway(); else el.disabled = false;
       });
     });
     document.getElementById('selectAllUsersCheckbox')?.addEventListener('change', (e)=>{
@@ -45270,21 +45226,15 @@ function renderGateway(){
         const ok = await rbAsk(`${nextBlocked?'Block':'Unblock'} ${uids.length} account${uids.length===1?'':'s'}?`, { ok:'Yes, go on' });
         if(!ok) return;
         el.disabled = true;
-        try{
-          for(const uid of uids){
-            await db.collection('users').doc(uid).set({ blocked: nextBlocked }, {merge:true});
-            const u = users.find(x=>x.id===uid);
-            if(u) u.blocked = nextBlocked;
-            await logAudit(nextBlocked?'account_blocked':'account_unblocked', 'Bulk action', uid, u?u.name:uid);
-          }
-          selectedUserIds = {};
-          toast(`${uids.length} account${uids.length===1?'':'s'} ${nextBlocked?'blocked':'unblocked'}`);
-          renderGateway();
-        }catch(err){
-          console.error('Bulk status update failed:', err);
-          toast('Could not update those accounts — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const r = await adminEach(uids, async u=>{
+          if(u.protected && nextBlocked) return 'protected account';
+          await db.collection('users').doc(u.id).set({ blocked: nextBlocked }, {merge:true});
+          u.blocked = nextBlocked;
+          await logAudit(nextBlocked?'account_blocked':'account_unblocked', 'Bulk action', u.id, u.name);
+        });
+        selectedUserIds = {};
+        adminEachDone(nextBlocked ? 'block' : 'unblock', uids, r, `${r.ok} account${r.ok===1?'':'s'} ${nextBlocked?'blocked':'unblocked'}`);
+        renderGateway();
       });
     });
     document.querySelectorAll('[data-bulk-delete]').forEach(el=>{
@@ -45299,37 +45249,14 @@ function renderGateway(){
           toast(`${skippedProtected.length} protected account${skippedProtected.length===1?'':'s'} skipped — cannot be deleted.`);
         }
         if(!targets.length) return;
-        const totalCompanies = targets.reduce((s,u)=>s+companies.filter(c=>c.ownerId===u.id).length, 0);
-        const ok = await rbAsk(`Delete ${targets.length} account${targets.length===1?'':'s'}?\n\n`+
-          `This permanently deletes their profiles and frees up their usernames, along with `+
-          `${totalCompanies} compan${totalCompanies===1?'y':'ies'} they own and all its ledgers/vouchers.\n\n`+
-          `This cannot be undone.`, { ok:'Yes, go on' });
-        if(!ok) return;
         el.disabled = true;
-        try{
-          const everyCompany = await teamAllCompanies();
-          for(const u of targets){
-            await teamForget(u.id, everyCompany); // h137: off every team first
-            const ownedCompanies = companies.filter(c=>c.ownerId===u.id);
-            for(const c of ownedCompanies){
-              { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
-            }
-            if(u.usernameLower){
-              try{ await db.collection('usernames').doc(u.usernameLower).delete(); }catch(e){}
-            }
-            await db.collection('users').doc(u.id).delete();
-            users = users.filter(x=>x.id!==u.id);
-            companies = companies.filter(c=>c.ownerId!==u.id);
-            await logAudit('account_deleted', `Deleted account @${u.username} and ${ownedCompanies.length} compan${ownedCompanies.length===1?'y':'ies'} (bulk action)`, u.id, u.name);
-          }
-          selectedUserIds = {};
-          toast(`${targets.length} account${targets.length===1?'':'s'} deleted`);
-          renderGateway();
-        }catch(err){
-          console.error('Bulk delete failed:', err);
-          toast('Could not delete those accounts — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const owned = await adminOwnedFresh(targets.map(u=>u.id));
+        if(!owned || !await rbAsk(adminDeleteText(targets, owned), { ok:'Yes, go on', danger:true })){ el.disabled = false; return; }
+        const ids = targets.map(u=>u.id);
+        const r = await adminEach(ids, async u=>{ const x = await adminDeleteAccountFull(u.id, '', { allowAdmin:true, note:' (bulk action)' }); if(!x.ok) return x.msg; });
+        selectedUserIds = {};
+        adminEachDone('del', ids, r, `${r.ok} account${r.ok===1?'':'s'} deleted`);
+        renderGateway();
       });
     });
     document.querySelectorAll('[data-view-user-detail]').forEach(el=>{
@@ -45416,19 +45343,9 @@ function renderGateway(){
       });
       const btn = document.getElementById('saveFeatureOverridesBtn');
       btn.disabled = true;
-      try{
-        await db.collection('users').doc(uid).set({ featureOverrides: overrides }, {merge:true});
-        u.featureOverrides = overrides;
-        if(currentUser && currentUser.id===uid) currentUser.featureOverrides = overrides;
-        const granted = Object.keys(overrides).filter(k=>overrides[k]).map(k=>OVERRIDABLE_FEATURE_LABELS[k]||k);
-        await logAudit('feature_override_updated', granted.length ? `Granted: ${granted.join(', ')}` : 'Cleared all overrides', uid, u.name);
-        toast('Feature overrides saved');
-        renderGateway();
-      }catch(err){
-        console.error('Save feature overrides failed:', err);
-        toast('Could not save feature overrides — ' + (err && (err.code || err.message) || 'unknown error'));
-        btn.disabled = false;
-      }
+      const r = await adminSaveOverrides(u, overrides);
+      toast(r.ok ? 'Feature overrides saved' : r.msg);
+      if(r.ok) renderGateway(); else btn.disabled = false;
     });
     document.querySelectorAll('[data-view-company-from-detail]').forEach(el=>{
       el.addEventListener('click', async ()=>{
@@ -45464,50 +45381,18 @@ function renderGateway(){
         password: document.getElementById('addUserPassword')?.value || '',
       };
       adminAddUserDraft = draft;
-      if(!draft.name){ adminAddUserError = 'Please enter a name.'; renderGateway(); return; }
-      if(!isValidUsername(draft.username)){ adminAddUserError = 'Username can only contain letters, numbers, dots, dashes and underscores.'; renderGateway(); return; }
-      if(!isValidEmail(draft.email)){ adminAddUserError = 'Please enter a valid email address.'; renderGateway(); return; }
-      if(!isValidPhone(draft.mobile)){ adminAddUserError = phoneProblem(draft.mobile); renderGateway(); return; }
-      if(!draft.password || passwordProblemMessage(draft.password, { username: draft.username, name: draft.name, email: draft.email })){ adminAddUserError = passwordProblemMessage(draft.password || '', { username: draft.username, name: draft.name, email: draft.email }) || 'Please enter a password.'; renderGateway(); return; }
-      // Check email uniqueness against the accounts already loaded in the Admin Panel first — this
-      // is what makes the error message specific ("already used by @username") instead of the generic
-      // "email already in use" Firebase's own check would otherwise be the only source of, which read
-      // as a mysterious failure rather than telling the admin exactly which existing account it is.
-      const emailKey = draft.email.toLowerCase();
-      const existingByEmail = users.find(u => (u.email||'').toLowerCase() === emailKey);
-      if(existingByEmail){
-        adminAddUserError = `An account with this email already exists — used by @${existingByEmail.username} (${existingByEmail.name}). Use "Reset Password" from the Users list if they need a new password, or use a different email.`;
-        renderGateway();
-        return;
-      }
+      const bad = adminAddUserProblem(draft);
+      if(bad){ adminAddUserError = bad; renderGateway(); return; }
       adminAddUserBusy = true;
       adminAddUserError = '';
       renderGateway();
-      try{
-        const usernameKey = draft.username.toLowerCase();
-        const existingUsername = await db.collection('usernames').doc(usernameKey).get();
-        if(existingUsername.exists){
-          adminAddUserError = 'That username is already taken.';
-          adminAddUserBusy = false;
-          renderGateway();
-          return;
-        }
-        const profile = await adminCreateUserAccount(draft);
-        users.push(profile);
-        await logAudit('account_created', `Created account @${profile.username} (${profile.email}) via Admin Panel`, profile.id, profile.name);
-        adminAddUserOpen = false;
-        adminAddUserBusy = false;
-        adminAddUserDraft = { name:'', username:'', mobile:'', email:'', password:'' };
-        toast(`User @${profile.username} created — they can log in now with the credentials you set.`);
-        renderGateway();
-      }catch(err){
-        console.error('Add user failed:', err);
-        adminAddUserBusy = false;
-        adminAddUserError = err && err.code==='auth/email-already-in-use'
-          ? 'An account with this email already exists. Use "Reset Password" from the Users list if they need a new password, or use a different email.'
-          : authErrorMessage(err, true);
-        renderGateway();
-      }
+      const r = await adminAddUser(draft);
+      adminAddUserBusy = false;
+      if(!r.ok){ adminAddUserError = r.msg; renderGateway(); return; }
+      adminAddUserOpen = false;
+      adminAddUserDraft = { name:'', username:'', mobile:'', email:'', password:'' };
+      toast(`User @${r.profile.username} created — they can log in now with the credentials you set.`);
+      renderGateway();
     });
   }
   if(modal==='adminPanel' && adminTab==='settings'){
@@ -45535,19 +45420,9 @@ function renderGateway(){
       });
       const btn = document.getElementById('saveFeatureAccessBtn');
       btn.disabled = true;
-      try{
-        await db.collection('users').doc(uid).set({ featureOverrides: overrides }, {merge:true});
-        u.featureOverrides = overrides;
-        if(currentUser && currentUser.id===uid) currentUser.featureOverrides = overrides;
-        const granted = Object.keys(overrides).filter(k=>overrides[k]).map(k=>OVERRIDABLE_FEATURE_LABELS[k]||k);
-        await logAudit('feature_override_updated', granted.length ? `Granted: ${granted.join(', ')}` : 'Cleared all overrides', uid, u.name);
-        toast('Feature overrides saved');
-        renderGateway();
-      }catch(err){
-        console.error('Save feature overrides failed:', err);
-        toast('Could not save feature overrides — ' + (err && (err.code || err.message) || 'unknown error'));
-        btn.disabled = false;
-      }
+      const r = await adminSaveOverrides(u, overrides);
+      toast(r.ok ? 'Feature overrides saved' : r.msg);
+      if(r.ok) renderGateway(); else btn.disabled = false;
     });
   }
   if(modal==='adminPanel' && adminTab==='companies'){
@@ -45601,18 +45476,9 @@ function renderGateway(){
         const ok = await rbAsk(`Reassign "${c.name}" to ${newOwner.name} (@${newOwner.username})?`, { ok:'Reassign' });
         if(!ok) return;
         el.disabled = true;
-        try{
-          await db.collection('companies').doc(cid).set({ ownerId: newOwnerId }, {merge:true});
-          c.ownerId = newOwnerId;
-          reassigningCompanyId = null;
-          await logAudit('company_reassigned', `Reassigned "${c.name}" to @${newOwner.username}`, cid, c.name);
-          toast('Company reassigned');
-          renderGateway();
-        }catch(err){
-          console.error('Reassign company failed:', err);
-          toast('Could not reassign that company — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const r = await adminMoveCompany(cid, newOwnerId);
+        toast(r.ok ? 'Company reassigned' : r.msg);
+        if(r.ok){ reassigningCompanyId = null; renderGateway(); } else el.disabled = false;
       });
     });
     document.querySelectorAll('[data-admin-delete-company]').forEach(el=>{
@@ -45645,9 +45511,7 @@ function renderGateway(){
       if(el){ el.focus(); try{ el.setSelectionRange(caret, caret); }catch(err){} }
     });
     document.getElementById('exportNewsletterCsvBtn')?.addEventListener('click', ()=>{
-      const header = ['Email','Signed up','Source'];
-      const rows = newsletterSignups.map(s=>[s.email||'', s.createdAt||'', s.source||'']);
-      downloadCSV(header, rows, `newsletter_signups_${new Date().toISOString().slice(0,10)}.csv`);
+      adminNewsletterCsv(newsletterSignups);
     });
   }
   if(modal==='adminPanel' && adminTab==='support'){
@@ -45687,40 +45551,13 @@ function renderGateway(){
         if(!isFullAdmin()) return;
         const tid = el.dataset.provisionTicket;
         const t = supportTickets.find(x=>x.id===tid);
-        // Older tickets raised before targetUserId existed as its own field don't have one — but a
-        // seat-request ticket's raiser (userId) IS the account being asked about, so fall back to that
-        // rather than refusing to provision a ticket just because it predates the structured field.
-        const targetId = t ? (t.targetUserId || t.userId) : null;
-        if(!t || !targetId){ toast('This ticket has no account to provision.'); return; }
-        const u = users.find(x=>x.id===targetId);
-        if(!u){ toast('Could not find that account anymore — it may have been deleted.'); return; }
-        // Read the admin's actually-chosen seat count from the inline number input (synced from the
-        // quick-pick dropdown, or hand-typed) rather than always granting the ticket's own fixed
-        // requestedLimit — this is what lets the admin both raise AND lower the limit from here.
+        if(!t) return;
+        // the number in the box counts: it may be higher or lower than what was asked for
         const input = document.querySelector(`[data-provision-input="${CSS.escape(tid)}"]`);
-        const chosen = input ? Number(input.value) : Number(t.requestedLimit);
-        const nextLimit = Math.max(0, Math.min(500, Number.isFinite(chosen) ? chosen : (Number(t.requestedLimit)||0)));
         el.disabled = true;
-        const prevLimit = Number(u.groupUserLimit) || (t.currentLimit!=null?t.currentLimit:3);
-        const verb = nextLimit>prevLimit ? 'raised' : (nextLimit<prevLimit ? 'lowered' : 'kept');
-        try{
-          const now = new Date().toISOString();
-          await db.collection('users').doc(u.id).set({ groupUserLimit: nextLimit }, {merge:true});
-          u.groupUserLimit = nextLimit;
-          const autoNote = t.adminNote || `Provisioned — seat limit ${verb} to ${nextLimit}.`;
-          await db.collection('supportTickets').doc(tid).set({
-            status: 'resolved', provisioned: true, provisionedAt: now, provisionedLimit: nextLimit,
-            adminNote: autoNote, updatedAt: now, seenByUser: false,
-          }, {merge:true});
-          Object.assign(t, { status:'resolved', provisioned:true, provisionedAt: now, provisionedLimit: nextLimit, adminNote: autoNote, seenByUser:false });
-          await logAudit('group_limit_changed', `Provisioned ${u.name}'s group user limit to ${nextLimit} (${verb}) from a seat ticket`, u.id, u.name);
-          toast(`Seat limit ${verb} to ${nextLimit} — ticket resolved`);
-          renderGateway();
-        }catch(err){
-          console.error('Provision seat request failed:', err);
-          toast('Could not provision that request — ' + (err && (err.code || err.message) || 'unknown error'));
-          el.disabled = false;
-        }
+        const r = await adminProvisionTicket(t, input ? input.value : t.requestedLimit);
+        toast(r.ok ? `Seat limit ${r.verb} to ${r.n} — ticket resolved` : r.msg);
+        if(r.ok) renderGateway(); else el.disabled = false;
       });
     });
     document.querySelectorAll('[data-edit-ticket-note]').forEach(el=>{
@@ -45771,19 +45608,9 @@ function renderGateway(){
       const posRequiresPaid = document.getElementById('flagPOS').checked;
       const btn = document.getElementById('saveFeatureFlagsBtn');
       btn.disabled = true;
-      try{
-        const newFlags = { inventoryRequiresPaid, importRequiresPaid, reconcileRequiresPaid, gstRequiresPaid, assetsRequiresPaid, partiesRequiresPaid, ordersRequiresPaid, payrollRequiresPaid, posRequiresPaid, ...proFlagsFromForm() };
-        await db.collection('settings').doc('featureFlags').set({ ...newFlags, updatedAt: new Date().toISOString() }, {merge:true});
-        featureFlags = { ...newFlags };
-        featureFlagsDraft = { ...featureFlags };
-        await logAudit('feature_flags_updated', `Inventory:${inventoryRequiresPaid} Import:${importRequiresPaid} Reconcile:${reconcileRequiresPaid} GST:${gstRequiresPaid} Assets:${assetsRequiresPaid} Parties:${partiesRequiresPaid} Orders:${ordersRequiresPaid} Payroll:${payrollRequiresPaid} POS:${posRequiresPaid}`);
-        toast('Feature flags saved');
-        renderGateway();
-      }catch(err){
-        console.error('Save feature flags failed:', err);
-        toast('Could not save feature flags — ' + (err && (err.code || err.message) || 'unknown error'));
-        btn.disabled = false;
-      }
+      const r = await adminSaveFlags({ inventoryRequiresPaid, importRequiresPaid, reconcileRequiresPaid, gstRequiresPaid, assetsRequiresPaid, partiesRequiresPaid, ordersRequiresPaid, payrollRequiresPaid, posRequiresPaid, ...proFlagsFromForm() });
+      toast(r.ok ? 'Feature flags saved' : r.msg);
+      if(r.ok) renderGateway(); else btn.disabled = false;
     });
     document.getElementById('exportAllDataBtn')?.addEventListener('click', async ()=>{
       const btn = document.getElementById('exportAllDataBtn');
@@ -47530,6 +47357,35 @@ service cloud.firestore {
       allow create, update: if isAdmin();
       allow delete: if false;
     }
+    // ---- added with h174 (server part and protected history). Nothing above or below this block was changed. ----
+    // One line for each step in the books. The app may add a line in the name of the signed-in person with the time of the
+    // database; nobody can change or remove one through the app, not even an Administrator. (Somebody with access to the
+    // Firebase console still can.) The lines hold no amounts of single ledger lines and no names.
+    match /companies/{companyId}/events/{eventId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      function edits() { return isAdmin() || companyDoc().ownerId == request.auth.uid || (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId()); }
+      allow get, list: if isActive() && edits();
+      allow create: if isActive() && edits()
+        && request.resource.data.keys().hasOnly(['v','by','at','a','ref','h','p','n'])
+        && request.resource.data.by == request.auth.uid && request.resource.data.at == request.time
+        && request.resource.data.a is string && request.resource.data.a.size() <= 40
+        && request.resource.data.get('ref', '') is string && request.resource.data.get('ref', '').size() <= 160
+        && request.resource.data.h is string && request.resource.data.h.size() == 64
+        && request.resource.data.get('p', '') is string && request.resource.data.get('p', '').size() <= 64;
+      allow update, delete: if false;
+    }
+    // Written by the server only (it does not pass these rules). People who can edit the company may read them.
+    match /companies/{companyId}/{kind}/{docId} {
+      function companyDoc() { return get(/databases/$(database)/documents/companies/$(companyId)).data; }
+      function myGroupId() { return isSupport() ? request.auth.uid : myProfile().groupOwnerId; }
+      allow get, list: if kind in ['ops','approvals','jobs','links','bankFeed','out'] && isActive() && (isAdmin() || companyDoc().ownerId == request.auth.uid || (companyDoc().get('groupId', null) != null && companyDoc().groupId == myGroupId()));
+    }
+    // only the time of the last run and two counts, nothing about a company
+    match /serverStatus/{docId} {
+      allow get: if isActive();
+    }
+    // ---- end of the part added with h174 ----
   }
 }`;
 function adminSettingsTab(){
@@ -47762,7 +47618,7 @@ function adminUsersTab(){
               : `<span class="muted">—</span>`}
           </td>
           <td class="muted">${isEditing ? phoneInputHtml('', editUserDraft.mobile, {compact:true, label:'Mobile', attrs:`data-edit-mobile="${escapeAttr(u.id)}"`}) : escapeHtml(u.mobile||'—')}</td>
-          <td class="muted">${isEditing ? `<input type="email" data-edit-email="${escapeAttr(u.id)}" value="${escapeAttr(editUserDraft.email)}">` : escapeHtml(u.email||'—')}</td>
+          <td class="muted">${isEditing ? `<input type="email" data-edit-email="${escapeAttr(u.id)}" title="Contact email. They keep signing in with the email the account was created with." value="${escapeAttr(editUserDraft.email)}">` : escapeHtml(u.email||'—')}</td>
           <td class="muted" style="font-size:12px;">${uxStamp(u.createdAt)}</td>
           <td class="muted" style="font-size:12px;">${u.lastLoginAt ? uxStamp(u.lastLoginAt) : '—'}</td>
           <td>
@@ -48248,7 +48104,7 @@ function groupAdminUsersTab(){
             <div class="muted" style="font-size:12px;">@${escapeHtml(u.username)}</div>
           </td>
           <td class="muted">${isEditing ? phoneInputHtml('', editUserDraft.mobile, {compact:true, label:'Mobile', attrs:`data-edit-mobile="${escapeAttr(u.id)}"`}) : escapeHtml(u.mobile||'—')}</td>
-          <td class="muted">${isEditing ? `<input type="email" data-edit-email="${escapeAttr(u.id)}" value="${escapeAttr(editUserDraft.email)}">` : escapeHtml(u.email||'—')}</td>
+          <td class="muted">${isEditing ? `<input type="email" data-edit-email="${escapeAttr(u.id)}" title="Contact email. They keep signing in with the email the account was created with." value="${escapeAttr(editUserDraft.email)}">` : escapeHtml(u.email||'—')}</td>
           <td class="muted" style="font-size:12px;">${uxStamp(u.createdAt)}</td>
           <td class="num">${groupCompanies.filter(c=>c.ownerId===u.id).length}</td>
           <td>
@@ -73796,13 +73652,7 @@ function auditExportRows(list){
 // offers to share it; a phone browser opens the share sheet; a computer downloads it.
 async function rbSaveFile(name, mime, data){
   const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
-  try{
-    if(window.RBNative && typeof window.RBNative.saveFile==='function'){
-      const b64 = await new Promise((res, rej)=>{ const r = new FileReader(); r.onload = ()=>res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
-      window.RBNative.saveFile(name, mime, b64); return 'native';
-    }
-  }catch(e){}
-  if(window.RBNative && !window.RBNative.saveFile){ toast('Update RB Admin to version 1.2 to save files on this phone — or export from the desktop Admin Panel.', { type:'error' }); return 'old-app'; }
+  if(window.RBNative) return rbNativeSave(name, mime, blob);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = name; a.rel = 'noopener';
   document.body.appendChild(a); a.click(); a.remove();
@@ -73810,17 +73660,19 @@ async function rbSaveFile(name, mime, data){
   return 'download';
 }
 async function auditExport(list, format){
+  let how = '';
   if(!list || !list.length){ toast('Nothing to export — no events match the filters.'); return; }
   const rows = auditExportRows(list), stamp = auditDay(new Date().toISOString());
   if(format==='xlsx' && typeof XLSX!=='undefined'){
     const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [12,10,22,26,22,24,60].map(w=>({ wch:w }));
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Audit log');
     const out = XLSX.write(wb, { bookType:'xlsx', type:'array' });
-    await rbSaveFile(`Audit-log-${stamp}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', new Uint8Array(out));
+    how = await rbSaveFile(`Audit-log-${stamp}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', new Uint8Array(out));
   } else {
     const csv = rows.map(r=>r.map(v=>{ const s = String(v==null?'':v); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; }).join(',')).join('\r\n');
-    await rbSaveFile(`Audit-log-${stamp}.csv`, 'text/csv', '﻿' + csv);
+    how = await rbSaveFile(`Audit-log-${stamp}.csv`, 'text/csv', '﻿' + csv);
   }
+  if(!rbFileSaved(how)) return; // not saved: the reason was shown, and nothing is written to the log
   try{ logAudit('audit_exported', `${list.length} event${list.length===1?'':'s'} exported (${format==='xlsx'?'Excel':'CSV'})`); }catch(e){}
   toast(`Exported ${list.length} event${list.length===1?'':'s'}`, { type:'success' });
 }
@@ -75134,26 +74986,36 @@ function rbCompaniesOf(uid, list){
 async function adminExportUserData(uid){
   const u = (Array.isArray(users)?users:[]).find(x=>x.id===uid); if(!u){ toast('Account not found'); return; }
   if(!await bkProve()) return;
-  const list = await rbAllCompanies(), owned = list.filter(c=>c.ownerId===uid);
+  let list; try{ list = await adminFreshCompanies(); }catch(e){ toast('Nothing was exported: their companies could not be read. Check the internet connection and try again.', { type:'error' }); return; }
+  const owned = list.filter(c=>c.ownerId===uid);
   const data = { exportedAt: new Date().toISOString(), exportedBy: 'Administrator', account: u, companiesOwned: owned, companiesSharedWithThem: rbCompaniesOf(uid, list).filter(c=>c.ownerId!==uid).map(c=>({ id:c.id, name:c.name, ownerId:c.ownerId })) };
-  await rbSaveFile(`Data-${String(u.username||uid).replace(/[^\w.-]+/g,'-')}-${new Date().toISOString().slice(0,10)}.json`, 'application/json', JSON.stringify(data, null, 2));
+  const how = await rbSaveFile(`Data-${String(u.username||uid).replace(/[^\w.-]+/g,'-')}-${new Date().toISOString().slice(0,10)}.json`, 'application/json', JSON.stringify(data, null, 2));
+  if(!rbFileSaved(how)) return;
   try{ await logAudit('user_data_exported', `Exported the data of @${u.username||uid} (${owned.length} compan${owned.length===1?'y':'ies'})`, uid, u.name); }catch(e){}
 }
-async function adminDeleteAccountFull(uid, ticketId){
+// The one place that deletes an account: the web panel, the phone app and the Data desk all use it.
+async function adminDeleteAccountFull(uid, ticketId, o){
+  o = o || {};
   const u = (Array.isArray(users)?users:[]).find(x=>x.id===uid);
+  if(!isFullAdmin()) return { ok:false, msg:'Only a full Administrator can delete an account.' };
   if(!u) return { ok:false, msg:'Account not found.' };
-  if(u.protected || u.role==='admin') return { ok:false, msg:'This account is protected and cannot be deleted.' };
-  const list = await rbAllCompanies(), owned = list.filter(c=>c.ownerId===uid);
+  if(currentUser && currentUser.id===uid) return { ok:false, msg:'You cannot delete your own account here.' };
+  if(u.protected || (u.role==='admin' && !o.allowAdmin)) return { ok:false, msg:'This account is protected and cannot be deleted.' };
+  let gone = 0;
   try{
-    await teamForget(uid, await teamAllCompanies()); // h137: off every team first
-    for(const c of owned) { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); }
+    const list = await adminFreshCompanies(), owned = list.filter(c=>c.ownerId===uid); // read now: a company made a minute ago must not stay behind
+    await teamForget(uid, list); // h137: off every team first
+    for(const c of owned) { await ivlStopAll(c); await db.collection('companies').doc(c.id).delete(); companies = companies.filter(x=>x.id!==c.id); gone++; }
     if(u.usernameLower || u.username){ try{ await db.collection('usernames').doc(String(u.usernameLower||u.username).toLowerCase()).delete(); }catch(e){} }
     await db.collection('users').doc(uid).delete();
-    users = (users||[]).filter(x=>x.id!==uid); companies = (companies||[]).filter(c=>c.ownerId!==uid);
+    users = (users||[]).filter(x=>x.id!==uid);
     if(ticketId){ const t = (supportTickets||[]).find(x=>x.id===ticketId); if(t){ try{ await adminSetTicketStatus(t, 'resolved'); }catch(e){} } }
-    try{ await logAudit('account_deleted', `Deleted account @${u.username} and ${owned.length} compan${owned.length===1?'y':'ies'}${ticketId?' (their own request)':''}`, uid, u.name); }catch(e){}
+    try{ await logAudit('account_deleted', `Deleted account @${u.username} and ${owned.length} compan${owned.length===1?'y':'ies'}${ticketId?' (their own request)':''}${o.note||''}`, uid, u.name); }catch(e){}
     return { ok:true, n: owned.length };
-  }catch(e){ return { ok:false, msg:'Could not delete — ' + ((e && (e.code||e.message)) || 'unknown error') }; }
+  }catch(e){
+    if(gone) try{ await logAudit('account_deleted', `Stopped half-way: ${gone} compan${gone===1?'y':'ies'} of @${u.username} deleted, the account is still there`, uid, u.name); }catch(x){}
+    return { ok:false, msg:'Could not delete that account — ' + ((e && (e.code||e.message)) || 'unknown error') + (gone ? `. ${gone} of their companies ${gone===1?'is':'are'} already deleted; delete the account again to finish.` : '') };
+  }
 }
 async function adminMoveCompany(cid, newOwnerId){
   const c = (companies||[]).find(x=>x.id===cid), nu = (users||[]).find(x=>x.id===newOwnerId);
@@ -75163,7 +75025,7 @@ async function adminMoveCompany(cid, newOwnerId){
     c.ownerId = newOwnerId;
     try{ await logAudit('company_reassigned', `Moved “${c.name}” to @${nu.username}`, cid, c.name); }catch(e){}
     return { ok:true };
-  }catch(e){ return { ok:false, msg:'Could not move the company.' }; }
+  }catch(err){ return { ok:false, msg:'Could not move that company — ' + (err && (err.code || err.message) || 'unknown error') }; }
 }
 /* ---------- view as a user (read-only) ---------- */
 async function adminViewAs(uid, cid){
@@ -75331,7 +75193,7 @@ new MutationObserver(()=>{ const on = !!document.querySelector('#app .rb-bnav');
    keeps your text when the screen itself has not changed it.
    Safety switch: localStorage rb_morph_off = '1' goes back to the old full rebuild.
    ===================================================================================================== */
-const RB_BUILD = 'h178 · 1 Jan 2027';
+const RB_BUILD = 'h179 · 1 Jan 2027';
 const RB_MORPH = { app:null, tracked:[], lastVal:new WeakMap() };
 try{ console.info('The Reckoning Books — version ' + RB_BUILD); }catch(e){}
 (function(){
@@ -83387,9 +83249,9 @@ function rbaPlanPill(u){
   return '<span class="ra-pill">Free</span>';
 }
 function rbaRolePill(u){ return u.role==='admin' ? '<span class="ra-pill b">Administrator</span>' : u.role==='support' ? '<span class="ra-pill b">Support</span>' : ''; }
-function rbaUsersHtml(){
+function a24UsersShown(){
   const q = rbaUserQ.trim().toLowerCase(), f = rbaUserFilter, all = Array.isArray(users) ? users : [];
-  const list = all.filter(u=>{
+  return a24UserList() || all.filter(u=>{
     if(f==='pro' && !(u.role!=='admin' && (u.plan==='paid' || u.plan==='lifetime'))) return false;
     if(f==='support' && u.role!=='support') return false;
     if(f==='free' && (u.role==='admin' || u.plan==='paid' || u.plan==='lifetime')) return false;
@@ -83397,14 +83259,18 @@ function rbaUsersHtml(){
     if(f==='admin' && u.role!=='admin') return false;
     return !q || [u.name,u.username,u.email,u.mobile,u.groupName].some(x=>String(x||'').toLowerCase().includes(q));
   }).sort((a,b)=>String(b.lastLoginAt||b.createdAt||'').localeCompare(String(a.lastLoginAt||a.createdAt||'')));
+}
+function rbaUsersHtml(){
+  const f = rbaUserFilter, all = Array.isArray(users) ? users : [], list = a24UsersShown();
   return `<input class="ra-search" type="search" id="rbaUserQ" placeholder="Search name, username, email, phone" value="${escapeAttr(rbaUserQ)}" aria-label="Search users" autocomplete="off">
     <div class="ra-chips">${[['all','All'],['pro','Pro / Paid'],['support','Support'],['free','Free'],['blocked','Blocked'],['admin','Admins']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="userFilter" data-v="${v}">${l}</button>`).join('')}</div>
-    <div class="ra-when ra-pad">${list.length} of ${all.length} account${all.length===1?'':'s'} · newest activity first</div>
+    ${a24QuickLists()}
+    <div class="ra-aud-bar"><span>${list.length} of ${all.length} account${all.length===1?'':'s'} · newest activity first</span><span class="ra-grow"></span><button type="button" class="ra-b ra-b-sm" data-rba="a24UsersCsv" ${list.length ? '' : 'disabled'}>Save CSV</button></div>
     ${list.length ? `<div class="ra-card">${list.slice(0,300).map(u=>`
       <div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0">${rbaAvatar(u.name||u.username)}
         <div class="ra-grow"><div class="ra-t">${escapeHtml(u.name||u.username||'(no name)')}</div><div class="ra-s">@${escapeHtml(u.username||'')}${u.email?' · '+escapeHtml(u.email):''}</div>
         <div class="ra-pills">${rbaRolePill(u)}${rbaPlanPill(u)}${u.blocked?'<span class="ra-pill r">Blocked</span>':''}</div></div></div>`).join('')}</div>` : '<div class="ra-empty">No accounts match.</div>'}
-    <div class="ra-foot">${rbaPanelBtn('users','Users in the Admin Panel')}</div>`;
+    <div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24AddUser">Add a user</button></div>`;
 }
 
 /* ---------- Chats (WhatsApp-style) ---------- */
@@ -83547,11 +83413,11 @@ function rbaSheetHtml(){
         ${plan==='free' && u.role==='support' && (u.plan!=='free' || sub) ? '<div class="ra-hint bad">Setting Free also makes this Support account a normal user.</div>' : ''}
         <div class="ra-acts"><button class="ra-b ra-pri" data-rba="savePlan" data-v="${id}" ${rbaBusy==='plan'?'disabled':''}>${rbaBusy==='plan'?'Saving…':'Save plan'}</button></div></div>`}
       ${u.role==='support' ? rbaSec('Group seats') + `<div class="ra-card"><label class="ra-f ra-m0"><span>People this Support admin can add</span><input class="ra-in" inputmode="numeric" id="rbaSeats_${id}" value="${escapeAttr(u.groupUserLimit||0)}"></label><div class="ra-acts"><button class="ra-b" data-rba="saveSeats" data-v="${id}">Save seats</button></div></div>` : ''}
-      ${self ? '<p class="ra-hint ra-pad">This is your own account — change it from the full Admin Panel.</p>' : rbaSec('Access') + `<div class="ra-card">
+      ${self ? '<p class="ra-hint ra-pad">This is your own account: its role, plan and access cannot be changed here.</p>' : rbaSec('Access') + `<div class="ra-card">
         <label class="ra-f ra-m0"><span>Role</span><select class="ra-in" id="rbaRole_${id}">${[['user','User'],['support','Support Admin'],['admin','Administrator']].map(([v,l])=>`<option value="${v}" ${(u.role||'user')===v?'selected':''}>${l}</option>`).join('')}</select></label>
         <div class="ra-acts"><button class="ra-b" data-rba="askRole" data-v="${id}">Change role</button><button class="ra-b" data-rba="askForce" data-v="${id}">Force sign-out</button></div>
         <div class="ra-acts"><button class="ra-b ra-dan ${u.blocked?'':'ra-fill'}" data-rba="askBlock" data-v="${id}" ${u.protected&&!u.blocked?'disabled':''}>${u.blocked?'Unblock account':'Block account'}</button></div></div>`}
-      <div class="ra-foot">${rbaPanelBtn('users','Edit details, reset password or delete in the Admin Panel')}</div>`);
+      ${a24PersonRows(u)}`);
   }
   if(s.kind==='newChat'){
     const sup = (Array.isArray(users) ? users : []).filter(u=>u.role==='support').sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
@@ -83587,7 +83453,7 @@ const RBA_ACT = {
   payGo(v){ rbaTab = 'pay'; rbaSub = ''; rbaPayView = v; rbaSheet = null; rbaRepaint(); window.scrollTo(0,0); if(v==='waiting'){ try{ subAdminMarkSeen(subPendingRequests().map(t=>t.id)); }catch(e){} } },
   payRange(v){ rbaPayRange = v; rbaRepaint(); },
   async savePlans(){
-    const num = id => Number(rbaVal(id)), doc = { enabled: !!(document.getElementById('rbaSubEnabled')||{}).checked, mode: subSettings.mode,
+    const num = id => Number(rbaVal(id)), doc = { enabled: !!(document.getElementById('rbaSubEnabled')||{}).checked, mode: rbaVal('rbaSubMode') || subSettings.mode,
       plans:{ monthly:{ amount: num('rbaSubMoAmt'), days: num('rbaSubMoDays') }, yearly:{ amount: num('rbaSubYrAmt'), days: num('rbaSubYrDays') } },
       payLinks:{ monthly: rbaVal('rbaSubMoLink').trim(), yearly: rbaVal('rbaSubYrLink').trim() }, supportSeats: num('rbaSubSeats'), graceDays: num('rbaSubGrace') };
     rbaBusy = 'plans'; rbaRepaint();
@@ -84430,7 +84296,7 @@ function rbaDataDeskHtml(){
 function rbaQrManageHtml(){
   const list = rbQuickReplies();
   return `<div class="ra-card">${list.map((t,i)=>`<div class="ra-row"><div class="ra-grow ra-wrap">${escapeHtml(t)}</div><button type="button" class="ra-ib" data-rbqr="del" data-i="${i}" aria-label="Delete">✕</button></div>`).join('')}</div>
-    <div class="ra-card"><div class="ra-row"><textarea class="ra-in" id="rbaChatInput" rows="2" placeholder="Type a new quick reply"></textarea></div><div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rbqr="add">＋ Add quick reply</button></div></div>
+    <div class="ra-card"><div class="ra-row"><textarea class="ra-in" id="rbaChatInput" rows="2" placeholder="Type a new quick reply" aria-label="New quick reply"></textarea></div><div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rbqr="add">＋ Add quick reply</button></div></div>
     <p class="ra-foot">In a chat, tap ⚡ to send one of these in a single tap.</p>`;
 }
 Object.assign(RBA_ACT, {
@@ -84823,7 +84689,9 @@ function rbaDemoHtml(){
 RBA_SUBS.demo = 'Demo visitors';
 Object.assign(RBA_ACT, {
   demoCsv(){ const q = rbaDemoQ.trim().toLowerCase(), list = rbDemoPeople().filter(p => !q || (p.name + ' ' + p.email).toLowerCase().includes(q));
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rbDemoCsv(list)], { type:'text/csv' })); a.download = `RB_demo_visitors_${new Date().toISOString().slice(0,10)}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); toast('Demo visitors downloaded'); },
+    const name = `RB_demo_visitors_${new Date().toISOString().slice(0,10)}.csv`;
+    if(window.RBNative){ rbSaveFile(name, 'text/csv', rbDemoCsv(list)); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rbDemoCsv(list)], { type:'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); toast('Demo visitors downloaded'); },
   async demoCopy(){ const q = rbaDemoQ.trim().toLowerCase(), emails = rbDemoPeople().filter(p => p.email && (!q || (p.name + ' ' + p.email).toLowerCase().includes(q))).map(p => p.email).join(', ');
     try{ await navigator.clipboard.writeText(emails); toast('Emails copied'); }catch(e){ toast('Could not copy — use the CSV instead'); } },
 });
@@ -86733,7 +86601,7 @@ function adminSecData(){
     { ok: admins.length >= 1 && admins.length <= 2, t:`${admins.length} full Administrator account${admins.length === 1 ? '' : 's'}`, h:'Keep full Administrator access to one or two people; give everyone else Support or user access.', go:'users' },
     { ok: failed24.length < 10 && !hot.length, t: hot.length ? `Repeated failed sign-ins on ${hot.length} account${hot.length === 1 ? '' : 's'}` : `${failed24.length} failed sign-in${failed24.length === 1 ? '' : 's'} in 24 hours`, h:'Five or more failures on one account in a week can mean someone is guessing a password — ask the person to change it, or block the account.', go:'security' },
     { ok: !lockouts.length, t: lockouts.length ? `${lockouts.length} RB Admin MPIN lock-out${lockouts.length === 1 ? '' : 's'} in 30 days` : 'No RB Admin MPIN lock-outs in 30 days', h:'A lock-out means five wrong MPINs on the Administrator’s phone. If it was not you, change your password.', go:'security' },
-    { ok: !demoFlag, t: demoFlag ? `${demoFlag} suspicious demo visitor${demoFlag === 1 ? '' : 's'}` : 'No suspicious demo visitors', h:'Made-up names, throwaway emails or many visits a day. New ones are refused automatically (h68).', go:'' },
+    { ok: !demoFlag, t: demoFlag ? `${demoFlag} suspicious demo visitor${demoFlag === 1 ? '' : 's'}` : 'No suspicious demo visitors', h:'Made-up names, throwaway emails or many visits a day. New ones are refused automatically.', go:'' },
     { ok: errs < 3, t:`${errs} app error${errs === 1 ? '' : 's'} in the last hour`, h:'A burst of errors can mean an outage or someone probing the app. Open the Control room.', go:'control' },
     { ok: !rbPlatform.maintenance, t: rbPlatform.maintenance ? 'Maintenance mode is ON' : 'Maintenance mode is off', h:'Only turn it on while you fix something — users cannot work while it is on.', go:'control' },
   ];
@@ -86761,7 +86629,7 @@ function adminSecurityTab(){
       ${[...S.failed7, ...S.newDev, ...S.lockouts].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 40).map(row).join('') || `<tr><td colspan="5" class="muted" style="padding:14px">No failed sign-ins, new devices or lock-outs. ✓</td></tr>`}</table></div></div></section>
     <section class="panel"><div class="panel-head"><h2>Sensitive actions</h2><span class="muted" style="font-size:12px">role and plan changes, deletions, exports, emergency switches — last 30 days</span></div><div class="panel-body" style="padding:0"><div class="table-scroll"><table class="rb-card-table adm-tbl"><tr><th>When</th><th>What</th><th>By</th><th>On</th><th>Detail</th></tr>
       ${S.sens.slice(0, 60).map(row).join('') || `<tr><td colspan="5" class="muted" style="padding:14px">No sensitive actions in 30 days.</td></tr>`}</table></div></div></section>
-    <p class="muted ai-small">Also keep these up to date outside the app: publish the latest Firestore rules (h68) in Firebase, set App Check to Enforce, and install RB Admin 1.5 on your phone (screenshot block and phone checks).</p>`;
+    <p class="muted ai-small">Also keep these up to date outside the app: publish the latest Firestore rules in Firebase, set App Check to Enforce, and keep the RB Admin app on your phone up to date.</p>`;
 }
 
 /* ---------- Overview: platform pulse ---------- */
@@ -103061,8 +102929,8 @@ function rbaFbNew(){ return rbaFeedback().filter(t => t.status==='open'); }
 // feedback has its own screen, so it no longer counts as a support ticket
 rbaOpenTickets = (o => function(){ return o.apply(this, arguments).filter(t => t.type!=='feedback'); })(rbaOpenTickets);
 function rbaTicketsHtml(){
-  const f = rbaTicketFilter, list = rbaTickets().filter(t => t.type!=='feedback').filter(t=> f==='all' ? true : f==='open' ? (t.status==='open' || t.status==='in_progress') : t.status===f);
-  return `<div class="ra-chips">${[['open','Open'],['resolved','Resolved'],['all','All']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="ticketFilter" data-v="${v}">${l}</button>`).join('')}</div>`
+  const f = rbaTicketFilter, list = rbaTickets().filter(t => t.type!=='feedback').filter(t=> f==='escalated' ? t.escalated && t.status!=='resolved' && t.status!=='closed' : f==='all' ? true : f==='open' ? (t.status==='open' || t.status==='in_progress') : t.status===f);
+  return `<div class="ra-chips">${[['open','Open'],['escalated','Escalated'],['resolved','Resolved'],['all','All']].map(([v,l])=>`<button class="ra-chip ${f===v?'is-on':''}" data-rba="ticketFilter" data-v="${v}">${l}</button>`).join('')}</div>`
     + (list.length ? list.map(t=>{ const u = rbaUser(t.userId), who = (u&&u.name)||t.userName||'Unknown';
       return `<div class="ra-card ra-ticket" data-rba="ticket" data-v="${escapeAttr(t.id)}" role="button" tabindex="0">
         <div class="ra-head ra-mb0">${rbaAvatar(who)}<div class="ra-grow"><div class="ra-t">${escapeHtml(t.subject||'(no subject)')}</div><div class="ra-when">${escapeHtml(who)} · ${escapeHtml(rbaAgo(t.createdAt))}</div></div>${rbaStatusPill(t.status)}</div>
@@ -111527,7 +111395,7 @@ async function bkSeal(obj, k){
   const iv = crypto.getRandomValues(new Uint8Array(12)), ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData:new TextEncoder().encode(ENC_BACKUP_MAGIC + ':1') }, k.key, new TextEncoder().encode(JSON.stringify(obj)));
   return { format:ENC_BACKUP_MAGIC, version:1, kdf:'PBKDF2-SHA256', iterations:k.iter, cipher:'AES-256-GCM', createdAt:new Date().toISOString(), salt:k.salt, iv:b64FromBuf(iv.buffer), data:b64FromBuf(ct), ...(k.hint ? { hint:k.hint } : {}) };
 }
-function bkFile(text, name, type){ const u = URL.createObjectURL(new Blob([text], { type:type || 'application/octet-stream' })), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
+function bkFile(text, name, type){ if(window.RBNative) return rbSaveFile(name, 'application/json', text); const u = URL.createObjectURL(new Blob([text], { type:type || 'application/octet-stream' })), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
 function bkDone(cid){ try{ localStorage.setItem('rb_lastEncBackup_' + cid, new Date().toISOString()); }catch(e){} }
 async function bkDownload(k, btn){
   const old = btn ? btn.textContent : '', cid = currentCompany.id; if(btn){ btn.disabled = true; btn.textContent = 'Preparing…'; }
@@ -111594,7 +111462,7 @@ function bkAsk(title){
   });
 }
 async function bkExport(title, make, base){ // true: done · null: closed without a file · false: failed
-  const a = await bkAsk(title); if(!a) return null; try{ const o = await make(), day = new Date().toISOString().slice(0, 10); if(a.plain) bkFile(JSON.stringify(o, null, 2), `${base}-${day}.json`, 'application/json'); else bkFile(JSON.stringify(await encryptBackupEnvelope(o, a.pass)), `${base}-${day}.rbenc`); return true; }catch(e){ console.error(e); return false; }
+  const a = await bkAsk(title); if(!a) return null; try{ const o = await make(), day = new Date().toISOString().slice(0, 10); const r = a.plain ? await bkFile(JSON.stringify(o, null, 2), `${base}-${day}.json`, 'application/json') : await bkFile(JSON.stringify(await encryptBackupEnvelope(o, a.pass)), `${base}-${day}.rbenc`); return r===undefined || rbFileSaved(r) ? true : null; }catch(e){ console.error(e); return false; }
 }
 exportAllDataJSON = async function(){
   const r = await bkExport('Export all data', async () => { const [u, c] = await Promise.all([db.collection('users').get(), db.collection('companies').get()]); return { exportedAt:new Date().toISOString(), users:u.docs.map(d => d.data()), companies:c.docs.map(d => d.data()) }; }, 'reckoning-books-export');
@@ -111602,13 +111470,13 @@ exportAllDataJSON = async function(){
 };
 exportCompanyDataJSON = function(company){ return bkExport(`Export ${company.name || 'company'}`, async () => ({ exportedAt:new Date().toISOString(), company }), `${(company.name || 'company').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'company'}-export`); };
 function bkOpenExport(){
-  const i = document.createElement('input'); i.type = 'file'; i.accept = '.rbenc'; i.onchange = async () => {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = window.RBNative ? '*/*' : '.rbenc'; i.onchange = async () => {
     const f = i.files && i.files[0]; if(!f) return; let env = null; try{ env = JSON.parse(await f.text()); }catch(e){} if(!env || env.format!==ENC_BACKUP_MAGIC){ toast('This is not a locked file from this app.', { type:'error' }); return; }
     const b = document.createElement('div'); b.className = 'modal-overlay'; b.setAttribute('role', 'dialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-label', 'Open a locked file');
     b.innerHTML = `<form class="modal-card ss-card"><div class="panel-head"><h2>Open a locked file</h2><button type="button" class="btn secondary small" data-x aria-label="Close">✕</button></div><div class="panel-body bk-lock"><p class="muted bk-p">${escapeHtml(f.name)}${env.hint ? ` · Hint: ${escapeHtml(String(env.hint).slice(0, 80))}` : ''}</p><input type="password" name="p" placeholder="Password" aria-label="Password" autocomplete="off"><p class="vs-line is-bad" data-e hidden></p><div class="bk-acts"><button class="btn">Unlock and save as .json</button></div></div></form>`;
     document.body.appendChild(b); const g = b.querySelector('form'); g.p.focus(); b.addEventListener('click', e => { if(e.target===b || e.target.closest('[data-x]')) b.remove(); }); b.addEventListener('keydown', e => { if(e.key==='Escape'){ e.stopPropagation(); b.remove(); } });
     g.addEventListener('submit', async e => { e.preventDefault(); const er = b.querySelector('[data-e]'), wait = loginThrottleRemainingSec('backup:export'); er.hidden = false; if(wait > 0){ er.textContent = throttleMessage(wait); return; }
-      try{ const o = await decryptBackupEnvelope(env, g.p.value); loginThrottleClear('backup:export'); bkFile(JSON.stringify(o, null, 2), f.name.replace(/\.rbenc$/i, '') + '.json', 'application/json'); b.remove(); toast('Unlocked. The new file is not locked, so delete it when you are done.', { type:'success' }); }catch(x){ loginThrottleRecordFailure('backup:export'); er.textContent = 'Wrong password, or the file was changed.'; } });
+      try{ const o = await decryptBackupEnvelope(env, g.p.value); loginThrottleClear('backup:export'); if(!rbFileSaved(await bkFile(JSON.stringify(o, null, 2), f.name.replace(/(\.rbenc)?(\.json)?$/i, '') + '.json', 'application/json') || 'download')){ b.remove(); return; } b.remove(); toast('Unlocked. The new file is not locked, so delete it when you are done.', { type:'success' }); }catch(x){ loginThrottleRecordFailure('backup:export'); er.textContent = 'Wrong password, or the file was changed.'; } });
   }; i.click();
 }
 
@@ -112044,12 +111912,14 @@ const AP_OPS = {
   msg: ['💬', 'Send a message', 'admin', () => `<textarea id="apText" rows="4" maxlength="2000" placeholder="Hello {name}, …"></textarea><p class="ap-muted">Each person gets it in their own chat with the Administrator. {name} becomes their first name.</p>`,
     async u => { if(u.role === 'admin') return 'left as is'; await apSend(diAdminThreadId(u.id), 'admin', u.id, apBox.f.text.replace(/\{name\}/g, String(u.name || '').split(' ')[0] || 'there')); }, () => { const text = apVal('apText').trim(); return text ? { text } : 'Write the message first.'; }],
   out: ['🚪', 'Sign out everywhere', 'admin', () => `<p>They must sign in again on every device. Useful after a lost phone or a shared password.</p>`, async u => { await adminForceLogoutUser(u); }],
-  pw: ['🔑', 'Send a password email', '', () => `<p>Each person gets an email with a link to choose a new password.</p>`, async u => { if(!u.email) return 'no email'; await fbAuth.sendPasswordResetEmail(u.email, { url: signupLinkUrl(), handleCodeInApp: true }); await logAudit('password_reset_sent', `Sent a password reset email to ${u.email}`, u.id, u.name); }],
+  pw: ['🔑', 'Send a password email', '', () => `<p>Each person gets an email with a link to choose a new password.</p>`, async u => { if(!u.email) return 'no email'; const r = await adminSendReset(u); if(!r.ok) return r.msg; }],
   feat: ['⭐', 'Feature access', '', () => `<div class="ap-row"><label><input type="radio" name="apFm" value="add" checked> Give</label><label><input type="radio" name="apFm" value="del"> Take away</label><label><input type="radio" name="apFm" value="same"> Make exactly this</label>${apPeople().some(p => p.featureOverrides && Object.values(p.featureOverrides).some(Boolean)) ? `<label>Copy from <select id="apCopy"><option value="">—</option>${apPeople().filter(p => p.featureOverrides && Object.values(p.featureOverrides).some(Boolean)).map(p => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('')}</select></label>` : ''}</div><div class="ap-checks">${Object.entries(OVERRIDABLE_FEATURE_LABELS).map(([k, l]) => `<label><input type="checkbox" value="${k}" class="ap-fk" ${apBox.ids.length === 1 && ((apFind(apBox.ids[0]) || {}).featureOverrides || {})[k] ? 'checked' : ''}> ${escapeHtml(l)}</label>`).join('')}</div><p class="ap-muted">These features open for the person whatever their plan is.</p>`,
     async u => { const cur = { ...(u.featureOverrides || {}) }, { keys, mode } = apBox.f; if(mode === 'same') Object.keys(OVERRIDABLE_FEATURE_LABELS).forEach(k => { cur[k] = keys.includes(k); }); else keys.forEach(k => { cur[k] = mode === 'add'; }); await db.collection('users').doc(u.id).set({ featureOverrides: cur }, { merge:true }); u.featureOverrides = cur; await logAudit('feature_override_updated', `Feature access: ${Object.keys(cur).filter(k => cur[k]).map(k => OVERRIDABLE_FEATURE_LABELS[k] || k).join(', ') || 'none'}`, u.id, u.name); },
     () => { const keys = [...document.querySelectorAll('.ap-fk:checked')].map(x => x.value), mode = (document.querySelector('[name=apFm]:checked') || {}).value || 'add'; return keys.length || mode === 'same' ? { keys, mode } : 'Tick at least one feature.'; }],
   block: ['⛔', 'Block', '', () => `<p>They cannot sign in until you unblock them. Their books stay safe.</p>`, async u => { if(u.role === 'admin' || u.protected) return 'left as is'; if(u.blocked) return 'already blocked'; await apBlock(u, true); }],
   unblock: ['✅', 'Unblock', '', () => `<p>They can sign in again.</p>`, async u => { if(!u.blocked) return 'not blocked'; await apBlock(u, false); }],
+  del: ['🗑', 'Delete accounts', 'admin', () => `<p>This deletes each account and <b>every company it owns</b>. It cannot be undone.</p><label>Type DELETE to confirm <input id="apDel" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><p class="ap-muted">Administrators and protected accounts are left as they are.</p>`,
+  async u => { const r = await adminDeleteAccountFull(u.id, '', { note:' (bulk action)' }); if(!r.ok) return r.msg; }, () => apVal('apDel').trim().toUpperCase() === 'DELETE' ? {} : 'Type DELETE to confirm.']
 };
 async function apSend(tid, type, gid, text, all){ // a message that could not be sent stays in the chat with "Retry", and counts as not sent here
   const bad = () => (diMessages[tid] || []).filter(m => m._status === 'failed').length, was = bad();
@@ -112061,7 +111931,7 @@ AP_VIEWS.bulk = b => {
   const n = b.ids.length, who = `${n} ${n === 1 ? 'person' : 'people'}`, op = b.op && AP_OPS[b.op];
   if(b.done) return { title:'Done', sub:op[1], body:`<p class="ap-big">${b.done.ok} of ${n} done.</p>${b.done.skip.length ? `<h3>Not changed</h3><ul class="ap-list">${b.done.skip.map(x => `<li><div><b>${escapeHtml(x[0])}</b><em>${escapeHtml(x[1])}</em></div></li>`).join('')}</ul>` : ''}`, foot:`<button type="button" class="btn" data-ap="close">Close</button>` };
   return { title: op ? op[1] : `What do you want to do for ${who}?`, sub: apNames(b.ids), body: op ? `<div class="ap-form" id="apForm">${op[3]()}</div>${b.err ? `<p class="ap-err" role="alert">${escapeHtml(b.err)}</p>` : ''}<p class="ap-prog" id="apProg" aria-live="polite"></p>` : `<div class="ap-ops">${Object.entries(AP_OPS).filter(([, x]) => !x[2] || x[2] === apRole()).map(([k, x]) => `<button type="button" data-ap="op" data-k="${k}"><span aria-hidden="true">${x[0]}</span>${x[1]}</button>`).join('')}${apRole() === 'support' ? '<button type="button" data-ap="access"><span aria-hidden="true">🔐</span>Set access</button>' : ''}<button type="button" data-ap="csv-people"><span aria-hidden="true">⬇</span>Download list</button></div>`,
-    foot: op ? `<button type="button" class="btn secondary" data-ap="${b.one ? 'back' : 'op'}">Back</button><button type="button" class="btn${b.op === 'block' ? ' danger' : ''}" data-ap="run">${op[1]}${n > 1 ? ` · ${who}` : ''}</button>` : '' };
+    foot: op ? `<button type="button" class="btn secondary" data-ap="${b.one ? 'back' : 'op'}">Back</button><button type="button" class="btn${b.op === 'block' || b.op === 'del' ? ' danger' : ''}" data-ap="run">${op[1]}${n > 1 ? ` · ${who}` : ''}</button>` : '' };
 };
 async function apRun(){
   const b = apBox, op = AP_OPS[b.op]; if(apBusy || !op || (op[2] && op[2] !== apRole())) return;
@@ -142944,6 +142814,532 @@ function lwWord(s){ const i = { ta:1, hi:2, ar:1, ru:2 }[rbLang]; if(!i || typeo
 gvWord = (o => function(s){ const w = o.apply(this, arguments) || lwWord(s); return w && lawEn && String(s).length > 14 ? `${w} [${s}]` : w; })(gvWord);
 rbTrOne = (o => function(s){ return o.apply(this, arguments) || (rbLang==='en' ? null : lwWord(String(s).replace(/\s+/g, ' ').trim()) || null); })(rbTrOne);
 /* h178-end */
+
+/* ======================= h179: one Administrator, two screens =======================
+   Every Administrator action has ONE function here. The web Admin Panel and the RB Admin phone app both call it,
+   so the checks, the audit log text and the result are the same on both. Each returns { ok, msg, … }. */
+function adminErr(what, e){ return { ok:false, msg: `${what} — ${(e && (e.code || e.message)) || 'unknown error'}` }; }
+function adminMay(){ return typeof isFullAdmin === 'function' && isFullAdmin(); }
+const ADMIN_NO = { ok:false, msg:'Only a full Administrator can do this.' };
+async function adminReadUsers(){ const s = await db.collection('users').get(); users = s.docs.map(d => ({ ...d.data(), id: d.data().id || d.id })); return users; }
+// Companies read now, or an error. Never an old list that looks new.
+async function adminFreshCompanies(){ if(Array.isArray(companies)) companies.__fresh = 0; return teamAllCompanies(); }
+async function adminOwnedFresh(uids){
+  try{ const l = await adminFreshCompanies(); return l.filter(c => uids.includes(c.ownerId)); }
+  catch(e){ toast('Nothing was deleted: their companies could not be read. Check the internet connection and try again.', { type:'error' }); return null; }
+}
+function adminDeleteText(list, owned){
+  const n = owned.length, cos = `${n} compan${n === 1 ? 'y' : 'ies'}`, names = owned.slice(0, 5).map(c => c.name || 'Untitled').join(', ') + (n > 5 ? ` and ${n - 5} more` : '');
+  return list.length === 1 ? `Delete the account “${list[0].name || list[0].username}” (@${list[0].username})?\n\n${n ? `This also deletes the ${cos} they own: ${names}.` : 'They own no companies.'}\n\nThis cannot be undone.`
+    : `Delete ${list.length} accounts?\n\n${n ? `This also deletes the ${cos} they own: ${names}.` : 'They own no companies.'}\n\nThis cannot be undone.`;
+}
+// The same change for many people: one failure never hides the others.
+async function adminEach(ids, fn){
+  const r = { ok:0, skip:[] };
+  for(const id of ids){
+    const u = (users || []).find(x => x.id === id); if(!u){ r.skip.push([id, 'not found']); continue; }
+    try{ const why = await fn(u); if(typeof why === 'string') r.skip.push([u.name || u.username || id, why]); else r.ok++; }
+    catch(e){ r.skip.push([u.name || u.username || id, (e && (e.code || e.message)) || 'could not be saved']); }
+  }
+  return r;
+}
+function adminEachDone(op, ids, r, text){
+  if(!r.skip.length){ toast(text, { type:'success' }); return; }
+  apBox = { kind:'bulk', ids: ids.slice(), op, done: r }; apPaint();
+}
+
+/* ---------- people ---------- */
+// The address a person signs in with. A changed profile email does not change it.
+async function adminSignInEmail(u){
+  const k = String(u.usernameLower || u.username || '').toLowerCase(); if(!k) return u.email || '';
+  try{ const d = await db.collection('usernames').doc(k).get(), x = d.exists ? d.data() : null; if(x && x.email && (!x.uid || x.uid === u.id)) return x.email; }catch(e){}
+  return u.email || '';
+}
+function adminProfileProblem(u, d){
+  if(!d.name || !d.mobile || !d.email) return 'Name, mobile and email are all required';
+  const p = phoneProblem(d.mobile); if(p) return p;
+  if(!isValidEmail(d.email)) return 'Please enter a valid email address';
+  const other = d.email.toLowerCase() !== String(u.email || '').toLowerCase() && (users || []).find(x => x.id !== u.id && String(x.email || '').toLowerCase() === d.email.toLowerCase());
+  return other ? `That email is already used by @${other.username}` : '';
+}
+async function adminSaveProfile(u, d){
+  if(!adminMay()) return ADMIN_NO;
+  const v = { name:String(d.name || '').trim(), mobile:String(d.mobile || '').trim(), email:String(d.email || '').trim() }, bad = adminProfileProblem(u, v); if(bad) return { ok:false, msg:bad };
+  try{
+    await db.collection('users').doc(u.id).set(v, { merge:true });
+    Object.assign(u, v); await logAudit('profile_edited', 'Updated profile details', u.id, u.name);
+    return { ok:true };
+  }catch(e){ return adminErr('Could not save that profile', e); }
+}
+async function adminSendReset(u){
+  const email = await adminSignInEmail(u); if(!email) return { ok:false, msg:'This account has no email address.' };
+  try{
+    await fbAuth.sendPasswordResetEmail(email, { url: signupLinkUrl(), handleCodeInApp: true });
+    await logAudit('password_reset_sent', `Sent a password reset email to ${email}`, u.id, u.name);
+    return { ok:true, email };
+  }catch(e){ return adminErr('Could not send the reset email', e); }
+}
+async function adminSaveOverrides(u, overrides){
+  if(!adminMay()) return ADMIN_NO;
+  try{
+    await db.collection('users').doc(u.id).set({ featureOverrides: overrides }, { merge:true });
+    u.featureOverrides = overrides;
+    const on = Object.keys(overrides).filter(k => overrides[k]).map(k => OVERRIDABLE_FEATURE_LABELS[k] || k);
+    await logAudit('feature_override_updated', on.length ? `Granted: ${on.join(', ')}` : 'Cleared all overrides', u.id, u.name);
+    return { ok:true };
+  }catch(e){ return adminErr('Could not save feature overrides', e); }
+}
+function adminAddUserProblem(d){
+  if(!d.name) return 'Please enter a name.';
+  if(!isValidUsername(d.username)) return 'Username can only contain letters, numbers, dots, dashes and underscores.';
+  if(!isValidEmail(d.email)) return 'Please enter a valid email address.';
+  const p = phoneProblem(d.mobile); if(p) return p;
+  const w = passwordProblemMessage(d.password, { username:d.username, name:d.name, email:d.email }); if(w || !d.password) return w || 'Please enter a password.';
+  const had = (users || []).find(u => String(u.email || '').toLowerCase() === d.email.toLowerCase());
+  return had ? `An account with this email already exists — used by @${had.username} (${had.name}). Use “Reset Password” on that account if they need a new password, or use a different email.` : '';
+}
+async function adminAddUser(d){
+  if(!adminMay()) return ADMIN_NO;
+  const bad = adminAddUserProblem(d); if(bad) return { ok:false, msg:bad };
+  try{
+    if((await db.collection('usernames').doc(d.username.toLowerCase()).get()).exists) return { ok:false, msg:'That username is already taken.' };
+    const profile = await adminCreateUserAccount(d); users.push(profile);
+    await logAudit('account_created', `Created account @${d.username} (${d.email}) via Admin Panel`, profile.id, profile.name);
+    return { ok:true, profile };
+  }catch(e){
+    return { ok:false, msg: e && e.code === 'auth/email-already-in-use' ? 'A sign-in with this email already exists. If the account was deleted here before, its sign-in is still in Firebase Authentication: remove it there, or use a different email.' : authErrorMessage(e, true) };
+  }
+}
+
+/* ---------- companies ---------- */
+async function adminDeleteOrphan(cid, name){
+  if(!adminMay()) return false;
+  try{ await Promise.all([adminReadUsers(), adminFreshCompanies()]); }
+  catch(e){ toast('Nothing was deleted: the accounts could not be read. Check the internet connection and try again.', { type:'error' }); return false; }
+  if(!findOrphanedCompanies().some(c => c.id === cid)){ toast('This company has an owner now, or it is already gone. Nothing was deleted.'); return true; }
+  const ok = await deleteCompanyById(cid); if(ok) logAudit('orphan_deleted', `Deleted orphaned company "${name}"`, cid, name); return ok;
+}
+async function adminDeleteCompany(c){
+  if(!adminMay()) return false;
+  const ok = await deleteCompanyById(c.id); if(ok) logAudit('company_deleted', `Deleted company "${c.name || 'Untitled'}"`, c.id, c.name || 'Untitled'); return ok;
+}
+async function adminViewCompany(c){
+  if(!adminMay()) return;
+  logAudit('company_viewed', `Opened "${c.name || 'Untitled'}" in read-only View mode`, c.id, c.name || 'Untitled');
+  if(RBA_MODE){ rbaSheet = null; rbaFull = true; } modal = null;
+  await enterCompanyApp(JSON.parse(JSON.stringify(c)), { adminViewOnly:true, retry:() => adminViewCompany(c) });
+}
+
+/* ---------- website and switches ---------- */
+async function adminSaveAnnouncement(message, active){
+  if(!adminMay()) return ADMIN_NO;
+  if(active && !message) return { ok:false, msg:'Write the message before you turn the banner on.' };
+  try{
+    await db.collection('settings').doc('announcement').set({ message, active, updatedAt: new Date().toISOString() }, { merge:true });
+    announcement = { message, active, list: (announcement && announcement.list) || [] }; announcementDraft = { message, active }; announcementDismissed = false;
+    await logAudit('announcement_updated', active ? `Set banner: "${message}"` : 'Turned banner off');
+    return { ok:true };
+  }catch(e){ return adminErr('Could not save the announcement', e); }
+}
+const ADMIN_FLAGS = [['inventoryRequiresPaid','Inventory'],['importRequiresPaid','Import'],['reconcileRequiresPaid','Reconcile'],['gstRequiresPaid','GST'],['assetsRequiresPaid','Assets'],['partiesRequiresPaid','Parties'],['ordersRequiresPaid','Orders'],['payrollRequiresPaid','Payroll'],['posRequiresPaid','POS']];
+async function adminSaveFlags(f){
+  if(!adminMay()) return ADMIN_NO;
+  try{
+    await db.collection('settings').doc('featureFlags').set({ ...f, updatedAt: new Date().toISOString() }, { merge:true });
+    featureFlags = { ...featureFlags, ...f }; featureFlagsDraft = { ...featureFlags };
+    await logAudit('feature_flags_updated', ADMIN_FLAGS.map(([k, l]) => `${l}:${f[k] ? 'paid-only' : 'open'}`).join(' ') + ` Pro locks:${PRO_FLAGS.filter(x => f[x.flag]).length}`);
+    return { ok:true };
+  }catch(e){ return adminErr('Could not save feature flags', e); }
+}
+function adminNewsletterCsv(list){
+  downloadCSV(['Email','Signed up','Source'], list.map(s => [s.email || '', s.createdAt || '', s.source || '']), `newsletter_signups_${new Date().toISOString().slice(0, 10)}.csv`);
+}
+
+/* ---------- a seat request becomes seats ---------- */
+function adminSeatTicket(t){ return !!t && (t.type === 'seat_increase' || /seat limit increase request/i.test(t.subject || '')); }
+async function adminProvisionTicket(t, n){
+  if(!adminMay()) return ADMIN_NO;
+  const uid = t.targetUserId || t.userId; if(!uid) return { ok:false, msg:'This ticket has no account to provision.' };
+  const u = (users || []).find(x => x.id === uid); if(!u) return { ok:false, msg:'Could not find that account anymore — it may have been deleted.' };
+  if(String(n == null ? '' : n).trim() === '' || !Number.isFinite(Number(n))) return { ok:false, msg:'Type the number of seats.' };
+  n = Math.max(0, Math.min(500, Math.round(Number(n))));
+  const was = Number(u.groupUserLimit) || (t.currentLimit != null ? Number(t.currentLimit) : 3), verb = n > was ? 'raised' : n < was ? 'lowered' : 'kept', now = new Date().toISOString();
+  try{
+    await db.collection('users').doc(uid).set({ groupUserLimit: n }, { merge:true }); u.groupUserLimit = n;
+    const upd = { status:'resolved', provisioned:true, provisionedAt:now, provisionedLimit:n, adminNote: t.adminNote || `Provisioned — seat limit ${verb} to ${n}.`, updatedAt:now, seenByUser:false };
+    await db.collection('supportTickets').doc(t.id).set(upd, { merge:true }); Object.assign(t, upd);
+    await logAudit('group_limit_changed', `Provisioned ${u.name}'s group user limit to ${n} (${verb}) from a seat ticket`, uid, u.name);
+    return { ok:true, n, verb };
+  }catch(e){ return adminErr('Could not provision that seat', e); }
+}
+
+/* ---------- files: say "saved" only when they are ---------- */
+function rbFileSaved(how){ return how === 'download' || how === 'native'; }
+let rbSaveWait = null;
+window.rbNativeSaved = function(ok, name, why){ const w = rbSaveWait; rbSaveWait = null; if(w) w(ok ? 'native' : 'failed'); };
+const RB_SAVE_OLD = /^(text\/csv|application\/pdf|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet)$/;
+async function rbNativeSave(name, mime, blob){
+  const N = window.RBNative, m = String(mime || blob.type || '').split(';')[0].trim().toLowerCase();
+  if(typeof N.saveFile !== 'function'){ toast('Update RB Admin to version 1.2 or newer to save files on this phone — or export from the web Admin Panel.', { type:'error' }); return 'old-app'; }
+  const knows = typeof N.canSave === 'function';
+  if(knows ? !N.canSave(m) : !RB_SAVE_OLD.test(m)){
+    toast(knows ? 'This phone app cannot save this kind of file. Export it from the web Admin Panel.' : 'This version of RB Admin can only save CSV, Excel and PDF files. Install RB Admin 1.9, or export from the web Admin Panel.', { type:'error' }); return 'refused';
+  }
+  let b64; try{ b64 = await new Promise((done, no) => { const r = new FileReader(); r.onload = () => done(String(r.result).split(',')[1] || ''); r.onerror = no; r.readAsDataURL(blob); }); }
+  catch(e){ toast('Could not prepare the file', { type:'error' }); return 'failed'; }
+  if(!knows){ N.saveFile(name, m, b64); return 'native'; } // 1.8 and older never report back
+  if(rbSaveWait) rbSaveWait('failed');
+  return new Promise(done => {
+    const end = how => { clearTimeout(t); if(rbSaveWait === end) rbSaveWait = null; done(how); };
+    const t = setTimeout(() => { toast('The phone did not confirm that the file was saved. Look in Downloads › RB Admin.', { type:'error' }); end('failed'); }, 60000);
+    rbSaveWait = end;
+    try{ N.saveFile(name, m, b64); }catch(e){ toast('Could not save the file', { type:'error' }); end('failed'); }
+  });
+}
+
+/* ---------- on the phone, the strongest actions ask for the MPIN again ---------- */
+const ADMIN_DESK_STEP = { export:'export a person’s data', 'export-pick':'export a person’s data', delete:'delete an account', move:'move a company', freeze:'freeze or unfreeze a company' };
+rbDeskAct = (o => function(a, b, from){ const me = this, args = arguments, what = RBA_MODE && ADMIN_DESK_STEP[a]; return what ? rbaStepUp(what, () => o.apply(me, args)) : o.apply(me, args); })(rbDeskAct);
+rbSwitchAct = (o => function(key){ const me = this, args = arguments; return RBA_MODE && key !== 'msg' ? rbaStepUp('change an emergency switch', () => o.apply(me, args)) : o.apply(me, args); })(rbSwitchAct);
+
+/* ---------- delete many people, on both screens ---------- */
+/* ======================= h179: the Admin Panel's screens in the RB Admin phone app =======================
+   Companies, Analytics, Newsletter, Settings and Data & errors are real phone screens now, and a person's sheet has every
+   tool the web panel has. All of them call the shared functions above. */
+const a24 = { cos:'', cosAt:0, coQ:'', coF:'all', coN:40, nl:'', nlQ:'', range:30, errQ:'', find:'', busy:'', msg:'', move:'' };
+const A24_SUBS = { companies:'Companies', analytics:'Analytics', newsletter:'Newsletter', settings:'Settings', upkeep:'Data & errors' };
+Object.assign(RBA_SUBS, A24_SUBS);
+const a24Row = (act, v, ic, tone, t, s, o) => rbaMoreRow({ act, v, ic, tone, t, s, ...(o || {}) });
+const a24Kv = rows => `<dl class="ra-kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+function a24Sheet(title, lead, inner){ return `<div class="ra-scrim" data-rba="scrim"><div class="ra-sheet" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}"><div class="ra-grab"></div><div class="ra-head"><div class="ra-grow"><h2>${escapeHtml(title)}</h2>${lead ? `<p class="ra-lead">${escapeHtml(lead)}</p>` : ''}</div><button class="ra-ib ra-x" data-rba="closeSheet" aria-label="Close">${RBA_ICON.close}</button></div>${inner}</div></div>`; }
+function a24Open(kind, id){ a24.msg = ''; rbaSheet = { kind, id, back: rbaSheet && !/^a24/.test(rbaSheet.kind) ? rbaSheet : null }; rbaRepaint(); }
+const a24Id = id => document.getElementById(id);
+const a24Val = id => ((a24Id(id) || {}).value || '').trim();
+const a24Err = () => a24.msg ? `<div class="ra-hint bad" role="alert">${escapeHtml(a24.msg)}</div>` : '';
+// Companies are read when a screen needs them: they hold whole books, so the phone does not read them every minute.
+async function a24Cos(force){
+  if(a24.cos === 'load' || (!force && a24.cos === 'ok' && Date.now() - a24.cosAt < 300000)) return;
+  a24.cos = 'load'; rbaRepaint();
+  try{ await adminFreshCompanies(); a24.cos = 'ok'; a24.cosAt = Date.now(); }catch(e){ a24.cos = 'err'; }
+  rbaRepaint();
+}
+function a24CosWait(){
+  if(!a24.cos) setTimeout(a24Cos, 0);
+  if(a24.cos === 'err') return '<div class="ra-empty" role="alert"><b>Companies could not be read</b>Check the internet connection, then try again.<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24CosLoad">Try again</button></div></div>';
+  return a24.cosAt ? '' : '<div class="ra-empty" role="status">Reading the companies…</div>';
+}
+const a24Cols = () => (Array.isArray(companies) ? companies : []).filter(c => c && c.id);
+
+/* ---------- Companies ---------- */
+function a24CoList(){
+  const q = a24.coQ.trim().toLowerCase(), f = a24.coF, lost = new Set(findOrphanedCompanies().map(c => c.id));
+  return a24Cols().filter(c => {
+    const n = Array.isArray(c.vouchers) ? c.vouchers.length : 0;
+    if((f === 'active' && !n) || (f === 'empty' && n) || (f === 'orphaned' && !lost.has(c.id)) || (f === 'frozen' && !c.frozen)) return false;
+    return !q || [c.name, ownerLabelFor(c), c.id].some(x => String(x || '').toLowerCase().includes(q));
+  }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+function a24CompaniesHtml(){
+  const wait = a24CosWait(); if(wait) return wait;
+  const l = a24CoList(), all = a24Cols().length, lost = new Set(findOrphanedCompanies().map(c => c.id));
+  return `<input class="ra-search" type="search" id="a24CoQ" placeholder="Search company or owner" value="${escapeAttr(a24.coQ)}" aria-label="Search companies" autocomplete="off">
+    <div class="ra-chips">${[['all','All'],['active','With vouchers'],['empty','No vouchers'],['orphaned',`No owner${lost.size ? ` (${lost.size})` : ''}`],['frozen','Frozen']].map(([v, t]) => `<button type="button" class="ra-chip ${a24.coF === v ? 'is-on' : ''}" data-rba="a24CoF" data-v="${v}" aria-pressed="${a24.coF === v}">${t}</button>`).join('')}</div>
+    <div class="ra-aud-bar"><span>${l.length} of ${all} compan${all === 1 ? 'y' : 'ies'}</span><span class="ra-grow"></span><button type="button" class="ra-b ra-b-sm" data-rba="a24CosLoad">${a24.cos === 'load' ? 'Reading…' : 'Read again'}</button><button type="button" class="ra-b ra-b-sm" data-rba="a24CosCsv">Save CSV</button></div>
+    ${l.length ? `<div class="ra-card">${l.slice(0, a24.coN).map(c => `<div class="ra-row" data-rba="a24Co" data-v="${escapeAttr(c.id)}" role="button" tabindex="0"><span class="ra-ic gold">${RBA_ICON.building}</span><div class="ra-grow"><div class="ra-t">${escapeHtml(c.name || 'Untitled')}</div><div class="ra-s">${escapeHtml(ownerLabelFor(c))} · ${(c.vouchers || []).length} voucher${(c.vouchers || []).length === 1 ? '' : 's'}</div>${lost.has(c.id) || c.frozen ? `<div class="ra-pills">${lost.has(c.id) ? '<span class="ra-pill a">No owner</span>' : ''}${c.frozen ? '<span class="ra-pill b">Frozen</span>' : ''}</div>` : ''}</div></div>`).join('')}</div>${l.length > a24.coN ? '<div class="ra-acts"><button type="button" class="ra-b" data-rba="a24CoMore">Show more</button></div>' : ''}` : '<div class="ra-empty">No company matches.</div>'}`;
+}
+function a24CoSheet(s){
+  const c = a24Cols().find(x => x.id === s.id); if(!c) return a24Sheet('Company not found', 'It may have been deleted.', '');
+  const id = escapeAttr(c.id), demo = isSharedDemoId(c.id), owner = (users || []).find(u => u.id === c.ownerId), last = companyLastActivity(c);
+  const people = (users || []).filter(u => u.id !== c.ownerId).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  return a24Sheet(c.name || 'Untitled', demo ? 'Shared demo company' : '', `<div class="ra-card">${a24Kv([['Owner', owner ? `<button type="button" class="ra-link" data-rba="user" data-v="${escapeAttr(owner.id)}">${escapeHtml(owner.name || owner.username)}</button>` : escapeHtml(ownerLabelFor(c))], ['Vouchers', (c.vouchers || []).length], ['Ledgers', (c.ledgers || []).length], ['Last voucher', escapeHtml(last ? subDate(last) : 'None yet')], ['Size', fmtBytes(companyStorageBytes(c))], ['Team', `${(c.teamMemberIds || []).length} ${(c.teamMemberIds || []).length === 1 ? 'person' : 'people'} with Team Access`], ['State', c.frozen ? 'Frozen: read-only for everyone but you' : 'Open as normal']])}</div>
+    <div class="ra-card ra-list">${a24Row('a24CoView', id, 'open', 'green', 'Open the books', 'Read-only. This is written in the audit log')}${a24Row('a24CoExport', id, 'copy', 'blue', 'Export this company', 'All its books in one file')}${demo ? '' : a24Row('a24CoFreeze', id, 'shield', 'violet', c.frozen ? 'Unfreeze' : 'Freeze', c.frozen ? 'People can post entries again' : 'Nobody but you can change it')}</div>
+    ${demo ? '' : `${rbaSec('Give it to another owner')}<div class="ra-card"><label class="ra-f ra-m0"><span>New owner</span><select class="ra-in" id="a24CoTo"><option value="">Choose a person…</option>${people.map(u => `<option value="${escapeAttr(u.id)}">${escapeHtml(u.name || u.username)} (@${escapeHtml(u.username || '')})</option>`).join('')}</select></label><div class="ra-acts"><button type="button" class="ra-b" data-rba="a24CoMove" data-v="${id}">Move company</button></div></div>
+    <div class="ra-acts"><button type="button" class="ra-b ra-dan" data-rba="a24CoDel" data-v="${id}">Delete this company</button></div>`}`);
+}
+
+/* ---------- a person ---------- */
+function a24PersonRows(u){
+  const id = escapeAttr(u.id), self = u.id === currentUser.id, keep = self || u.protected || u.role === 'admin', n = a24.cosAt ? a24Cols().filter(c => c.ownerId === u.id).length : -1, on = Object.values(u.featureOverrides || {}).filter(Boolean).length;
+  return `${rbaSec('Account tools')}<div class="ra-card ra-list">
+    ${a24Row('a24Edit', id, 'users', 'blue', 'Edit details', 'Name, mobile and contact email')}
+    ${a24Row('a24Reset', id, 'mail', 'violet', 'Send a password email', 'A link to choose a new password')}
+    ${u.role === 'admin' ? '' : a24Row('a24Feat', id, 'check', 'green', 'Feature access', on ? `${on} extra feature${on === 1 ? '' : 's'} open for this person` : 'Open a Pro feature for this person only')}
+    ${a24Row('a24PCos', id, 'building', 'gold', 'Their companies', n < 0 ? 'Companies they own' : n ? `${n} compan${n === 1 ? 'y' : 'ies'}` : 'None')}
+    ${u.role === 'support' ? a24Row('a24Group', id, 'users', 'green', 'Their group', 'Everyone this Support admin looks after') : ''}
+    <button type="button" class="ra-mrow" data-rbdesk="export" data-u="${id}"><span class="ra-ic gray">${RBA_ICON.copy}</span><span class="ra-grow"><b>Export their data</b><small>Account and companies in one file</small></span><span class="ra-chev">${RBA_ICON.chev}</span></button></div>
+    ${keep ? (self ? '' : '<p class="ra-hint ra-pad">This account is protected and cannot be deleted here.</p>') : `<div class="ra-acts"><button type="button" class="ra-b ra-dan" data-rbdesk="delete" data-u="${id}">Delete this account</button></div>`}`;
+}
+const a24In = (id, label, v, extra) => `<label class="ra-f"><span>${label}</span><input class="ra-in" id="${id}" value="${escapeAttr(v || '')}" autocomplete="off" ${extra || ''}></label>`;
+function a24EditSheet(s){
+  const u = rbaUser(s.id); if(!u) return a24Sheet('Account not found', 'It may have been deleted.', '');
+  return a24Sheet('Edit details', '@' + (u.username || ''), `<div class="ra-card">${a24In('a24EName', 'Name', u.name)}<div class="ra-f"><span>Mobile</span>${phoneInputHtml('a24EMob', u.mobile, { label:'Mobile', required:true })}</div>${a24In('a24EMail', 'Contact email', u.email, 'type="email" inputmode="email"')}<p class="ra-hint">They keep signing in with the email the account was created with. Changing this one does not change their sign-in.</p>${a24Err()}<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24EditSave" data-v="${escapeAttr(u.id)}" ${a24.busy ? 'disabled' : ''}>${a24.busy === 'edit' ? 'Saving…' : 'Save details'}</button></div></div>`);
+}
+function a24AddSheet(){
+  const d = adminAddUserDraft;
+  return a24Sheet('Add a user', 'They can sign in straight away with the details you set.', `<div class="ra-card">${a24In('a24AName', 'Name', d.name)}${a24In('a24AUser', 'Username', d.username, 'autocapitalize="none" spellcheck="false"')}${a24In('a24AMail', 'Email', d.email, 'type="email" inputmode="email"')}<div class="ra-f"><span>Mobile</span>${phoneInputHtml('a24AMob', d.mobile, { label:'Mobile', required:true })}</div>${a24In('a24APass', 'Password', d.password, 'type="text" autocapitalize="none" spellcheck="false"')}<p class="ra-hint">Tell them this password yourself. They can change it later.</p>${a24Err()}<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24AddSave" ${a24.busy ? 'disabled' : ''}>${a24.busy === 'add' ? 'Creating…' : 'Create user'}</button></div></div>`);
+}
+const a24Tog = (id, label, on, sub, list) => `<label class="ra-mrow ra-mrow-flat ${list ? 'a24-tg' : ''}"><span class="ra-grow"><b>${escapeHtml(label)}</b>${sub ? `<small>${escapeHtml(sub)}</small>` : ''}</span><input type="checkbox" class="ra-tg" id="${id}" ${on ? 'checked' : ''} aria-label="${escapeAttr(label)}"></label>`;
+function a24FeatSheet(s){
+  const u = rbaUser(s.id); if(!u) return a24Sheet('Account not found', 'It may have been deleted.', '');
+  return a24Sheet('Feature access', `${u.name || u.username} · ${planLabel(u)}`, `<p class="ra-hint ra-pad">A feature you turn on here works for this person on any plan. Everyone else keeps the normal locks.</p><div class="ra-card ra-list">${Object.keys(OVERRIDABLE_FEATURE_LABELS).map(k => a24Tog('a24O_' + k, OVERRIDABLE_FEATURE_LABELS[k], u.featureOverrides && u.featureOverrides[k], '', 1)).join('')}</div><div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24FeatSave" data-v="${escapeAttr(u.id)}">Save feature access</button></div>`);
+}
+function a24PCosSheet(s){
+  const u = rbaUser(s.id) || {}, wait = a24CosWait(), l = wait ? [] : a24Cols().filter(c => c.ownerId === s.id), t = wait ? [] : rbCompaniesOf(s.id, a24Cols()).filter(c => c.ownerId !== s.id);
+  const rows = x => `<div class="ra-card">${x.map(c => `<div class="ra-row" data-rba="a24Co" data-v="${escapeAttr(c.id)}" role="button" tabindex="0"><div class="ra-grow"><div class="ra-t">${escapeHtml(c.name || 'Untitled')}</div><div class="ra-s">${(c.vouchers || []).length} voucher${(c.vouchers || []).length === 1 ? '' : 's'} · ${fmtBytes(companyStorageBytes(c))}</div></div></div>`).join('')}</div>`;
+  return a24Sheet('Their companies', u.name || u.username || '', wait || `${l.length ? rows(l) : '<div class="ra-empty">They own no companies.</div>'}${t.length ? rbaSec('Can also open') + rows(t) : ''}`);
+}
+function a24GroupSheet(s){
+  const u = rbaUser(s.id) || {}, m = (users || []).filter(x => x.groupOwnerId === s.id).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))), off = m.filter(x => x.blocked).length;
+  return a24Sheet(u.groupName || 'Group', `${u.name || ''} · ${m.length} of ${Number(u.groupUserLimit) || 0} seats used${off ? ` · ${off} blocked` : ''}`, m.length ? `<div class="ra-card">${m.map(x => `<div class="ra-row" data-rba="user" data-v="${escapeAttr(x.id)}" role="button" tabindex="0">${rbaAvatar(x.name || x.username)}<div class="ra-grow"><div class="ra-t">${escapeHtml(x.name || x.username)}</div><div class="ra-s">@${escapeHtml(x.username || '')} · ${x.lastLoginAt ? 'signed in ' + escapeHtml(rbaAgo(x.lastLoginAt)) : 'never signed in'}</div></div>${x.blocked ? '<span class="ra-pill r">Blocked</span>' : ''}</div>`).join('')}</div>` : '<div class="ra-empty">Nobody in this group yet.</div>');
+}
+
+/* ---------- Analytics ---------- */
+function a24Weeks(rows){ // more than 45 days: one column for each week, so that a column stays wide enough to see
+  if(rows.length <= 45) return { rows, by:'day' };
+  const out = []; for(let i = rows.length; i > 0; i -= 7){ const p = rows.slice(Math.max(0, i - 7), i); out.unshift({ label:p[0].label, count:p.reduce((t, r) => t + r.count, 0) }); } return { rows:out, by:'week' };
+}
+function a24Columns(rows, by){
+  const W = 340, H = 150, L = 26, n = rows.length, max = Math.max(1, ...rows.map(r => r.count)), bw = (W - L) / n, y = v => H - v / max * (H - 14), mid = Math.ceil(max / 2), step = Math.ceil(n / 5), d = s => { const p = String(s).split('-'); return `${Number(p[p.length - 1])}/${Number(p[p.length - 2])}`; };
+  return `<svg class="a24-cols" viewBox="0 0 ${W} ${H + 20}" role="img" aria-label="Sign-ups for each ${by}. The numbers are in the list below.">${[...new Set([0, mid, max])].map(v => `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('')}${rows.map((r, i) => `<g><rect class="hit" x="${(L + i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}"><title>${d(r.label)}: ${r.count}</title></rect>${r.count ? `<rect class="col" x="${(L + i * bw + bw * .14).toFixed(1)}" y="${y(r.count).toFixed(1)}" width="${Math.max(2, bw * .72).toFixed(1)}" height="${(H - y(r.count)).toFixed(1)}" rx="2"/>` : ''}</g>`).join('')}${rows.map((r, i) => i % step === 0 ? `<text x="${(L + i * bw + bw / 2).toFixed(1)}" y="${H + 16}" text-anchor="middle">${d(r.label)}</text>` : '').join('')}</svg>`;
+}
+const a24Bars = rows => { const max = Math.max(1, ...rows.map(r => r[1])); return rows.length ? `<div class="a24-bars">${rows.map(([l, n]) => `<div><span>${escapeHtml(l)}</span><b>${n}</b><i><em style="width:${(n / max * 100).toFixed(1)}%"></em></i></div>`).join('')}</div>` : '<div class="ra-empty">Nothing yet.</div>'; };
+function a24AnalyticsHtml(){
+  const wait = a24CosWait(); if(wait) return wait;
+  const a = computeAnalytics(a24.range), p = planDistribution(), total = a.signupTrend.reduce((t, r) => t + r.count, 0), w = a24Weeks(a.signupTrend);
+  const tile = (v, l) => `<div class="ra-tile"><b>${v}</b><span>${l}</span></div>`;
+  return `<div class="ra-chips">${[[7,'7 days'],[30,'30 days'],[90,'90 days'],[365,'1 year']].map(([v, l]) => `<button type="button" class="ra-chip ${a24.range === v ? 'is-on' : ''}" data-rba="a24Range" data-v="${v}" aria-pressed="${a24.range === v}">${l}</button>`).join('')}</div>
+    <div class="ra-tiles a24-t">${tile(total, 'New sign-ups')}${tile(a.active, 'Active people')}${tile(a.dormant, 'Not active')}${tile(a24Cols().filter(c => !isSharedDemoId(c.id)).length, 'Companies')}</div>
+    ${rbaSec(w.by === 'week' ? 'Sign-ups each week' : 'Sign-ups each day')}<div class="ra-card">${total ? a24Columns(w.rows, w.by) : '<div class="ra-empty">No sign-ups in this time.</div>'}${total ? `<details class="a24-nums"><summary>See the numbers</summary>${w.rows.filter(r => r.count).map(r => `<div><span>${w.by === 'week' ? 'Week from ' : ''}${escapeHtml(r.label)}</span><b>${r.count}</b></div>`).join('')}</details>` : ''}</div>
+    ${rbaSec('Plans')}<div class="ra-card">${a24Bars([['Free', p.free], ['Paid', p.paid], ['Plan ended', p.expired], ['Lifetime', p.lifetime]])}</div>
+    ${rbaSec('Voucher types')}<div class="ra-card">${a24Bars(a.voucherTypes.slice(0, 10).map(x => [x.type, x.count]))}</div>
+    ${rbaSec('Busiest companies')}<div class="ra-card">${a24Bars(a.topCompanies.slice(0, 10).map(x => [x.name || 'Untitled', x.count]))}</div>`;
+}
+
+/* ---------- Newsletter ---------- */
+async function a24Nl(){ a24.nl = 'load'; rbaRepaint(); try{ const s = await db.collection('newsletterSignups').get(); newsletterSignups = s.docs.map(d => d.data()).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))); a24.nl = 'ok'; }catch(e){ a24.nl = 'err'; } rbaRepaint(); }
+const a24NlList = () => { const q = a24.nlQ.trim().toLowerCase(); return (newsletterSignups || []).filter(s => !q || String(s.email || '').toLowerCase().includes(q)); };
+function a24NewsletterHtml(){
+  if(!a24.nl) setTimeout(a24Nl, 0);
+  if(a24.nl === 'err') return '<div class="ra-empty" role="alert"><b>The sign-ups could not be read</b>Check the internet connection, then try again.<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24NlLoad">Try again</button></div></div>';
+  if(a24.nl !== 'ok' && !(newsletterSignups || []).length) return '<div class="ra-empty" role="status">Reading the sign-ups…</div>';
+  const l = a24NlList();
+  return `<input class="ra-search" type="search" id="a24NlQ" placeholder="Search email" value="${escapeAttr(a24.nlQ)}" aria-label="Search newsletter sign-ups" autocomplete="off">
+    <div class="ra-aud-bar"><span>${l.length} of ${newsletterSignups.length} sign-up${newsletterSignups.length === 1 ? '' : 's'}</span><span class="ra-grow"></span><button type="button" class="ra-b ra-b-sm" data-rba="a24NlCopy" ${l.length ? '' : 'disabled'}>Copy emails</button><button type="button" class="ra-b ra-b-sm ra-pri" data-rba="a24NlCsv" ${l.length ? '' : 'disabled'}>Save CSV</button></div>
+    ${l.length ? `<div class="ra-card">${l.slice(0, 300).map(s => `<div class="ra-row"><div class="ra-grow"><div class="ra-t ra-wrap">${escapeHtml(s.email || '—')}</div><div class="ra-s">${escapeHtml(rbaClock(s.createdAt))}${s.source ? ' · ' + escapeHtml(s.source) : ''}</div></div></div>`).join('')}</div>${l.length > 300 ? '<p class="ra-foot">The first 300 are shown. The CSV has all of them.</p>' : ''}` : '<div class="ra-empty">No sign-up matches.</div>'}`;
+}
+
+/* ---------- Settings & switches ---------- */
+function a24SettingsHtml(){
+  const an = announcement || {};
+  return `${rbaSec('Banner on every screen')}<div class="ra-card"><label class="ra-f ra-m0"><span>Message</span><textarea class="ra-in" id="a24AnMsg" rows="3" maxlength="500" placeholder="For example: We are updating the software tonight at 11 pm">${escapeHtml(an.message || '')}</textarea></label>${a24Tog('a24AnOn', 'Show the banner', an.active, 'Everyone who is signed in sees it')}<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24AnSave">Save banner</button><button type="button" class="ra-b" data-rba="a24Notices">Other notices</button></div></div>
+    ${rbaSec('Needs a paid plan')}<div class="ra-card ra-list">${ADMIN_FLAGS.map(([k, l]) => a24Tog('a24F_' + k, l, featureFlags[k], '', 1)).join('')}</div>
+    ${rbaSec('Pro features')}<div class="ra-card ra-list">${PRO_FLAGS.map(f => a24Tog('a24F_' + f.flag, f.label, featureFlags[f.flag], '', 1)).join('')}</div>
+    <p class="ra-hint ra-pad">On: only Paid and Lifetime accounts can use it. Off: everyone can.</p>
+    <div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24FlagSave">Save locks</button></div>
+    ${rbaSec('Also here')}<div class="ra-card ra-list">${a24Row('payGo', 'plans', 'pay', 'green', 'Plans and prices', 'Prices, payment pages, seats and grace days')}${a24Row('a24Ap', 'pause', 'shield', 'gold', 'Turn parts of the software off', 'Pause one module for everyone')}${a24Row('sub', 'upkeep', 'log', 'gray', 'Data & errors', 'Public numbers, full export, error log')}</div>`;
+}
+
+/* ---------- Data, errors & rules ---------- */
+function a24UpkeepHtml(){
+  const q = a24.errQ.trim().toLowerCase(), errs = (errorLog || []).filter(e => !q || [e.message, e.userName, e.url].some(x => String(x || '').toLowerCase().includes(q))), p = publicStatsCurrent;
+  return `${rbaSec('Numbers on the public website')}<div class="ra-card">${p ? a24Kv([['Accounts', Number(p.totalUsers) || 0], ['Companies', Number(p.totalCompanies) || 0], ['Vouchers', Number(p.totalVouchers) || 0], ['Counted', escapeHtml(rbaAgo(p.asOf) || '—')]]) : '<p class="ra-hint">Counts all accounts, companies and vouchers, and shows the totals on the front page.</p>'}${publicStatsError ? `<div class="ra-hint bad" role="alert">${escapeHtml(publicStatsError)}</div>` : ''}<div class="ra-acts"><button type="button" class="ra-b" data-rba="a24Stats" ${publicStatsRefreshing ? 'disabled' : ''}>${publicStatsRefreshing ? 'Counting…' : 'Count and publish'}</button></div></div>
+    ${rbaSec('Files')}<div class="ra-card ra-list">${a24Row('a24All', '', 'copy', 'blue', 'Export all data', 'Every account and company in one file')}${a24Row('a24Unlock', '', 'open', 'green', 'Open a locked file', 'Turn a password-locked export back into plain data')}${a24Row('a24Rules', '', 'shield', 'violet', 'Copy the database rules', 'To paste in the Firebase console')}</div>
+    ${rbaSec(`Errors people met (${(errorLog || []).length})`)}<input class="ra-search" type="search" id="a24ErrQ" placeholder="Search errors" value="${escapeAttr(a24.errQ)}" aria-label="Search errors" autocomplete="off">
+    ${errs.length ? `<div class="ra-card">${errs.map(e => `<div class="ra-row ra-top-al"><div class="ra-grow"><div class="ra-t ra-wrap">${escapeHtml(e.message || 'Unknown error')}</div><div class="ra-s ra-wrap">${escapeHtml(e.userName || 'Not signed in')} · ${escapeHtml(rbaAgo(e.at))}</div></div><button type="button" class="ra-b ra-b-sm" data-rba="a24ErrOk" data-v="${escapeAttr(e.id)}" aria-label="Dismiss this error">Dismiss</button></div>`).join('')}</div>` : `<div class="ra-empty">${q ? 'No error matches.' : 'No errors recorded.'}</div>`}`;
+}
+
+/* ---------- find anything (the web panel's search box) ---------- */
+function a24FindHtml(){
+  const q = a24.find.trim().toLowerCase(); if(q.length < 2) return '';
+  const has = (...x) => x.some(v => String(v || '').toLowerCase().includes(q)), ppl = (users || []).filter(u => has(u.name, u.username, u.email, u.mobile)).slice(0, 6), cos = a24.cosAt ? a24Cols().filter(c => has(c.name)).slice(0, 6) : [], scr = Object.entries(RBA_SUBS).filter(([, t]) => has(t)).slice(0, 5);
+  if(!a24.cos) setTimeout(a24Cos, 0);
+  const row = (act, v, ic, t, s) => a24Row(act, escapeAttr(v), ic, 'gray', escapeHtml(t), escapeHtml(s));
+  const h = scr.map(([k, t]) => row('sub', k, 'open', t, 'Screen')).join('') + ppl.map(u => row('user', u.id, 'users', u.name || u.username || '', '@' + (u.username || ''))).join('') + cos.map(c => row('a24Co', c.id, 'building', c.name || 'Untitled', ownerLabelFor(c))).join('');
+  return h ? `<div class="ra-card ra-list">${h}</div>` : `<div class="ra-empty">${a24.cos === 'load' ? 'Reading the companies…' : 'Nothing found.'}</div>`;
+}
+
+/* ---------- actions ---------- */
+const a24Say = r => { if(r.ok) return true; toast(r.msg, { type:'error' }); return false; };
+const a24Co = v => a24Cols().find(c => c.id === v);
+async function a24Do(what, fn){ if(a24.busy) return; a24.busy = what; a24.msg = ''; rbaRepaint(); try{ await fn(); }finally{ a24.busy = ''; rbaRepaint(); } }
+Object.assign(RBA_ACT, {
+  a24CosLoad(){ a24Cos(true); }, a24CoF(v){ a24.coF = v; a24.coN = 40; rbaRepaint(); }, a24CoMore(){ a24.coN += 60; rbaRepaint(); },
+  a24Co(v){ a24Open('a24co', v); }, a24Edit(v){ a24Open('a24edit', v); }, a24Feat(v){ a24Open('a24feat', v); }, a24PCos(v){ a24Open('a24pcos', v); }, a24Group(v){ a24Open('a24group', v); }, a24AddUser(){ a24Open('a24add', ''); },
+  a24Range(v){ a24.range = Number(v); rbaRepaint(); }, a24NlLoad(){ a24Nl(); }, a24Notices(){ apOpen('notices'); }, a24Ap(v){ apOpen(v); },
+  a24CoView(v){ const c = a24Co(v); if(c) rbaStepUp('open this company', () => adminViewCompany(c)); },
+  a24CoExport(v){ const c = a24Co(v); if(c) rbaStepUp('export this company', async () => { const r = await exportCompanyDataJSON(c); if(r === false) toast('Could not export that company', { type:'error' }); else if(r) toast('Export saved', { type:'success' }); }); },
+  a24CoFreeze(v){ const c = a24Co(v); if(c) rbaConfirm(c.frozen ? 'Unfreeze this company?' : 'Freeze this company?', c.frozen ? 'People can post and change entries again.' : 'Everyone but you can only read it until you unfreeze it.', c.frozen ? 'Unfreeze' : 'Freeze', async () => { if(await adminSetCompanyFrozen(c.id, !c.frozen, c.name)) toast(c.frozen ? 'Company frozen' : 'Company unfrozen', { type:'success' }); }, !c.frozen, rbaSheet); },
+  a24CoMove(v){ const c = a24Co(v), to = a24Val('a24CoTo'), u = to && rbaUser(to); if(!c) return; if(!u){ toast('Choose the new owner first.'); return; } rbaConfirm('Move this company?', `“${c.name}” will belong to ${u.name || u.username}. The present owner loses it.`, 'Move company', async () => { if(a24Say(await adminMoveCompany(c.id, to))) toast('Company moved', { type:'success' }); }, true, rbaSheet); },
+  a24CoDel(v){ const c = a24Co(v); if(c) rbaStepUp('delete this company', async () => { const lost = findOrphanedCompanies().some(x => x.id === c.id); if(await (lost ? adminDeleteOrphan(c.id, c.name || c.id) : adminDeleteCompany(c)) && !a24Co(v)) rbaSheet = null; rbaRepaint(); }); },
+  a24EditSave(v){ const u = rbaUser(v), d = { name:a24Val('a24EName'), mobile:a24Val('a24EMob'), email:a24Val('a24EMail') }; if(u) rbaStepUp('change these details', () => a24Do('edit', async () => { const r = await adminSaveProfile(u, d); if(r.ok){ toast('Profile updated', { type:'success' }); rbaSheet = rbaSheet && rbaSheet.back || null; } else a24.msg = r.msg; })); },
+  a24Reset(v){ const u = rbaUser(v); if(u) rbaConfirm('Send a password email?', `${u.name || u.username} gets an email with a link to choose a new password.`, 'Send email', async () => { const r = await adminSendReset(u); if(a24Say(r)) toast('Sent to ' + r.email, { type:'success' }); }, false, rbaSheet); },
+  a24FeatSave(v){ const u = rbaUser(v), o = {}; Object.keys(OVERRIDABLE_FEATURE_LABELS).forEach(k => { if((a24Id('a24O_' + k) || {}).checked) o[k] = true; else o[k] = false; }); if(u) rbaStepUp('change feature access', async () => { if(a24Say(await adminSaveOverrides(u, o))){ toast('Feature access saved', { type:'success' }); rbaSheet = rbaSheet && rbaSheet.back || null; rbaRepaint(); } }); },
+  a24AddSave(){
+    const d = { name:a24Val('a24AName'), username:a24Val('a24AUser'), email:a24Val('a24AMail'), mobile:a24Val('a24AMob'), password:(a24Id('a24APass') || {}).value || '' }; adminAddUserDraft = d; a24.msg = adminAddUserProblem(d); if(a24.msg){ rbaRepaint(); return; }
+    rbaStepUp('create an account', () => a24Do('add', async () => { const r = await adminAddUser(d); if(!r.ok){ a24.msg = r.msg; return; } adminAddUserDraft = { name:'', username:'', mobile:'', email:'', password:'' }; rbaSheet = { kind:'user', id:r.profile.id }; toast(`@${r.profile.username} can sign in now`, { type:'success' }); }));
+  },
+  a24NlCsv(){ rbaStepUp('save these email addresses', () => adminNewsletterCsv(a24NlList())); },
+  a24NlCopy(){ rbaStepUp('copy these email addresses', () => rbaCopyText(a24NlList().map(s => s.email).filter(Boolean).join(', '), 'Emails copied')); },
+  a24AnSave(){ const m = a24Val('a24AnMsg'), on = !!(a24Id('a24AnOn') || {}).checked; rbaStepUp('change the banner', async () => { if(a24Say(await adminSaveAnnouncement(m, on))) toast(on ? 'The banner is on' : 'The banner is off', { type:'success' }); rbaRepaint(); }); },
+  a24FlagSave(){ const f = {}; [...ADMIN_FLAGS.map(x => x[0]), ...PRO_FLAGS.map(x => x.flag)].forEach(k => { const e = a24Id('a24F_' + k); f[k] = e ? !!e.checked : !!featureFlags[k]; }); rbaStepUp('change what needs a paid plan', async () => { if(a24Say(await adminSaveFlags(f))) toast('Locks saved', { type:'success' }); rbaRepaint(); }); },
+  a24Stats(){ rbaConfirm('Publish new numbers?', 'The totals of accounts, companies and vouchers appear on the public front page.', 'Count and publish', async () => { await refreshPublicStats(); }); },
+  a24All(){ rbaStepUp('export all data', async () => { try{ await adminFreshCompanies(); }catch(e){ toast('Nothing was exported: the companies could not be read.', { type:'error' }); return; } const r = await exportAllDataJSON(); if(r === false) toast('Export failed', { type:'error' }); else if(r) toast('Export saved', { type:'success' }); }); },
+  a24Unlock(){ bkOpenExport(); }, a24Rules(){ rbaCopyText(RECOMMENDED_FIRESTORE_RULES, 'Rules copied'); },
+  async a24ErrOk(v){ if(await dismissErrorLogEntry(v)) toast('Entry dismissed'); rbaRepaint(); },
+  a24Seat(v){ const t = rbaTickets().find(x => x.id === v), n = a24Val('a24SeatN'); if(t) rbaStepUp('change the group seats', async () => { const r = await adminProvisionTicket(t, n); if(a24Say(r)) toast(`Seat limit ${r.verb} to ${r.n}. The ticket is resolved`, { type:'success' }); rbaRepaint(); }); },
+  a24End(v){ const l = subOverdueUsers().filter(u => !v || u.id === v); if(l.length) rbaConfirm('End Pro access?', l.length === 1 ? `${l[0].name || l[0].username} goes back to the free plan.` : `${l.length} accounts go back to the free plan.`, 'End access', async () => { let n = 0; for(const u of l) if(await subEndAccess(u.id)) n++; toast(`Access ended for ${n} account${n === 1 ? '' : 's'}`, { type:'success' }); }, true); },
+  a24PayLoad(){ a24Do('pays', async () => { try{ adminSubPayments = await subCall('listSubscriptionPayments', {}); adminSubPaymentsErr = ''; }catch(e){ adminSubPaymentsErr = 'Could not load payments — ' + subErrText(e) + ' (are the billing functions deployed?)'; } }); },
+});
+document.addEventListener('input', e => { const k = { a24CoQ:'coQ', a24NlQ:'nlQ', a24ErrQ:'errQ', a24Find:'find' }[e.target && e.target.id]; if(k && e.target.closest('.rba')){ a24[k] = e.target.value; if(k === 'coQ') a24.coN = 40; rbaRepaint(); } });
+
+/* ---------- where they appear ---------- */
+rbaSheetHtml = (o => function(){
+  const s = rbaSheet || {}, f = { a24co:a24CoSheet, a24edit:a24EditSheet, a24add:a24AddSheet, a24feat:a24FeatSheet, a24pcos:a24PCosSheet, a24group:a24GroupSheet }[s.kind]; if(f) return f(s);
+  const h = o.apply(this, arguments); if(s.kind !== 'ticket') return h;
+  const t = rbaTickets().find(x => x.id === s.id); if(!t) return h;
+  const a = ticketAssignment(t), u = (users || []).find(x => x.id === (t.targetUserId || t.userId));
+  const seat = adminSeatTicket(t) && !t.provisioned ? `<div class="ra-card"><b>Seat request</b><p class="ra-hint">${escapeHtml(u ? `${u.name} has ${Number(u.groupUserLimit) || 0} seats now.` : 'This account was not found.')}${t.requestedLimit ? ` They ask for ${escapeHtml(String(t.requestedLimit))}.` : ''}</p>${a24In('a24SeatN', 'Seats to give', t.requestedLimit || (u && u.groupUserLimit) || '', 'inputmode="numeric"')}<div class="ra-acts"><button type="button" class="ra-b ra-pri" data-rba="a24Seat" data-v="${escapeAttr(t.id)}">Set seats and resolve</button></div></div>` : '';
+  const at = h.indexOf('<label class="ra-f"><span>Status</span>'); return at < 0 ? h : h.slice(0, at) + (a && a.label ? `<p class="ra-hint ra-pad" title="${escapeAttr(a.title || '')}">${escapeHtml(a.label)}</p>` : '') + seat + h.slice(at);
+})(rbaSheetHtml);
+rbaMoreHtml = (o => function(){
+  const f = { companies:a24CompaniesHtml, analytics:a24AnalyticsHtml, newsletter:a24NewsletterHtml, settings:a24SettingsHtml, upkeep:a24UpkeepHtml }[rbaSub]; if(f) return f();
+  let h = o.apply(this, arguments); if(rbaSub) return h;
+  Object.keys(A24_SUBS).forEach(k => { h = h.replace(`class="ra-mrow" data-ux-admin-go="${k}"`, `class="ra-mrow" data-rba="sub" data-v="${k}"`); });
+  h = h.replace(/(<button type="button" class="ra-mrow" data-rba="sub" data-v="audit">)/, a24Row('sub', 'upkeep', 'log', 'blue', 'Data & errors', 'Public numbers, full export, error log', { n:(errorLog || []).length }) + '$1');
+  return `<input class="ra-search" type="search" id="a24Find" placeholder="Find a person, company or screen" value="${escapeAttr(a24.find)}" aria-label="Find a person, company or screen" autocomplete="off">${a24FindHtml()}` + h;
+})(rbaMoreHtml);
+rbaPlansHtml = (o => function(){
+  const m = subSettings.mode === 'auto';
+  return o.apply(this, arguments).replace('<div class="ra-sec"><span>Rules</span></div>', `<div class="ra-sec"><span>How payments are confirmed</span></div><div class="ra-card"><label class="ra-f ra-m0"><span>Way of working</span><select class="ra-in" id="rbaSubMode"><option value="manual" ${m ? '' : 'selected'}>I approve each Payment ID</option><option value="auto" ${m ? 'selected' : ''}>Automatic, with the billing functions</option></select></label><p class="ra-hint">Automatic works only when the billing Cloud Functions are deployed (Firebase paid plan).</p></div>$&`);
+})(rbaPlansHtml);
+rbaPayWaitingHtml = (o => function(){
+  const l = subOverdueUsers(); if(!l.length) return o.apply(this, arguments);
+  return o.apply(this, arguments) + rbaSec(`Past the end date (${l.length})`, l.length > 1 ? '<button type="button" class="ra-link" data-rba="a24End">End all</button>' : '') + `<div class="ra-card">${l.map(u => `<div class="ra-row"><div class="ra-grow"><div class="ra-t">${escapeHtml(u.name || u.username)}</div><div class="ra-s">Pro ended ${escapeHtml(subDate(u.planExpiry) || '—')}, grace days are over</div></div><button type="button" class="ra-b ra-b-sm" data-rba="a24End" data-v="${escapeAttr(u.id)}">End access</button></div>`).join('')}</div>`;
+})(rbaPayWaitingHtml);
+rbaPayHistoryHtml = (o => function(){
+  const h = o.apply(this, arguments); if(subIsManual()) return h; const l = adminSubPayments;
+  return h + rbaSec('Automatic payments', `<button type="button" class="ra-link" data-rba="a24PayLoad">${a24.busy === 'pays' ? 'Loading…' : l ? 'Refresh' : 'Load'}</button>`) + `<div class="ra-card">${adminSubPaymentsErr ? `<div class="ra-hint bad" role="alert">${escapeHtml(adminSubPaymentsErr)}</div>` : ''}${l && l.length ? l.map(p => `<div class="ra-row"><div class="ra-grow"><div class="ra-t">${escapeHtml(p.name || p.email || p.uid || '')}</div><div class="ra-s ra-wrap">${escapeHtml(String(p.at || '').slice(0, 10))} · ${p.plan === 'yearly' ? 'Yearly' : 'Monthly'} · ${escapeHtml(p.paymentId || p.id || '')}</div></div><b>${subMoney((Number(p.amountPaise) || 0) / 100)}</b></div>`).join('') : `<p class="ra-hint">${l ? 'No payments yet.' : 'Load them from the billing functions.'}</p>`}</div>`;
+})(rbaPayHistoryHtml);
+/* ======================= h179: what only the phone app had, in the web Admin Panel =======================
+   Money overview, App feedback, Play testers, Demo visitors and Quick replies. The same screens, drawn inside the panel. */
+const A24_WEB = { money:['Money', 'billing', () => rbaMoneyOverviewHtml()], feedback:['App feedback', 'support', () => rbaFeedbackHtml()], demovisitors:['Demo visitors', 'feedback', () => rbaDemoHtml()], testers:['Play testers', 'newsletter', () => rbaTestersHtml()], replies:['Quick replies', 'demovisitors', () => rbaQrManageHtml()] };
+Object.entries(A24_WEB).forEach(([k, v]) => { ADM_TAB_LABEL[k] = v[0]; });
+const a24Hosted = () => !RBA_MODE && modal === 'adminPanel' && adminMay() && typeof adminTab === 'string' && !!A24_WEB[adminTab];
+let a24HostRead = '';
+function a24HostLoad(){
+  if(a24HostRead === adminTab) return; a24HostRead = adminTab; if(adminTab === 'testers' || adminTab === 'replies') return;
+  refreshSupportTickets().then(() => { if(a24Hosted()) rbaRepaint(); }, () => {});
+}
+adminTabIcon = (o => function(id){
+  const k = { money:'pay', feedback:'star', demovisitors:'users', testers:'play', replies:'chats' }[id]; return k ? RBA_ICON[k].replace('<svg ', '<svg width="16" height="16" ') : o.apply(this, arguments);
+})(adminTabIcon);
+adminPanelModal = (o => function(){
+  let h = o.apply(this, arguments); if(!adminMay()) return h;
+  Object.entries(A24_WEB).forEach(([id, [label, after]]) => { h = h.replace(new RegExp(`(<button class="admin-console-navbtn[^"]*" data-admin-tab="${after}"[\\s\\S]*?</button>)`), (m) => m + adminTabBtn(id, label)); });
+  if(!a24Hosted()){ a24HostRead = ''; return h; }
+  rbaEnsureStyle(); setTimeout(a24HostLoad, 0);
+  const body = '<div class="panel-body admin-console-body">';
+  return h.replace(body, () => `${body}<div class="rba a24-host"><h3 class="section-title">${escapeHtml(A24_WEB[adminTab][0])}</h3>${A24_WEB[adminTab][2]()}${rbaSheet ? rbaSheetHtml() : ''}</div>`);
+})(adminPanelModal);
+rbaRepaint = (o => function(){ if(a24Hosted()){ rbKeepTyped(() => renderGateway()); return; } return o.apply(this, arguments); })(rbaRepaint);
+if(!RBA_MODE){
+  const host = t => t && t.closest && t.closest('.a24-host');
+  document.addEventListener('click', e => {
+    const el = e.target.closest && e.target.closest('.a24-host [data-rba]'); if(!el || !a24Hosted()) return;
+    const fn = RBA_ACT[el.dataset.rba]; if(!fn || (el.dataset.rba === 'scrim' && el !== e.target)) return;
+    e.preventDefault(); if(el.dataset.rba === 'user'){ rbaSheet = null; adminTab = 'users'; adminUserDetailId = el.dataset.v; renderGateway(); return; }
+    fn(el.dataset.v, e);
+  });
+  document.addEventListener('keydown', e => { if(e.key === 'Enter' && host(e.target) && e.target.matches('[role="button"][data-rba]')){ e.preventDefault(); e.target.click(); } if(e.key === 'Escape' && rbaSheet && a24Hosted()){ e.stopPropagation(); rbaSheet = rbaSheet.back || null; rbaRepaint(); } }, true);
+  document.addEventListener('change', e => { const t = e.target; if(t && t.id === 'rbaPtStart' && host(t)){ const d = rbPtLoad(); d.start = t.value || ''; rbPtSave(d); rbaRepaint(); } });
+}
+rbComposerEl = (o => function(from){ return a24Hosted() && adminTab === 'replies' ? document.getElementById('rbaChatInput') : o.apply(this, arguments); })(rbComposerEl);
+rbChatRepaint = (o => function(from){ if(a24Hosted() && adminTab === 'replies'){ const t = document.getElementById('rbaChatInput'); if(t) t.value = ''; rbaRepaint(); return; } return o.apply(this, arguments); })(rbChatRepaint);
+
+/* ======================= h179: RB Admin app 1.9 ======================= */
+const a24Nat19 = () => rbNativeHas('canSave');
+rbAlertPrefs = (o => function(){ const r = o.apply(this, arguments); r.p_hide = rbAlertLoad('prefs', {}).p_hide === true; return r; })(rbAlertPrefs);
+rbaNotifyHtml = (o => function(){
+  const h = o.apply(this, arguments); if(!a24Nat19()) return h;
+  const on = rbAlertPrefs().p_hide;
+  return h.replace('<div class="ra-sec"><span>Tell me about</span></div>', `<div class="ra-sec"><span>On the lock screen</span></div><div class="ra-card"><div class="ra-row ra-sw"><div class="ra-grow"><div class="ra-t">Hide names and messages</div><div class="ra-s">Alerts say only what kind of thing happened. Open RB Admin to see who.</div></div><button type="button" class="rb-sw-btn" role="switch" aria-checked="${on}" aria-label="Hide names and messages" data-rba="alertPref" data-v="p_hide"><span></span></button></div></div>$&`);
+})(rbaNotifyHtml);
+rbaBioAsk = (o => function(then){
+  if(!(rbaLockMode === 'verify' && rbaVerifyWhat && rbNativeHas('authenticateFor') && rbaBioAvail())) return o.apply(this, arguments);
+  rbaBioCb = then || ((ok, msg) => { if(ok) rbaUnlockOk('fingerprint'); else if(msg && msg !== 'cancel'){ rbaPinMsg = 'Not recognised — enter your MPIN'; rbaLockPaint(); } });
+  try{ window.RBNative.authenticateFor(String(rbaVerifyWhat).slice(0, 80)); }catch(e){ rbaBioCb = null; }
+})(rbaBioAsk);
+rbaAboutHtml = (o => function(){
+  const h = o.apply(this, arguments); if(!a24Nat19()) return h;
+  const i = rbaAppInfo(), d = rbaDevice() || {}, st = { ok:'Worked', partly:'Worked in part. It tries again', offline:'No internet at that time', signin:'Sign in again to start it' }[i.checkState] || 'Not run yet', test = /\.test$/.test(String(i.package || ''));
+  return h.replace('<p class="ra-about-foot">', `${rbaSec('Background check')}<div class="ra-card ra-about-kv"><div><span>Last check</span><b>${escapeHtml(st)}</b></div><div><span>Last complete check</span><b>${escapeHtml(i.checkAt ? rbaAgo(i.checkAt) : '—')}</b></div><div><span>Sign-in kept on this phone</span><b>${d.tokenEncrypted ? 'Encrypted' : 'Not kept'}</b></div>${test ? '<div><span>This app</span><b>Test copy</b></div>' : ''}</div>$&`);
+})(rbaAboutHtml);
+
+const A24_CSS = `.rba .a24-cols{width:100%;height:auto;display:block}.rba .a24-cols line{stroke:var(--ln);stroke-width:1}.rba .a24-cols text{fill:var(--mu);font-size:11px;font-variant-numeric:tabular-nums}.rba .a24-cols .col{fill:var(--gr)}.rba .a24-cols .hit{fill:transparent}.rba .a24-cols g:hover .hit{fill:var(--sf2)}
+.rba .a24-nums{margin-top:10px;font-size:13px}.rba .a24-nums summary{cursor:pointer;padding:8px 0;color:var(--mu)}.rba .a24-nums div{display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--ln)}
+.rba .a24-bars{display:flex;flex-direction:column;gap:12px}.rba .a24-bars div{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13.5px}.rba .a24-bars b{font-variant-numeric:tabular-nums}.rba .a24-bars i{grid-column:1/-1;height:8px;border-radius:2px;background:var(--sf2);overflow:hidden}.rba .a24-bars em{display:block;height:100%;background:var(--gr);border-radius:0 2px 2px 0}
+:root:not([data-theme="dark"]) .rba .ra-pill.g{color:#0F6B36}:root:not([data-theme="dark"]) .rba .ra-pill.a{color:#855600}:root:not([data-theme="dark"]) .rba .ra-pill.b{color:#245A92}:root[data-theme="dark"] .rba .ra-badge:not(.is-green),:root[data-theme="dark"] .rba .ra-b.ra-dan.ra-fill,:root[data-theme="dark"] .rba .ra-count{color:#1B0B0A}
+.rba #a24Find{margin-bottom:12px}.rba .ra-f .phone-field{width:100%}
+.rba.a24-host{min-height:0;background:transparent;padding:0;max-width:860px}.rba.a24-host .ra-tiles{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.rba.a24-host .ra-foot{display:none}.rba.a24-host .ra-bars{max-height:190px}
+.rba .a24-tg{padding:12px 16px}.rba .ra-tiles.a24-t .ra-tile{min-height:0}`;
+rbaEnsureStyle = (o => function(){ const r = o.apply(this, arguments); if(!document.getElementById('rbaStyle24')){ const s = document.createElement('style'); s.id = 'rbaStyle24'; s.textContent = A24_CSS; document.head.appendChild(s); } return r; })(rbaEnsureStyle);
+/* ---------- Play testers: one list for the phone and the web (kept on the Administrator's own account) ---------- */
+function a24PtCloud(){ const me = currentUser && ((users || []).find(u => u.id === currentUser.id) || currentUser), c = me && me.playTesters; return c && Array.isArray(c.list) ? c : null; }
+rbPtLoad = (o => function(){
+  const l = o.apply(this, arguments), c = a24PtCloud(); if(!c) return l;
+  if(l.at) return String(l.at) > String(c.at || '') ? l : c;
+  const has = new Set(c.list.map(t => String(t.email).toLowerCase())); // a list from before they were shared: add what is missing
+  return { ...c, start: c.start || l.start || '', list: [...c.list, ...l.list.filter(t => !has.has(String(t.email).toLowerCase()))] };
+})(rbPtLoad);
+rbPtSave = (o => function(d){
+  const v = { list: d.list.slice(0, 500), start: d.start || '', at: new Date().toISOString() }, r = o.call(this, v); if(!currentUser || currentUser.role !== 'admin') return r;
+  currentUser.playTesters = v; const me = (users || []).find(u => u.id === currentUser.id); if(me) me.playTesters = v;
+  db.collection('users').doc(currentUser.id).set({ playTesters: v }, { merge:true }).catch(() => toast('The tester list is saved on this device only. It is shared the next time you change it with internet.', { type:'error' }));
+  return r;
+})(rbPtSave);
+rbaTestersHtml = (o => function(){ return o.apply(this, arguments).replace('Saved on this phone only.', 'The same list on the phone and the web.'); })(rbaTestersHtml);
+
+/* ---------- Users on the phone: the web panel's quick lists and "Download list" ---------- */
+apBooks = (o => function(){ return o.apply(this, arguments) || !!a24.cosAt; })(apBooks); // once a screen has read the companies, they can be counted
+function a24UserList(){ const k = rbaUserFilter.startsWith('s:') ? rbaUserFilter.slice(2) : '', q = rbaUserQ.trim().toLowerCase(); return k && AP_SEG[k] ? apPeople().filter(AP_SEG[k][2]).filter(u => !q || [u.name, u.username, u.email, u.mobile, u.groupName].some(x => String(x || '').toLowerCase().includes(q))) : null; }
+function a24QuickLists(){
+  const all = apPeople(), l = apSegs().map(([k, s]) => [k, s[1], all.filter(s[2]).length]).filter(x => x[2] || rbaUserFilter === 's:' + x[0]);
+  return `<div class="ra-chips" role="group" aria-label="Quick lists">${l.map(([k, t, n]) => `<button type="button" class="ra-chip ${rbaUserFilter === 's:' + k ? 'is-on' : ''}" data-rba="userFilter" data-v="${rbaUserFilter === 's:' + k ? 'all' : 's:' + k}" aria-pressed="${rbaUserFilter === 's:' + k}">${escapeHtml(t)} ${n}</button>`).join('')}${apBooks() ? '' : `<button type="button" class="ra-chip" data-rba="a24CosLoad">${a24.cos === 'load' ? 'Reading…' : 'More lists'}</button>`}</div>`;
+}
+/* ---------- Platform security: the web panel's Security page ---------- */
+RBA_SUBS.posture = 'Platform security';
+function a24PostureHtml(){
+  const S = adminSecData(), bad = S.checks.filter(c => !c.ok), by = l => [...l].sort((a, b) => String(b.at).localeCompare(String(a.at))), people = [...S.admins, ...S.support].sort((a, b) => String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')));
+  const log = (l, none) => `<div class="ra-card">${l.length ? l.map(rbaAuditRow).join('') : `<div class="ra-empty">${none}</div>`}</div>`, go = { users:['tab','users'], control:['sub','control'] };
+  return `<div class="ra-sec-hero is-${S.score >= 85 ? 'g' : S.score >= 60 ? 'a' : 'r'}"><span class="ra-sec-ring" style="--p:${S.score}"><b>${S.score}</b></span><div class="ra-grow"><b>${S.score >= 85 ? 'Well protected' : S.score >= 60 ? 'A few things to look at' : 'Needs attention now'}</b><small>${bad.length ? `${bad.length} of ${S.checks.length} checks need you` : `All ${S.checks.length} checks pass`}. How the whole platform is used.</small></div></div>
+    <div class="ra-tiles a24-t">${[[S.failed24.length, 'Failed sign-ins, 24 hours'], [S.newDev.length, 'New devices, 7 days'], [S.sens.length, 'Sensitive actions, 30 days'], [S.blocked.length, 'Blocked accounts']].map(([n, l]) => `<div class="ra-tile"><b>${n}</b><span>${l}</span></div>`).join('')}</div>
+    ${rbaSec('Checks')}<div class="ra-card ra-list ra-sec-list">${S.checks.map(c => `<div class="ra-mrow ra-sec-chk ${c.ok ? 'is-ok' : 'is-no'}"><span class="ra-sec-tick" aria-hidden="true">${c.ok ? '✓' : '!'}</span><span class="ra-grow"><b>${escapeHtml(c.t)}</b><small>${escapeHtml(c.h)}</small></span>${!c.ok && go[c.go] ? `<button type="button" class="ra-b ra-b-sm" data-rba="${go[c.go][0]}" data-v="${go[c.go][1]}">Open</button>` : ''}</div>`).join('')}</div>
+    ${rbaSec(`Who can administer (${people.length})`)}<div class="ra-card">${people.map(u => `<div class="ra-row" data-rba="user" data-v="${escapeAttr(u.id)}" role="button" tabindex="0">${rbaAvatar(u.name || u.username)}<div class="ra-grow"><div class="ra-t">${escapeHtml(u.name || u.username || '—')}</div><div class="ra-s">Last active ${escapeHtml(u.lastActiveAt || u.lastLoginAt ? rbaAgo(u.lastActiveAt || u.lastLoginAt) : 'never')}</div><div class="ra-pills">${rbaRolePill(u)}${u.blocked ? '<span class="ra-pill r">Blocked</span>' : ''}</div></div></div>`).join('')}</div>
+    ${rbaSec('Sign-in activity, 7 days')}${log(by([...S.failed7, ...S.newDev, ...S.lockouts]).slice(0, 40), 'No failed sign-ins, new devices or lock-outs.')}
+    ${rbaSec('Sensitive actions, 30 days')}${log(S.sens.slice(0, 60), 'No sensitive actions in 30 days.')}
+    <p class="ra-about">Outside the app: keep the newest Firestore rules published in Firebase, and App Check set to Enforce.</p>`;
+}
+rbaMoreHtml = (o => function(){
+  if(rbaSub === 'posture') return a24PostureHtml(); const h = o.apply(this, arguments); if(rbaSub) return h; const S = adminSecData();
+  return h.replace(/(<button type="button" class="ra-mrow" data-rba="sub" data-v="upkeep">)/, a24Row('sub', 'posture', 'shield', 'green', 'Platform security', `${S.score}% · ${S.checks.filter(c => !c.ok).length ? 'something needs you' : 'all checks pass'}`) + '$1');
+})(rbaMoreHtml);
+Object.assign(RBA_ACT, {
+  a24UsersCsv(){ const ids = a24UsersShown().map(u => u.id); if(ids.length) rbaStepUp('save a list of people', () => apCsvPeople(ids)); },
+  a24CosCsv(){ rbaStepUp('save the list of companies', () => apCsvCos()); }
+});
+const a24Need = (act, v, ic, tone, t, s) => `<button type="button" class="ra-need" ${act}="${v}"><span class="ra-ic ${tone}">${RBA_ICON[ic]}</span><span class="ra-grow"><b>${escapeHtml(t)}</b><small>${escapeHtml(s)}</small></span><span class="ra-chev">${RBA_ICON.chev}</span></button>`;
+rbaHomeHtml = (o => function(){ // follow-ups the Administrator asked to be reminded of (the web panel shows them under "Today")
+  const h = o.apply(this, arguments), due = apFollowUps().filter(f => f.due <= apToday()); if(!due.length) return h;
+  const c = a24Need('data-rba="userFilter" data-v', 's:follow', 'clock', 'gold', `${due.length} follow-up${due.length === 1 ? '' : 's'} due`, [...new Set(due.map(f => f.name || ''))].filter(Boolean).slice(0, 3).join(', ') || due[0].text.slice(0, 60)), at = h.indexOf('<button type="button" class="ra-need"');
+  return at > -1 ? h.slice(0, at) + c + h.slice(at) : c + h;
+})(rbaHomeHtml);
+a24CompaniesHtml = (o => function(){ const h = o.apply(this, arguments), g = a24.cosAt ? apGone() : []; return g.length ? a24Need('data-ap', 'gone', 'users', 'red', 'Deleted accounts still in a team', g.slice(0, 3).map(x => x.name).join(', ')) + h : h; })(a24CompaniesHtml);
+a24AnalyticsHtml = (o => function(){
+  const h = o.apply(this, arguments); if(!a24.cosAt) return h; const by = {}; a24Cols().forEach(c => { if(isSharedDemoId(c.id)) return; const k = rbCountry(c) || 'India'; by[k] = (by[k] || 0) + 1; });
+  return h + rbaSec('Companies by country') + `<div class="ra-card">${a24Bars(Object.entries(by).sort((a, b) => b[1] - a[1]))}</div>`;
+})(a24AnalyticsHtml);
+/* h179-end */
 
 </script>
 </body>

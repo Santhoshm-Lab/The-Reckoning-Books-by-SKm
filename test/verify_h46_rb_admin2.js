@@ -109,8 +109,8 @@ const shot = async (page, n) => { await page.evaluate(()=>{ toastStack.splice(0)
   await page.fill('#rbaAuditQ', 'approved'); await wait(page, 200);
   ok(/Pro approved/.test(await txt(page, '.ra-main')) && !/Signed in/.test(await txt(page, '.ra-main .ra-card')), 'Audit log search');
   await page.click('[data-rba="subBack"]'); await wait(page);
-  await page.click('.ra-main [data-ux-admin-go="companies"]'); await wait(page, 1200);
-  ok(await page.evaluate(()=>modal==='adminPanel' && adminTab==='companies'), 'Companies opens the full Admin Panel on that tab');
+  await page.click('.ra-main [data-rba="sub"][data-v="companies"]'); await wait(page, 1200);   // h179: a phone screen of its own, no longer the desktop panel
+  ok(await page.evaluate(()=>modal!=='adminPanel' && rbaSub==='companies' && !!document.getElementById('a24CoQ')), 'Companies opens its own phone screen');
   await page.evaluate(()=>window.rbBack()); await wait(page, 500);
   await page.click((await page.$('[data-rba-theme]')) ? '[data-rba-theme]' : '[data-rba89-ap="dark"]'); await wait(page, 300);
   ok(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')==='dark' && localStorage.getItem('rb_darkMode')==='1'), 'dark mode switch (remembered)');
