@@ -1,7 +1,7 @@
 // India compliance, December 2026 — each change switches on by its date:
 //  e-invoice format 1.2 and reverse-charge self-invoices RCMDOM / RCMIMP (1 Jan 2027, optional from 15 Dec 2026),
 //  14-digit e-way bill numbers (1 Jan 2027), PF wage ceiling ₹25,000 (17 Sep 2026, September split by days),
-//  MCA extensions for FY 2025-26 (AOC-4 31 Dec 2026, MGT-7 31 Jan 2027, DPT-3 31 Jul 2026),
+//  MCA extensions for FY 2025-26 (AOC-4 31 Jan 2027 by circular 07/2026, before 31 Dec 2026, MGT-7 31 Jan 2027, DPT-3 31 Jul 2026),
 //  compensation cess ended (1 Feb 2026), and the new GST law-panel entries.
 const { open } = require('./harness');
 const FILE = process.env.RB_FILE || '/home/claude/rb/index.html';
@@ -44,7 +44,7 @@ const clean = es => es.filter(e => !/favicon|net::|Failed to load resource/i.tes
     const f = k => { const o = L.find(x => x.key===k); return o && { due:o.due, statDue:o.statDue, status:o.status, ext:o.ext, fee:rocLateFee(o, '2026-12-21').amt, form:o.form }; };
     return { aoc:f('AOC-4|2025-26'), mgt:f('MGT-7|2025-26'), dpt:f('DPT-3|2025-26'), aoc26:f('AOC-4|2026-27'), any:L.length };
   });
-  ok(roc.aoc && roc.aoc.due==='2026-12-31' && roc.aoc.statDue==='2026-10-29' && roc.aoc.status!=='overdue' && roc.aoc.fee===0 && /05\/2026/.test(roc.aoc.ext), `AOC-4 FY 2025-26 extended to 31 Dec 2026, not overdue, no late fee (${JSON.stringify(roc.aoc)})`);
+  ok(roc.aoc && roc.aoc.due==='2027-01-31' && roc.aoc.statDue==='2026-10-29' && roc.aoc.status!=='overdue' && roc.aoc.fee===0 && /07\/2026/.test(roc.aoc.ext), `AOC-4 FY 2025-26 extended to 31 Jan 2027, not overdue, no late fee (${JSON.stringify(roc.aoc)})`);
   ok(roc.mgt && roc.mgt.due==='2027-01-31' && roc.mgt.status!=='overdue' && roc.mgt.fee===0, `${roc.mgt && roc.mgt.form} FY 2025-26 extended to 31 Jan 2027 (${JSON.stringify(roc.mgt)})`);
   ok(roc.dpt && roc.dpt.due==='2026-07-31' && roc.dpt.statDue==='2026-06-30', `DPT-3 FY 2025-26 extended to 31 Jul 2026 (${JSON.stringify(roc.dpt)})`);
   ok(!roc.aoc26 || !roc.aoc26.ext, 'FY 2026-27 dates are not extended');
