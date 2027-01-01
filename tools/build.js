@@ -65,7 +65,7 @@ function iconNames(code) {
 
   if (fs.existsSync(OUT)) { if (!fs.existsSync(path.join(OUT, '.built-by-release-step'))) stop(`${OUT} already exists and was not made by this step`); fs.rmSync(OUT, { recursive: true }); }
   fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, '.built-by-release-step'), '');
-  const skip = new Set(['index.html', 'firebase.json', 'skills-lock.json', 'node_modules', 'test', 'tools', 'functions', path.basename(OUT)]);
+  const skip = new Set(['index.html', 'firebase.json', 'skills-lock.json', 'node_modules', 'test', 'tools', 'functions', 'server', path.basename(OUT)]);
   for (const n of fs.readdirSync(ROOT)) {
     if (skip.has(n) || (n.startsWith('.') && n !== '.well-known') || /\.(md|zip)$/i.test(n)) continue;
     fs.cpSync(path.join(ROOT, n), path.join(OUT, n), { recursive: true });
