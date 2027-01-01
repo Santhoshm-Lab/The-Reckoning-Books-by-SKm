@@ -14715,6 +14715,7 @@ let inventorySearchQuery = '';
 const INVENTORY_PAGE = 50;          // items rendered per "Show more" click
 let inventoryStatusFilter = '';     // '' | 'low' | 'out' | 'ok'
 let inventoryLimit = INVENTORY_PAGE;
+let whStockLimit = INVENTORY_PAGE, batchLimit = INVENTORY_PAGE;  // rows of the lists by location and by batch
 let inventoryAddOpen = false;       // Add New Item section stays open across repaints
 let itemEditId = null; // null = "Create Stock Item" mode | a state.items id = editing that item in stockItemForm()
 let partiesSearchQuery = '';
@@ -26778,7 +26779,7 @@ function pendingInTransitForItem(itemId){
 function stockByLocationTable(){
   const activeWarehouses = state.warehouses.filter(w=>w.active!==false);
   if(activeWarehouses.length<2 || !state.items.length) return '';
-  const rows = state.items.map(item=>({ item, byWh: stockByWarehouseForItem(item) }));
+  const rows = state.items.slice(0, whStockLimit).map(item=>({ item, byWh: stockByWarehouseForItem(item) })), moreWh = state.items.length-rows.length;
   const anyInTransit = state.stockTransfers.some(t=>t.status==='in-transit');
   return `
     <div class="section-title">Stock by Location</div>
@@ -26795,7 +26796,7 @@ function stockByLocationTable(){
             <td class="num ccard-amount" data-label="Total" style="font-weight:700;">${rbQty(total+inTransit, item.unit)}</td>
           </tr>`;
         }).join('')}
-      </table>
+      </table>${moreWh>0 ? `<div class="table-more"><button class="btn secondary" id="whStockMoreBtn" type="button">Show more (${moreWh})</button></div>` : ''}
     </div></div>
     <p class="muted" style="font-size:12px;">Tag a "Location" on a Sales/Purchase/Credit/Debit Note item line (or a stock adjustment) to move it out of the default location. Use "Transfer Stock" below to rebalance quantity between locations without affecting your ledgers.${anyInTransit?' "In Transit" is stock dispatched but not yet received at its destination -- it counts in Total but not at either location until marked Received.':''}</p>
   `;
@@ -26995,10 +26996,10 @@ function batchRegister(){
     }
   }
   for(const a of state.stockAdjustments){ if(!a.batch || !a.itemId) continue; const k = a.itemId+'::'+a.batch; if(!groups[k]) groups[k] = { itemId:a.itemId, batch:a.batch, qty:0, expiry:null }; groups[k].qty += Number(a.qty)||0; if(a.expiry) groups[k].expiry = a.expiry; }
-  const today = new Date().toISOString().slice(0,10);
+  const today = new Date().toISOString().slice(0,10), byId = new Map(state.items.map(x=>[x.id, x]));
   return Object.values(groups).map(g=>{
     g.qty = rbQ6(g.qty);
-    const item = state.items.find(x=>x.id===g.itemId);
+    const item = byId.get(g.itemId);
     let daysToExpiry = null;
     if(g.expiry) daysToExpiry = Math.round((new Date(g.expiry) - new Date(today)) / 86400000);
     return { ...g, item, daysToExpiry, expired: daysToExpiry!=null && daysToExpiry<0 };
@@ -58974,7 +58975,7 @@ function viewInventory(){
         <div class="panel-body" style="padding:0;">
           <div class="table-scroll"><table class="rb-card-table">
             <tr><th>Item</th><th>Batch No.</th><th class="num">Qty on Hand</th><th>Expiry Date</th><th>Status</th></tr>
-            ${batches.map(b=>{
+            ${batches.slice(0, batchLimit).map(b=>{
               const statusBadge = b.qty<=0 ? `<span class="pill">Nil stock</span>` : b.expired ? `<span class="pill neg">Expired</span>` : (b.daysToExpiry!=null && b.daysToExpiry<=30) ? `<span class="pill neg">Expires in ${b.daysToExpiry}d</span>` : `<span class="pill pos">OK</span>`;
               return `<tr>
                 <td class="ccard-title" data-label="Item">${escapeHtml(b.item.name)}<div class="muted" style="font-size:12px;">${escapeHtml(b.item.unit||'')}</div></td>
@@ -58984,7 +58985,7 @@ function viewInventory(){
                 <td data-label="Status">${statusBadge}</td>
               </tr>`;
             }).join('')}
-          </table></div>
+          </table></div>${batches.length>batchLimit ? `<div class="table-more"><button class="btn secondary" id="batchMoreBtn" type="button">Show more (${batches.length-batchLimit})</button></div>` : ''}
         </div>
       </div>
       <p class="muted" style="font-size:12px;">Batches are created by entering a Batch No. (and optional Expiry Date) on a voucher's item line, for any item with "Track batch number &amp; expiry date" enabled. Qty on Hand nets purchases/sales-returns in against sales/purchase-returns out for that batch.</p>
@@ -69294,6 +69295,8 @@ function attachHandlers(){
     el.addEventListener('click', go);
     el.addEventListener('keydown', (e)=>{ if(e.key==='Enter' || e.key===' '){ e.preventDefault(); go(); } });
   });
+  document.getElementById('whStockMoreBtn')?.addEventListener('click', ()=>{ whStockLimit += INVENTORY_PAGE; render(); });
+  document.getElementById('batchMoreBtn')?.addEventListener('click', ()=>{ batchLimit += INVENTORY_PAGE; render(); });
   document.getElementById('inventoryShowMoreBtn')?.addEventListener('click', ()=>{ inventoryLimit += INVENTORY_PAGE; render(); });
   document.getElementById('inventoryClearFiltersBtn')?.addEventListener('click', ()=>{ inventorySearchQuery=''; inventoryStatusFilter=''; inventoryLimit = INVENTORY_PAGE; render(); });
   document.getElementById('inventoryAddItemBtn')?.addEventListener('click', ()=>{
@@ -126135,7 +126138,7 @@ async function edxAct(id, k, x){ if(!cosGuard()) return false; const r = edxGet(
   return edxSave(); }
 
 /* ---------- what happened to a document: six separate answers, each from its own evidence ---------- */
-function edxBook(r){ const V = rbMemoGet2('edxV', () => { const m = new Map(); state.vouchers.forEach(v => { if(v.edi) (m.get(v.edi) || m.set(v.edi, []).get(v.edi)).push(v); }); (state.pendingVouchers || []).forEach(v => { if(v.edi) (m.get('?' + v.edi) || m.set('?' + v.edi, []).get('?' + v.edi)).push(v); }); return m; }), v = V.get(r.root), w = V.get('?' + r.root); return v ? { st:'yes', v:v[0], all:v } : w ? { st:'wait', v:w[0], all:w } : { st:r.lnk && state.vouchers.some(x => x.id===r.lnk) ? 'yes' : 'no', v:state.vouchers.find(x => x.id===r.lnk) || null, all:[], hand:true }; }
+function edxBook(r){ const V = rbMemoGet2('edxV', () => { const m = new Map(); state.vouchers.forEach(v => { if(v.edi) (m.get(v.edi) || m.set(v.edi, []).get(v.edi)).push(v); }); (state.pendingVouchers || []).forEach(v => { if(v.edi) (m.get('?' + v.edi) || m.set('?' + v.edi, []).get('?' + v.edi)).push(v); }); return m; }), v = V.get(r.root), w = V.get('?' + r.root), lk = !v && !w && r.lnk ? state.vouchers.find(x => x.id===r.lnk) : null; return v ? { st:'yes', v:v[0], all:v } : w ? { st:'wait', v:w[0], all:w } : { st:lk ? 'yes' : 'no', v:lk || null, all:[], hand:true }; }
 function edxAnswer(r){ const s = edxSides(r), H = edxIdx().back.get(edxNorm(r.no)) || []; const a = H.filter(x => ['ack', 'conf'].includes(edxCls(x.kind)) && x.resp && edxPair(x)===edxPair(r) && x.from!==r.from).sort((p, q) => String(p.date + p.at).localeCompare(q.date + q.at)).pop(); return a ? { v:a.resp, doc:a } : r.ans ? { v:r.ans.v, hand:r.ans } : { v:'' }; }
 function edxFlow(r){ const s = edxSides(r), b = edxBook(r), an = edxAnswer(r), ap = edxAp(r), out = s.dir==='out', T = [];
   T.push(['Preparation', r.stop ? ['muted', 'Cancelled'] : r.draft ? ['warn', 'Draft'] : ['ok', 'Ready']]); T.push(['Transmission', out ? r.sent ? ['ok', 'Sent in a message'] : r.src ? ['ok', 'Sent in a message'] : ['muted', 'Not sent from here'] : r.src ? ['ok', 'Received in a message'] : ['ok', 'File taken in']]);
@@ -130334,7 +130337,9 @@ const gvMemo = { k:'', m:new Map() };
 // finds one record by its id without reading the whole list each time; the place in the list is checked before it is used
 const gvIx = new WeakMap(); function gvBy(A, id){ let M = gvIx.get(A); if(!M || M.n!==A.length){ gvIx.set(A, M = { n:A.length, m:new Map() }); for(let i = A.length - 1; i >= 0; i--) if(A[i]) M.m.set(A[i].id, i); } const i = M.m.get(id); if(i!=null && A[i] && A[i].id===id) return A[i]; return A.find(x => x && x.id===id); }
 const gvNowDay = { t:0, f:'', v:'' }; function gvDay(){ const t = Date.now(); if(Math.abs(t - gvNowDay.t) > 500 || gvNowDay.f!==abFixedDay){ gvNowDay.t = t; gvNowDay.f = abFixedDay; gvNowDay.v = aiToday(); } return gvNowDay.v; }
-function gvGet(k, f){ const n = [(currentCompany || {}).id, (currentUser || {}).id, rbDataVersion, state.vouchers.length, state.ledgers.length, state.items.length, (state.stockAdjustments || []).length, (state.pendingVouchers || []).length, (state.salesOrders || []).length, (state.purchaseOrders || []).length, gvDay(), rbLang].join('|'); if(gvMemo.k!==n){ gvMemo.k = n; gvMemo.m = new Map(); } if(gvMemo.m.has(k)) return gvMemo.m.get(k); const v = acxMemo(f); gvMemo.m.set(k, v); return v; }
+const gvKey = () => [(currentCompany || {}).id, (currentUser || {}).id, rbDataVersion, state.vouchers.length, state.ledgers.length, state.items.length, (state.stockAdjustments || []).length, (state.pendingVouchers || []).length, (state.salesOrders || []).length, (state.purchaseOrders || []).length, gvDay(), rbLang].join('|');
+/* many thousand calls in one calculation: the key is made once as long as nothing was changed */
+function gvGet(k, f){ const c = rbMemo && rbMemo.get('gvKey'), same = c && c.v===rbDataVersion && c.l===state.vouchers.length && c.a===(state.stockAdjustments || []).length, n = same ? c.k : gvKey(); if(rbMemo && !same) rbMemo.set('gvKey', { k:n, v:rbDataVersion, l:state.vouchers.length, a:(state.stockAdjustments || []).length }); if(gvMemo.k!==n){ gvMemo.k = n; gvMemo.m = new Map(); } if(gvMemo.m.has(k)) return gvMemo.m.get(k); const v = acxMemo(f); gvMemo.m.set(k, v); return v; }
 
 /* ---------- one suggestion ----------
    { id, key, ag, kind, title, why, how, ev:[{t,v}], lvl, miss:[], alt:[], impact, limits, act:{type,date,narr,lines:[[ledger,dr,cr]],items?}, src:[voucher, signature], st, hist, vid } */
@@ -130493,10 +130498,12 @@ const iwTo = a => currentUser && isReadOnlyMode() ? false : true;
 async function iwSave(K, o){ if(isReadOnlyMode()){ rbKeepBack(K); cosGuard(); return false; } try{ if(!(await saveVouchers(K))) return false; }catch(e){ if(!e || !e.rbSave) throw e; return false; } rbDataVersion++; if(rbMemo) rbMemo.clear(); gvMemo.k = ''; if(o && o.say) toast(o.say, { type:'success' }); return true; }
 
 /* ---------- batches: what came in, what left, where it is ---------- */
+// every line with a batch, by item: read once and not once for each item
+const iwBatIx = () => gvGet('batix', () => { const M = new Map(), at = i => { let x = M.get(i); if(!x) M.set(i, x = { v:[], a:[], t:[] }); return x; }; state.vouchers.forEach(v => { if(!v.items) return; const d = itemVoucherDirection(v.type); if(d) v.items.forEach(i => { if(i.batch && i.qty > 0) at(i.itemId).v.push([v, i, d]); }); }); state.stockAdjustments.forEach(a => { if(a.batch) at(a.itemId).a.push(a); }); state.stockTransfers.forEach(t => { if(t.batch) at(t.itemId).t.push(t); }); return M; });
 function iwBat(id){ return gvGet('bat|' + id, () => { const M = new Map(), main = defaultWarehouseId(), at = b => { let x = M.get(b); if(!x) M.set(b, x = { no:b, itemId:id, q:0, wh:{}, exp:'', mfd:'', ref:'', from:[], to:[] }); return x; }, mv = (x, wh, q) => { x.q = rbQ6(x.q + q); wh = wh || main; x.wh[wh] = rbQ6((x.wh[wh] || 0) + q); };
-  (rbMemo ? state.vouchers : state.vouchers).forEach(v => { if(!v.items) return; const d = itemVoucherDirection(v.type); if(!d) return; v.items.forEach(i => { if(i.itemId!==id || !i.batch || !(i.qty > 0)) return; const x = at(i.batch); mv(x, i.warehouseId, d * i.qty); if(i.expiry) x.exp = i.expiry; (d > 0 ? x.from : x.to).push({ k:'v', id:v.id, q:i.qty, d:v.date }); }); });
-  state.stockAdjustments.forEach(a => { if(a.itemId!==id || !a.batch) return; const x = at(a.batch); mv(x, a.warehouseId, +a.qty || 0); if(a.expiry) x.exp = a.expiry; (a.qty > 0 ? x.from : x.to).push({ k:'a', id:a.id, q:Math.abs(a.qty), d:a.date, mo:a.mfoId || '', t:a.reason || '' }); });
-  state.stockTransfers.forEach(t => { if(t.itemId!==id || !t.batch || !M.has(t.batch)) return; const x = at(t.batch); x.wh[t.fromWarehouseId] = rbQ6((x.wh[t.fromWarehouseId] || 0) - t.qty); if(t.status!=='in-transit') x.wh[t.toWarehouseId] = rbQ6((x.wh[t.toWarehouseId] || 0) + t.qty); });
+  const IX = iwBatIx().get(id) || { v:[], a:[], t:[] }; IX.v.forEach(([v, i, d]) => { const x = at(i.batch); mv(x, i.warehouseId, d * i.qty); if(i.expiry) x.exp = i.expiry; (d > 0 ? x.from : x.to).push({ k:'v', id:v.id, q:i.qty, d:v.date }); });
+  IX.a.forEach(a => { const x = at(a.batch); mv(x, a.warehouseId, +a.qty || 0); if(a.expiry) x.exp = a.expiry; (a.qty > 0 ? x.from : x.to).push({ k:'a', id:a.id, q:Math.abs(a.qty), d:a.date, mo:a.mfoId || '', t:a.reason || '' }); });
+  IX.t.forEach(t => { if(!M.has(t.batch)) return; const x = at(t.batch); x.wh[t.fromWarehouseId] = rbQ6((x.wh[t.fromWarehouseId] || 0) - t.qty); if(t.status!=='in-transit') x.wh[t.toWarehouseId] = rbQ6((x.wh[t.toWarehouseId] || 0) + t.qty); });
   iwS().bat.forEach(b => { if(b.itemId!==id) return; const x = at(b.no); x.rec = b; if(b.exp) x.exp = b.exp; x.mfd = b.mfd || ''; x.ref = b.ref || ''; x.sup = b.sup || ''; }); const t = aiToday(); return [...M.values()].map(x => ({ ...x, left:x.exp ? uaeDaysTo(x.exp) : null, dead:!!x.exp && x.exp < t })); }); }
 const iwBatOf = (id, no) => iwBat(id).find(b => b.no===no);
 /* Which batch to take first: the one that expires first. This is a rule for the shelf and has nothing to do with the cost method. */
@@ -135284,7 +135291,7 @@ function wbTake(id, w, q, o){ o = o || {}; const i = iwIt(id), B = new Map((i &&
   let left = rbQ6(q); const out = []; for(const x of L){ if(left <= 1e-6) break; const free = rbQ6(x.q - (busy.get([x.b, x.n, x.s].join('|')) || 0)), t = Math.min(left, free); if(t <= 1e-6) continue; out.push({ i:id, w, b:x.b, n:x.n, s:x.s, q:rbQ6(t), exp:(B.get(x.n) || {}).exp || '' }); left = rbQ6(left - t); } return { L:out, left }; }
 // where to put goods: next to the same goods if there is room, else the place kept for the item, else an empty storage place
 function wbFor(id, w, q){ const B = wbBins(w).filter(b => ['stor', 'pick'].includes(b.area)), room = b => { const r = wbRoom(w, b.id); return r.free==null ? 1e12 : r.free; }, mine = B.filter(b => wbIn(w, b.id).some(x => x.i===id)), own = B.filter(b => b.item===id), free = B.filter(b => !b.item && !wbIn(w, b.id).length), any = B.filter(b => !b.item); for(const [L, why] of [[own, 'Kept for this item'], [mine, 'The same goods stand there'], [free, 'Empty'], [any, 'Has room']]){ const b = L.find(b => room(b) >= q - 1e-6); if(b) return { b, why }; } return null; }
-const wbUnput = w => gvGet('wbun|' + (w || ''), () => iwStock().flatMap(i => wbPos(i.id).filter(x => !x.b && x.q > 1e-6 && (!w || x.w===w) && wbBins(x.w).length).map(x => ({ ...x, to:wbFor(i.id, x.w, x.q) }))));
+const wbUnput = w => gvGet('wbun|' + (w || ''), () => iwStock().flatMap(i => wbPos(i.id).filter(x => !x.b && x.q > 1e-6 && (!w || x.w===w) && wbBins(x.w).length).map(x => ({ ...x, get to(){ return this.t$===undefined ? this.t$ = wbFor(i.id, x.w, x.q) : this.t$; } }))));
 // refill: picking places with a least and a most quantity
 function wbRefill(){ return gvGet('wbrf', () => state.warehouses.flatMap(w => wbBins(w.id).filter(b => b.item && +b.min > 0 && iwIt(b.item)).map(b => { const have = rbQ6(wbIn(w.id, b.id).filter(x => x.i===b.item).reduce((s, x) => s + x.q, 0)); if(have >= +b.min) return null; const need = rbQ6((+b.max > 0 ? +b.max : +b.min) - have), T = wbPos(b.item).filter(x => x.w===w.id && x.b!==b.id && x.b!==WB_P && x.q > 1e-6 && !WB_NO[(wbOf(w.id, x.b) || {}).area]), pick = wbTake(b.item, w.id, 1e12).L.filter(x => x.b!==b.id); let left = need; const rows = []; pick.forEach(x => { const q = Math.min(left, x.q); if(q > 1e-6){ rows.push({ i:b.item, w:w.id, f:x.b, t:b.id, n:x.n, s:x.s, q:rbQ6(q), k:'rep' }); left = rbQ6(left - q); } }); void T; return { w:w.id, b, have, need, rows, left }; }).filter(Boolean))); }
 // goods that left by an invoice without naming a place: taken from the places in the usual order
@@ -135303,7 +135310,7 @@ function iwVpl(){ IW_V.pl = function(){ const u = gvUi(), f = u.f, W = state.war
   const G = new Map(); B.filter(b => !f.wba || b.area===f.wba).forEach(b => { const k = [b.zone, b.aisle, b.rack].filter(Boolean).join(' · ') || '—'; if(!G.has(k)) G.set(k, []); G.get(k).push(b); }); const q = String(f.wbq || '').toLowerCase(), rows = iwStock().flatMap(i => wbPos(i.id).filter(x => x.w===w && (!q || [i.name, i.sku, i.barcode, x.n, x.s, wbN(x.w, x.b)].some(z => String(z || '').toLowerCase().includes(q))) && (!f.wba || (wbOf(w, x.b) || {}).area===f.wba)).map(x => ({ i, x })));
   return gvTiles([gvTile('Places in use', B.length ? `${B.filter(b => wbIn(w, b.id).length).length} / ${B.length}` : '—', gvU(iwWn(w))), gvTile('Room in use', (() => { const c = B.filter(b => +b.cap > 0), a = c.reduce((s, b) => s + +b.cap, 0); return a ? Math.round(c.reduce((s, b) => s + wbRoom(w, b.id).q, 0) / a * 100) + '%' : '—'; })(), xH(B.some(b => +b.cap > 0) ? 'of places with a known size' : 'No place has a size yet')), gvTile('Without a place', un.length, xH('positions to put away')), gvTile('To put right', C.length, xH('differences'))])
   + gvPnl('Map', gvFlt(gvSel('wbw', 'Location', W.map(x => [x.id, x.name, 1]), w) + gvSel('wba', 'Area', [['', 'All areas'], ...WB_AR], f.wba)) + (B.length ? `<div class="wb-map">${[...G].map(([k, L]) => `<section><h4 data-no-tr>${cosE(k)}</h4><div>${L.map(b => { const r = wbRoom(w, b.id), p = r.cap ? Math.min(100, Math.round(r.q / r.cap * 100)) : null; return `<button type="button" class="wb-c${r.q > 1e-6 ? ' is-on' : ''}${WB_NO[b.area] ? ' is-no' : ''}" data-gv="wbSee" data-a="${cosA(w + '~' + b.id)}"><b data-no-tr>${cosE([b.shelf, b.bin].filter(Boolean).join('-') || b.nm)}</b><small>${xH(wbArN(b.area))}</small><span data-no-tr>${gvQ(r.q)}${r.cap ? ` / ${gvQ(r.cap)}` : ''}</span>${p==null ? '' : `<i style="inline-size:${p}%"></i>`}</button>`; }).join('')}</div></section>`).join('')}</div>` : gvNo('This location has no places yet. Its goods count as without a place, and nothing changes in your stock.')) + gvPN('The map shows the places as you entered them, not a drawing of the building.'), can ? gvBt('Set up places', 'iwWh', w, '') + gvBt('Add many places', 'wbGen', w) : '')
-  + (B.length ? gvPnl('To put away', gvTbl('wbun', ['Item', 'Batch', 'Quantity', 'Suggested place', 'Why', ''], un.map(x => [iwL(iwIt(x.i)), cosE(x.n || '—'), gvQ(x.q), x.to ? `<b data-no-tr>${cosE(x.to.b.nm)}</b>` : xH('No place has enough room'), x.to ? xH(x.to.why) : '', can ? (x.to ? gvBt('Put it there', 'wbPut', [x.w, x.i, x.n, x.to.b.id, x.q].join('~'), '') + ' ' : '') + gvBt('Other place', 'wbMv', [x.w, '', x.i, x.n].join('~')) : '']), { num:[2], none:'All goods have a place' })) + gvPnl('Refill the picking places', gvTbl('wbrf', ['Place', 'Item', 'There', 'Missing', 'From', ''], rf.map(r => [cosE(r.b.nm), iwL(iwIt(r.b.item)), gvQ(r.have), gvQ(r.need), r.rows.length ? `<span data-no-tr>${cosE(r.rows.map(x => `${wbN(r.w, x.f)}: ${gvQ(x.q)}`).join(', '))}</span>` : xH('Nothing left elsewhere'), can && r.rows.length ? gvBt('Move', 'wbRef', r.w + '~' + r.b.id, '') : '']), { num:[2, 3], none:'Nothing to refill. Give a picking place an item, a least and a most quantity to use this.' })) : '')
+  + (B.length ? gvPnl('To put away', gvTbl('wbun', ['Item', 'Batch', 'Quantity', 'Suggested place', 'Why', ''], un, { num:[2], none:'All goods have a place', row:x => [iwL(iwIt(x.i)), cosE(x.n || '—'), gvQ(x.q), x.to ? `<b data-no-tr>${cosE(x.to.b.nm)}</b>` : xH('No place has enough room'), x.to ? xH(x.to.why) : '', can ? (x.to ? gvBt('Put it there', 'wbPut', [x.w, x.i, x.n, x.to.b.id, x.q].join('~'), '') + ' ' : '') + gvBt('Other place', 'wbMv', [x.w, '', x.i, x.n].join('~')) : ''] })) + gvPnl('Refill the picking places', gvTbl('wbrf', ['Place', 'Item', 'There', 'Missing', 'From', ''], rf.map(r => [cosE(r.b.nm), iwL(iwIt(r.b.item)), gvQ(r.have), gvQ(r.need), r.rows.length ? `<span data-no-tr>${cosE(r.rows.map(x => `${wbN(r.w, x.f)}: ${gvQ(x.q)}`).join(', '))}</span>` : xH('Nothing left elsewhere'), can && r.rows.length ? gvBt('Move', 'wbRef', r.w + '~' + r.b.id, '') : '']), { num:[2, 3], none:'Nothing to refill. Give a picking place an item, a least and a most quantity to use this.' })) : '')
   + (C.length ? gvPnl('To put right', gvTbl('wbck', ['What', ''], C.map(x => [gvU(x.t), can && !x.b && wbFixRows(x.i, w).length ? gvBt('Take it from the places', 'wbFix', w + '~' + x.i, '') : '']), {}), can && C.filter(x => !x.b).length > 1 ? gvBt('Take all from the places', 'wbFixA', w) : '') : '')
   + gvPnl('What stands where', gvFlt(`<label>${xH('Search')}<input type="search" data-gvset="wbq" value="${cosA(f.wbq || '')}"></label>`) + gvTbl('wbps', ['Place', 'Item', 'Batch', 'Serial number', 'Quantity', 'State', 'Last move', ''], rows.map(({ i, x }) => [x.b ? gvU(wbN(w, x.b)) : xH('Without a place'), iwL(i), cosE(x.n || '—'), cosE(x.s || '—'), `<b class="${x.q < 0 ? 'neg' : ''}">${gvQ(x.q)}</b>` + cosE(iwUn(i)), xH(x.b===WB_P ? 'Picked' : wbArN((wbOf(w, x.b) || {}).area)), x.d ? gvD(x.d) : '—', can && x.b!==WB_P && x.q > 0 ? gvBt('Move', 'wbMv', [w, x.b, i.id, x.n, x.s].join('~')) : '']), { num:[4], none:'No goods here' }), gvBt('Save as CSV', 'wbCsv', w) + gvBt('Moves', 'wbHist', w)); }; }
 if(!IW_TABS.some(t => t[0]==='pl')) IW_TABS.splice(IW_TABS.findIndex(t => t[0]==='xf'), 0, ['pl', 'Places']);
