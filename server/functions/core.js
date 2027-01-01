@@ -125,7 +125,11 @@ function acxOccMake(t, date){ // the entry of one occurrence, not stored; null w
   const base = { date, narration:t.narration || t.name, createdAt:new Date().toISOString(), fromRecurring:t.id }; if(t.type==='Sales' && t.items && t.items.length) return t.partyLedgerId && t.taxableLedger ? { ...base, type:'Sales', entries:entriesForRecurringSales(t), items:t.items.map(it => ({ ...it })) } : null;
   const a = Number(t.amount) || 0; return t.ledgerA && t.ledgerB && a > 0 ? { ...base, type:t.type, entries:entriesForRecurring(t.type, t.ledgerA, t.ledgerB, a) } : null;
 }
-return { rbVoucherWrong, voucherAmount, enPer, enShut, enWin, enNeedN, enVNeedN, enVSig, enMayOk, acxNext, acxOver, acxOccId, acxOccMake, EN_PST, EN_AK };
+const LV_YES = ['iexp', 'dexp', 'dinc', 'iinc', 'curl', 'prov', 'provsub', 'ca', 'fa', 'misc'];
+function lvWhy(P, v, d, U, L){ // '' = inside the rules; otherwise why this entry stays with a person. U: what was posted that day already.
+  if(!P || !(P.max > 0) || !(P.day > 0) || !(P.cnt > 0)) return 'The limits are not complete'; if(!v || v.type!=='Journal') return 'A person has to post this kind of entry'; if(!(P.tpl || []).includes(v.fromRecurring)) return 'This repeating entry was not chosen'; if((P.from && d < P.from) || (P.until && d > P.until)) return 'Outside the time of the policy';
+  const E = v.entries || [], a = Math.round(E.reduce((s, e) => s + (+e.dr || 0), 0) * 100) / 100; if(E.some(e => { const l = L.find(x => x.id===e.ledgerId); return !l || l.employeeId || l.partyType || !LV_YES.includes(l.group); })) return 'It touches money, people, tax, stock, sales, purchases, loans or capital'; if(!(a > 0)) return 'There is no amount'; if(a > P.max) return 'More than the limit for one entry'; if(U.n + 1 > P.cnt) return 'The number of entries for one day is reached'; if(Math.round((U.a + a) * 100) / 100 > P.day) return 'The amount for one day is reached'; return ''; }
+return { rbVoucherWrong, voucherAmount, enPer, enShut, enWin, enNeedN, enVNeedN, enVSig, enMayOk, acxNext, acxOver, acxOccId, acxOccMake, EN_PST, EN_AK, lvWhy };
 };
 module.exports.storage = function(firebase, db){
 const RBZ = (function(){
