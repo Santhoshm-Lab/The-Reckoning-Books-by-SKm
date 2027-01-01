@@ -77,5 +77,6 @@ const { kit } = require('./h145-kit');
   await eq('without the right to see reports it does not open', true, () => { const o = deskAllowed; deskAllowed = q => q !== 'reports' && o(q); lwCmp('pl'); const r = !lwC; deskAllowed = o; return r; });
   // the refused saves above are written to the console on purpose
   const other = k.errors.filter(e => !/insufficient permissions|permission-denied/.test(e)); k.errors.splice(0, k.errors.length, ...other);
+  for (const w of [320, 390]) { await p.setViewportSize({ width: w, height: 844 }); await eq(`phone, ${w} px, largest text: no step of the start help is wider than the screen`, [], async () => { xpSet({ ts: 1.3 }); const o = []; for (const s of lwSteps().map(x => x.k)) { xpShut(true); lwStart(s); await new Promise(r => setTimeout(r, 200)); const b = document.querySelector('#xpWin #xpB'); if (!b || b.scrollWidth > b.clientWidth + 1) o.push(s + (b ? ' ' + b.scrollWidth + '/' + b.clientWidth : ' not open')); } xpShut(true); xpSet({ ts: 1 }); return o; }); }
   await done();
 })().catch(e => { console.error(e); process.exit(1); });
