@@ -1,5 +1,5 @@
 // Loads an index.html under http://rb.test with Firebase replaced by mock-firebase.js and other CDNs stubbed.
-const { chromium } = require('playwright'); const fs = require('fs'), path = require('path');
+require('./clock'); const { chromium } = require('playwright'); const fs = require('fs'), path = require('path');
 const MOCK = fs.readFileSync(path.join(__dirname, 'mock-firebase.js'), 'utf8');
 async function open(file, opts = {}) {
   // an old copy (index.hNN.html) that isn't on this computer: open the page under test, see hasBefore()
