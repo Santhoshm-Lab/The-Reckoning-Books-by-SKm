@@ -3,6 +3,7 @@
 //   node tools/build.js && node tools/run-tests.js                 all of them
 //   node tools/run-tests.js --part 2/8                             one of eight equal parts (GitHub runs the parts side by side)
 //   node tools/run-tests.js --page index.html --only two_step      another page, or only files whose name has these letters
+//   RB_TODAY=real node tools/run-tests.js                          with the real date (test/clock.js says why they have a day of their own)
 //
 // A file that fails is run once more, alone, before it counts: a busy machine can make a timing check miss.
 const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
@@ -16,7 +17,7 @@ const all = fs.readdirSync(path.join(ROOT, 'test')).filter(f => /^verify_.*\.js$
 const bins = Array.from({ length: parts }, () => ({ t: 0, f: [] })); for (const f of all) { const b = bins.reduce((m, x) => x.t < m.t ? x : m); b.t += secs[f] || 20; b.f.push(f); }
 const mine = bins[part - 1].f, bad = [], took = {};
 const OUT = process.env.RB_OUT || path.join(require('os').tmpdir(), 'rb-test-pictures'); fs.mkdirSync(OUT, { recursive: true }); // screenshots some tests take
-const env = { ...process.env, RB_FILE: PAGE, RB_OUT: OUT, NODE_PATH: [path.join(ROOT, 'tools/node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter) };
+const env = { ...process.env, RB_FILE: PAGE, RB_OUT: OUT, NODE_PATH: [path.join(ROOT, 'tools/node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter), NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${JSON.stringify(path.join(ROOT, 'test/clock.js'))}`].filter(Boolean).join(' ') }; // every test starts on the same day
 const run = f => new Promise(done => { const t = Date.now(), p = spawn('node', [path.join('test', f), PAGE], { cwd: ROOT, env }); let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
   const kill = setTimeout(() => { out += '\n(stopped after 6 minutes)'; p.kill('SIGKILL'); }, 360000); p.on('close', c => { clearTimeout(kill); took[f] = Math.round((Date.now() - t) / 1000); done({ f, ok: c === 0, out }); }); });
 (async () => {
