@@ -1,0 +1,13 @@
+// Sample data for jobs, limits, bank files, tax forms and messages. Runs in the page after h172-seed, h175-seed and h176-seed.
+module.exports = async () => {
+  const say = async (l, f) => { let r; try { r = await f(); } catch (e) { r = e.message; } if (!r || typeof r === 'string' && / /.test(r)) console.error('seed177', l, r); return r; }, D = (m, d) => `2026-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const bk = state.ledgers.find(l => l.group === 'bank' && !l.currency).id, ex = state.ledgers.find(l => l.group === 'iexp').id; state.ledgers.push({ id: 'se_prov', name: 'Rent to pay', group: 'prov', opening: 0 }, { id: 'se_late', name: 'Corner Shop', group: 'sundeb', opening: 0, phone: '9840012345' }); await saveLedgers();
+  state.vouchers.push({ id: 'se_inv', type: 'Sales', invoiceNo: 'CS-1', invNo: 'CS-1', date: D(10, 5), dueDate: D(11, 4), narration: 'Lamps', entries: [{ ledgerId: 'se_late', dr: 5000, cr: 0 }, { ledgerId: 'sd_sale', dr: 0, cr: 5000 }], createdAt: D(10, 5) + 'T09:00:00Z' }); await saveVouchers();
+  state.recurringTemplates.push({ id: 'se_r', name: 'Rent of the shop', type: 'Journal', active: true, frequency: 'monthly', nextDueDate: D(12, 31), narration: 'Rent', ledgerA: ex, ledgerB: 'se_prov', amount: 900 }); await saveRecurringTemplates();
+  await say('jobs', () => jbUsual(JB_USUAL.map(x => x[0]))); for (const k of ['cur', 'due', 'inv']) await say('run ' + k, () => jbNow(enS().jobs.find(j => j.k === k).id));
+  await say('limits', () => lvSave({ max: 1000, day: 2000, cnt: 2, until: '2027-03-31', T: [{ t: 'se_r' }], why: 'Rent is the same each month' })); await say('trial', () => lvSim());
+  await say('bank', () => bnkFeed(bk, bnkRead(':20:S\n:25:BANKINBB/000123456789\n:28C:1/1\n:60F:C261201INR1000,00\n:61:2612101210C500,50NTRFINV-7//S1\n:86:Corner Shop\n:61:2612111211D200,00NCHGNONREF//S2\n:86:Fee\n:62F:C261231INR1300,50\n-')[0], { file: 'december.sta' }));
+  const g = await say('form', () => goNew({ k: 'gstr1', per: 'November 2026' })); if (g && g.id) await say('handed', () => goStep(g.id, 'handed')); await say('form 2', () => goNew({ k: 'eway', per: 'CS-1' }));
+  await say('agree', () => cmAgree('se_late', { em: 'shop@example.com', mo: '9840012345', c_mail: '1', how: 'Order of 3 May' })); await say('note', () => cmAdd({ k: 'due', led: 'se_late', ch: 'mail' })); await say('set up', () => igSave('mailapi', { prov: 'Mail provider', env: 'sandbox' }));
+  mnErr('Could not open the page for a person'); rbDataVersion++; gvMemo.k = ''; modal = null; render(); return { jobs: enS().jobs.length, runs: enS().jr.length, sub: enS().sub.length, com: enS().com.length };
+};
