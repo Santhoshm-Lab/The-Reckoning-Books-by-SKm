@@ -27,7 +27,7 @@ const nativeMock = ver => `(() => { window.__calls = []; const c = (n) => (...a)
     app:(document.querySelector('.adm-app') || {}).textContent || '', body:document.querySelector('.admin-console-body').textContent, feed:[...document.querySelectorAll('.adm-feed b')].map(b => b.textContent) }));
   ok(/RB Admin/.test(W.brand) && W.logo && W.h2 === 'RB Admin', 'Admin Panel shows the RB Admin logo and name (side bar and top bar)');
   ok(/₹499/.test(W.money) && /₹5,498/.test(W.money) && W.bars === 6, 'Revenue card: this month ₹499, FY total, 6 months of bars');
-  ok(/RB Admin app 1\.\d/.test(W.app), 'RB Admin app card on the Overview');
+  ok(/RB Admin app 2\.0/.test(W.app), 'RB Admin app card on the Overview');
   ok(!/New This Week/.test(W.body), 'the old four number boxes (repeats of the pulse) are gone');
   ok(W.feed.includes('Failed sign-in') && !W.feed.some(x => /_/.test(x)), 'Recent activity reads in plain words: ' + W.feed.slice(0, 3).join(', '));
   await page.screenshot({ path: OUT + '/t_web_overview.png' });
@@ -67,7 +67,7 @@ const nativeMock = ver => `(() => { window.__calls = []; const c = (n) => (...a)
   await page.screenshot({ path: OUT + '/t_app_home.png' });
   await page.evaluate(() => document.querySelector('.ra-update').click()); await page.waitForTimeout(300);
   const A = await page.evaluate(() => ({ sub:rbaSub, t:document.querySelector('.rba').textContent, n:document.querySelectorAll('.ra-about-new .ra-mrow').length }));
-  ok(A.sub === 'about' && /Update to 1\.\d/.test(A.t) && /How to update/.test(A.t) && A.n === (await page.evaluate(() => RBA_APK_NEW.length)) && A.n >= 5, 'the reminder opens About RB Admin: update steps and 7 things new in 1.6');
+  ok(A.sub === 'about' && /Update to 2\.0/.test(A.t) && /How to update/.test(A.t) && A.n === (await page.evaluate(() => RBA_APK_NEW.length)) && A.n >= 5, 'the reminder opens About RB Admin: update steps and every new thing of 2.0');
   ok(/Installed/.test(A.t) && /Hidden/.test(A.t), 'About shows this phone’s install date and overlay protection');
   await page.screenshot({ path: OUT + '/t_app_about.png', fullPage:true });
   await page.evaluate(() => { rbaSub = ''; rbaTab = 'more'; rbaRepaint(); }); await page.waitForTimeout(200);
@@ -99,7 +99,7 @@ const nativeMock = ver => `(() => { window.__calls = []; const c = (n) => (...a)
   const errs2 = clean(errors); await browser.close();
 
   // ---- 3. app 1.6 installed: no reminder
-  ({ browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: nativeMock(process.env.RBA_LATEST || '1.8') }));
+  ({ browser, page, errors } = await open(FILE, { viewport:{ width:412, height:915 }, ctx:{ isMobile:true, hasTouch:true }, query:'?app=admin', secure:true, initScript: nativeMock(process.env.RBA_LATEST || '2.0') }));
   await page.evaluate(async (seed) => { eval('(' + seed + ')')(); currentUser = { ...__fsStore.users.ad, isAdmin:true }; users = Object.values(__fsStore.users); screen = 'gateway'; modal = null; rbaFull = false; rbaTab = 'home'; rbaSub = ''; renderGateway(); rbaLockHide(); rbaRepaint(); }, seed);
   await page.waitForTimeout(400);
   ok(await page.evaluate(() => !document.querySelector('.ra-update')), 'app 1.6: no update reminder');
