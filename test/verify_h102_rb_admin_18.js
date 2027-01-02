@@ -33,10 +33,10 @@ const seed = () => {
   await page.waitForTimeout(400);
   await page.evaluate(async () => { if(document.getElementById('rbaLock')){ for(const d of '135790') await rbaPinDigit(d); } }); await page.waitForTimeout(400);
   await page.evaluate(() => { users = Object.values(__fsStore.users); rbaTab = 'home'; rbaSub = ''; rbaRepaint(); }); await page.waitForTimeout(300);
-  ok(await page.evaluate(() => /^h1\d\d/.test(RB_BUILD) && RBA_APK_LATEST === '1.8' && RBA_APK_NEW.length === 5), 'Build h102, RB Admin latest 1.8 with 5 new things');
+  ok(await page.evaluate(() => /^h1\d\d/.test(RB_BUILD) && RBA_APK_LATEST === '2.0' && RBA_APK_NEW.length === 6), 'RB Admin latest 2.0 with 6 new things');
   const H = await page.evaluate(() => ({ fb:(document.querySelector('.ra-fb-home') || {}).textContent || '', up:(document.querySelector('.ra-update') || {}).textContent || '', needs:(document.querySelector('.ra-needs') || {}).textContent || '' }));
   ok(/2 new feedback/.test(H.fb) && /4\.0 ★/.test(H.fb), 'Home: “2 new feedback · 4.0 ★” card: ' + H.fb.trim().slice(0, 60));
-  ok(/RB Admin 1\.8 is ready/.test(H.up), 'App 1.7 installed: Home shows “RB Admin 1.8 is ready”');
+  ok(/RB Admin 2\.0 is ready/.test(H.up), 'App 1.7 installed: Home shows “RB Admin 2.0 is ready”');
   ok(/1 open ticket/.test(H.needs), 'Open tickets count only real tickets (1), not feedback');
   await page.screenshot({ path: OUT + '/1_home.png' });
 
@@ -99,7 +99,7 @@ const seed = () => {
   ok(await page.evaluate(() => /Play test complete/.test((document.querySelector('.ra-fb-home') || {}).textContent || '')), 'Home shows “Play test complete”');
   ok(await page.evaluate(() => rbaAuditLabel('play_app_open') === 'Opened the Android app'), 'Audit log says “Opened the Android app”');
   await page.evaluate(() => RBA_ACT.sub('about')); await page.waitForTimeout(150);
-  ok(await page.evaluate(() => document.querySelectorAll('.ra-about-new .ra-mrow').length === 5 && /Play testers/.test(document.querySelector('.ra-about-new').textContent)), 'About RB Admin lists what is new in 1.8');
+  ok(await page.evaluate(() => document.querySelectorAll('.ra-about-new .ra-mrow').length === 6 && /Saves every export/.test(document.querySelector('.ra-about-new').textContent)), 'About RB Admin lists what is new in 2.0');
   // dark mode renders the new screens
   await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); RBA_ACT.sub('feedback'); }); await page.waitForTimeout(200);
   await page.screenshot({ path: OUT + '/4_feedback_dark.png' });
